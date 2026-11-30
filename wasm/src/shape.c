@@ -122,9 +122,12 @@
  * WALL_ZONE, and the road has no face on that side (wall_beside: nor round a
  * piece's end, where the piece before or after it decides). Its foot's and
  * top's vertices are marked (the two least cut marks, WALL_FOOT_CODE and
- * WALL_TOP_CODE), so the shader draws it as concrete. Within BORDER_FADE of
- * the tile's edge the edge rule, which knows no walls, takes over as it does
- * from the faces.
+ * WALL_TOP_CODE), so the shader draws it as concrete. It stands whole up to
+ * the tile's edge: only the edge's own vertices, which the tile beyond has
+ * too, keep the edge rule (which knows no walls), so between two tiles' walls
+ * the elevation model's step shows over the INSET either side. A wall whose
+ * road lies in the tile beyond is not found (each tile reads only the roads
+ * inside it).
  *
  * Every vertex on a face is marked (m->face: cut or fill, and how much), so
  * the shader colours faces from the ground beside them rather than from the
@@ -2047,6 +2050,8 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
     double dz = 0, inFace = 0;
     int found = 0, onFace = 0;
     u32 mark = 128;   /* a wall's mark for the vertex (5.18r), or none */
+    int whole = 0;    /* beside a wall: its height there whole, whatever the edge rules give (5.18r) */
+    double zWhole = 0;
     if (w0 > 0) {
       double zLevel = 0, prLevel = -1, dLevel = 1e30;
       double zWall = 0, prWall = -1, dWall = 1e30;
@@ -2116,7 +2121,12 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
         if (w > wMost) { wMost = w; inMost = in; }
       }
       if (level) { dz += w0 * (zLevel - zt); found = 1; }
-      else if (!keep && wall) { dz += w0 * (zWall - zt); found = 1; mark = wallCode; }
+      else if (!keep && wall) {
+        /* (Whole, up to the tile's edge: the edge rule, which knows no walls, keeps only the edge's own vertices, which
+         * the tile beyond has too. Faded into it as a face is, the wall leant back into the elevation model's step
+         * over the last 8 m before every edge, a level-18 tile's 53 m a third of it.) */
+        found = 1; mark = wallCode; whole = 1; zWhole = zWall;
+      }
       else if (!keep && sumW > 0) { dz += w0 * (sumWD / sumW); found = 1; onFace = 1; inFace = inMost; }
     }
     /* Each edge near: its own rule, in its share (on the corner itself the
@@ -2134,6 +2144,7 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
       if (face && !onFace) { onFace = 1; inFace = in; }
     }
     if (!found) continue;
+    if (whole) dz = zWhole - zt;
     double z = zt + dz;
     if (mark != 128u) faceCode[v] = (u8)mark;
     else if (onFace) {
