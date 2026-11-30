@@ -272,12 +272,13 @@ static void qm_tops(const QmMesh *m, u16 *tops) {
  * @param resOff       where to write the QmResult
  * @param tracksOff, trackCount  railway track to build over it (TrackPiece, track.c), or none
  * @param profilesOff, profileCount  lines' given profiles (ProfilePoint, shape.c: Stage 5.18d), or none
+ * @param wallsOff, wallCount  lines' measured walls (WallPoint, shape.c: Stage 5.18s), or none
  * Returns the status code, also stored in the result.
  */
 EXPORT u32 qm_decode(u32 srcOff, u32 srcLen,
                      double west, double south, double east, double north,
                      double skirtHeight, u32 roadsOff, u32 roadCount, u32 groundOff, u32 resOff,
-                     u32 tracksOff, u32 trackCount, u32 profilesOff, u32 profileCount) {
+                     u32 tracksOff, u32 trackCount, u32 profilesOff, u32 profileCount, u32 wallsOff, u32 wallCount) {
   QmResult *res = (QmResult *)PTR(resOff);
   memset(res, 0, sizeof(QmResult));
 
@@ -288,7 +289,7 @@ EXPORT u32 qm_decode(u32 srcOff, u32 srcLen,
     double mu, mv;
     qm_unit_metres(west, south, east, north, &mu, &mv);
     status = qm_shape(&mesh, (const RoadPiece *)PTR(roadsOff), roadCount, (const ProfilePoint *)PTR(profilesOff),
-                      profilesOff ? profileCount : 0, mu, mv, &res->shape);
+                      profilesOff ? profileCount : 0, (const WallPoint *)PTR(wallsOff), wallsOff ? wallCount : 0, mu, mv, &res->shape);
     if (status != QM_OK) return (res->status = status);
   }
   /* Physics' index over the same triangles, from the same parse. */

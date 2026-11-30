@@ -72,6 +72,16 @@ typedef struct {
   float z;                /* its height there, metres (as the terrain's) */
 } ProfilePoint;
 
+/* A point of a line's measured walls (Stage 5.18s: walls.c wall_profile from js/engine/tunnels/wall-profiles.js,
+ * js/engine/vector/pieces.js hands them on): sorted by line, then by s; on each side the wall's distance from the
+ * line's middle (-1: none that side), the ground's heights on the road's side of it and past it, and its zone. */
+typedef struct {
+  float line;             /* the line (as RoadPiece.line) */
+  float s;                /* metres along it */
+  float dl, nl, fl, zl;   /* to its left */
+  float dr, nr, fr, zr;   /* to its right */
+} WallPoint;
+
 /* What shaping did, for the performance panel and the tests. */
 typedef struct {
   u32 status;
@@ -134,10 +144,11 @@ u32 track_build(const QmMesh *m, const QmGround *G, const TrackPiece *tp, u32 co
 
 /*
  * Cuts roads, tracks, paths and railway beds into a parsed tile (shape.c).
- * `given`: lines' given profiles (ProfilePoint), or none. `mu`, `mv`: metres per quantized unit east and north.
+ * `given`: lines' given profiles (ProfilePoint), or none; `walls`: their measured walls (WallPoint), or none. `mu`,
+ * `mv`: metres per quantized unit east and north.
  */
 u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *given, u32 givenCount,
-             double mu, double mv, ShapeStats *st);
+             const WallPoint *walls, u32 wallCount, double mu, double mv, ShapeStats *st);
 
 /* Metres per quantized unit east and north of a tile, at its middle. */
 void qm_unit_metres(double west, double south, double east, double north, double *mu, double *mv);

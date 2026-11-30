@@ -50,13 +50,15 @@ export class TunnelView {
     this.insideBore = {};
     // What the thread has been sent (each thing once).
     this.sent = { lon: NaN, lat: NaN, source: null, tunnelVersion: -1, runs: new Map(), deckEpoch: -1, deckOn: null, decks: new Map(), track: null,
-      railVersion: -1, rails: new Map() };
+      railVersion: -1, rails: new Map(), wallVersion: -1, walls: new Map() };
     this.deckIds = 0;
     thread.on('mesh', (msg) => this.#mesh(msg));
     thread.on('mesh-unused', ({ id }) => this.#unused(id));
     thread.on('lists', (lists) => this.#lists(lists));
     // The railways' profiles made there (5.18d): the terrain is cut along them (vector/tiles.js setProfiles).
     thread.on('profiles', ({ key, lines }) => this.vector.setProfiles(key, lines));
+    // The walls measured beside its roads (5.18s): the terrain is cut along them (vector/tiles.js setWalls).
+    thread.on('walls', ({ key, lines }) => this.vector.setWalls(key, lines));
     thread.on('busy', ({ n, why }) => { this.busy = n; this.busyWhy = why; });
   }
 
@@ -70,6 +72,8 @@ export class TunnelView {
   update(camera) {
     // The detail tiles' railway lines whether the tunnels are on or not: their profiles cut the terrain either way.
     if (this.vector.railVersion !== this.sent.railVersion) this.#sendRails();
+    // And their roads beside which walls may stand (5.18s), likewise.
+    if (this.vector.wallVersion !== this.sent.wallVersion) this.#sendWalls();
     if (!this.enabled) {
       if (camera.lon !== this.sent.lon || camera.lat !== this.sent.lat) this.#sendCamera(camera);
       return;
@@ -104,6 +108,21 @@ export class TunnelView {
     for (const key of this.sent.rails.keys()) if (!live.has(key)) removed.push(key);
     for (const key of removed) this.sent.rails.delete(key);
     if (added.length || removed.length) this.thread.send('rails', { added, removed });
+  }
+
+  /* The detail tiles' roads beside which walls may stand (vector/tiles.js t.wallLines), each tile's once, and the tiles
+   * gone (5.18s). */
+  #sendWalls() {
+    this.sent.wallVersion = this.vector.wallVersion;
+    const live = new Set(), added = [], removed = [];
+    for (const [key, t] of this.vector.tiles) {
+      if (t.level !== 0 || !t.wallLines?.length) continue;
+      live.add(key);
+      if (this.sent.walls.get(key) !== t.wallLines) { this.sent.walls.set(key, t.wallLines); added.push([key, t.wallLines]); }
+    }
+    for (const key of this.sent.walls.keys()) if (!live.has(key)) removed.push(key);
+    for (const key of removed) this.sent.walls.delete(key);
+    if (added.length || removed.length) this.thread.send('wall-lines', { added, removed });
   }
 
   /**

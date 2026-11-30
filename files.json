@@ -1,5 +1,5 @@
 {
- "build": "5.18r",
+ "build": "5.18s",
  "files": [
   "css/ui.css",
   "js/adapters/adapter.js",
@@ -100,6 +100,7 @@
   "js/engine/tunnels/trace.js",
   "js/engine/tunnels/tunnels.js",
   "js/engine/tunnels/view.js",
+  "js/engine/tunnels/wall-profiles.js",
   "js/engine/uploads.js",
   "js/engine/vector/bridges.js",
   "js/engine/vector/pieces.js",
@@ -108,6 +109,7 @@
   "js/engine/vector/rails.js",
   "js/engine/vector/source.js",
   "js/engine/vector/tiles.js",
+  "js/engine/vector/walls.js",
   "js/engine/view.js",
   "js/formats/b3dm.js",
   "js/formats/decks.js",
