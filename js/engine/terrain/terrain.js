@@ -1568,6 +1568,10 @@ export class Terrain {
     s.nodes = this.tiles.size;
     s.dropped = this.dropped;
     s.shaping = this.shapeTotals;
+    // (Shaped tiles cut with walls measured beside their roads, 5.18s.)
+    let walled = 0;
+    for (const t of this.shapeable) if (t.cutWalls) walled++;
+    s.walled = walled;
     s.shapeLevel = this.shaping ? this.shapeLevel : null;
     s.reshapes = this.reshapes.length;
     s.cutBytes = this.cutBytes;

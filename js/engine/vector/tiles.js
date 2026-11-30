@@ -1096,8 +1096,24 @@ export class VectorTiles {
       blocks: this.pool.blocks - 1, records: this.tiles.size, cpuBytes: this.cpuBytes, version: this.version,
       widths: { ...this.widthTotals, waiting: this.widthQueue.length, jobs: this.widthJobs, on: this.widthsOn && Boolean(this.widthRules) },
       bridges: this.#bridgeStats(),
+      walls: this.#wallStats(),
       distance: this.distance, detailDistance: this.detailDistance, shapeDistance: this.shapeDistance, ...this.totals,
     };
+  }
+
+  /* Detail tiles with roads beside which walls may stand, those whose walls came measured (5.18s), and their points. */
+  #wallStats() {
+    let tiles = 0, measured = 0, lines = 0, points = 0, walled = 0;
+    for (const t of this.tiles.values()) {
+      if (t.wallLines?.length) tiles++;
+      if (!t.cpu?.walls) continue;
+      measured++;
+      for (const p of t.cpu.walls.values()) {
+        lines++;
+        for (let k = 0; k + 9 <= p.length; k += 9) { points++; if (p[k + 1] >= 0 || p[k + 5] >= 0) walled++; }
+      }
+    }
+    return { tiles, measured, lines, points, walled };
   }
 
   /* Detail tiles with bridges joined to their decks, and their pins and gaps; the tunnels' portals pinned. */
