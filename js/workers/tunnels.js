@@ -11,15 +11,13 @@
  * road service's templates and schema), 'runs' (the detail tiles' tunnel runs as they come and go), 'decks' (the
  * bridges' decks as they come and go: portal floors on their own decks), 'track' (whether the open track is built in
  * 3D: a railway tube's bed as high as its, 5.18c), 'rails' (the detail tiles' railway lines as they come and go: their
- * profiles, engine/tunnels/rail-profiles.js, 5.18d), 'wall-lines' (the detail tiles' roads beside which walls may stand,
- * as they come and go: their walls, engine/tunnels/wall-profiles.js, 5.18s), 'checks' (what its checks of the portals against the ground as
+ * profiles, engine/tunnels/rail-profiles.js, 5.18d), 'checks' (what its checks of the portals against the ground as
  * drawn found: portal-checks.js), 'report' (for the probe), 'lines' (the railway tubes' lines near a point: the console's
  * swissgpu.lines, 5.18g).
  * To it: 'mesh' (a request: a mesh's vertices and indices, transferred, its fields and the copy of its tube as placed;
  * answered once its buffers are on the GPU), 'mesh-unused', 'lists' (after every change: the meshes drawn in order,
  * the portals, the bores' meetings, the portal floors for the road tiles), 'profiles' (a road tile's railway lines'
- * height profiles, transferred: vector/tiles.js setProfiles), 'walls' (a road tile's roads' walls measured, transferred:
- * vector/tiles.js setWalls), 'busy' (how much is still to do, when it changes: the
+ * height profiles, transferred: vector/tiles.js setProfiles), 'busy' (how much is still to do, when it changes: the
  * console's swissgpu.settled waits for none of it, 5.18e).
  */
 
@@ -32,7 +30,6 @@ import { schemaKinds } from '../formats/vector-tile.js';
 import { Decks } from '../engine/features/decks.js';
 import { TunnelSet, MESH_FIELDS } from '../engine/tunnels/tunnels.js';
 import { RailProfiles } from '../engine/tunnels/rail-profiles.js';
-import { WallProfiles } from '../engine/tunnels/wall-profiles.js';
 import { tunnelJobs } from './jobs/tunnels.js';
 import { groundJob } from './jobs/ground.js';
 import { BUILD } from '../build.js';
@@ -44,12 +41,11 @@ const BUSY_MS = 250;
 
 const rpc = new Endpoint(self, 'tunnels');
 const ctx = { core: null };
-let set = null, rails = null, walls = null, scheduler = null, ticking = 0;
+let set = null, rails = null, scheduler = null, ticking = 0;
 let listsDue = null;     // the latest lists, sent at the end of the turn (one message for many changes)
 const busy = { sent: -1, at: 0, why: { tubes: 0, mesh: 0, trace: 0, ground: 0 } };   // the work still to do last sent, when
 let trackOn = true;      // the open track in 3D (the setting; kept for a set made after it came)
 const railsEarly = [];   // road tiles' railway lines sent before the thread was ready
-const wallsEarly = [];   // and their roads beside which walls may stand
 const camera = { lon: 0, lat: 0 };
 
 /* The road tiles as far as the tunnels go (TunnelSet's `vector`), as the render thread tells them. */
@@ -91,9 +87,6 @@ rpc.on('init', async ({ wasmModule }) => {
   // The railways' profiles (5.18d), on the same ground as the tunnels' portals.
   rails = new RailProfiles({ scheduler, ground: set.ground, core, send: (key, lines, transfer) => rpc.send('profiles', { key, lines }, transfer) });
   for (const { added, removed } of railsEarly.splice(0)) rails.apply(added, removed);
-  // The walls beside the roads near the camera (5.18s), on the same ground.
-  walls = new WallProfiles({ scheduler, ground: set.ground, core, send: (key, lines, transfer) => rpc.send('walls', { key, lines }, transfer) });
-  for (const { added, removed } of wallsEarly.splice(0)) walls.apply(added, removed);
   // (A road or path tube under a railway is fitted under the railway's ground as shaped, 5.18n.)
   set.setFormation(rails);
   ticking = setInterval(tick, TICK_MS);
@@ -105,17 +98,16 @@ function tick() {
   if (set?.enabled) set.update(camera);
   // (The railways' profiles whether the tunnels are on or not: the terrain is cut along them either way.)
   rails?.tick(camera);
-  walls?.tick(camera);
   scheduler.dispatch();
   // (A mesh in them has its buffers on the render thread already: it was answered before it was set.)
   if (listsDue) { rpc.send('lists', listsDue); listsDue = null; }
   // How much is still to do (5.18e: the console's swissgpu.settled waits for none), when it changes.
   const now = performance.now(), why = busy.why;
-  const tubes = set?.enabled ? set.pending(now, why) : 0, profiles = rails?.pending ?? 0, wallsLeft = walls?.pending ?? 0;
-  const n = scheduler.active + tubes + profiles + wallsLeft;
+  const tubes = set?.enabled ? set.pending(now, why) : 0, profiles = rails?.pending ?? 0;
+  const n = scheduler.active + tubes + profiles;
   if (n !== busy.sent && (n === 0 || now - busy.at >= BUSY_MS)) {
     busy.sent = n; busy.at = now;
-    rpc.send('busy', { n, why: { ...why, jobs: scheduler.active, profiles, walls: wallsLeft } });
+    rpc.send('busy', { n, why: { ...why, jobs: scheduler.active, profiles } });
   }
 }
 
@@ -124,8 +116,6 @@ rpc.on('enabled', ({ on }) => set?.setEnabled(on));
 rpc.on('track', ({ on }) => { trackOn = on; set?.setTrack(on); });
 
 rpc.on('rails', ({ added, removed }) => { if (rails) rails.apply(added, removed); else railsEarly.push({ added, removed }); });
-
-rpc.on('wall-lines', ({ added, removed }) => { if (walls) walls.apply(added, removed); else wallsEarly.push({ added, removed }); });
 
 rpc.on('camera', ({ lon, lat }) => { camera.lon = lon; camera.lat = lat; });
 
@@ -152,7 +142,6 @@ rpc.on('checks', ({ corrections }) => set?.applyChecks(corrections));
 
 rpc.on('lines', ({ lon, lat, within }) => (set ? set.linesNear(lon, lat, within) : []));
 
-rpc.on('report', () => (set ? { ...set.report(), rails: rails ? { ...rails.stats } : null, walls: walls ? { ...walls.stats } : null,
-  jobs: { ...scheduler.stats, active: scheduler.active } } : null));
+rpc.on('report', () => (set ? { ...set.report(), rails: rails ? { ...rails.stats } : null, jobs: { ...scheduler.stats, active: scheduler.active } } : null));
 
 rpc.announce();

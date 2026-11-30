@@ -7,7 +7,7 @@
  */
 
 import { fetchBytes } from '../../core/net.js';
-import { PIECE_FLOATS, PROFILE_FLOATS, WALL_FLOATS } from '../../engine/vector/pieces.js';
+import { PIECE_FLOATS, PROFILE_FLOATS } from '../../engine/vector/pieces.js';
 
 /** Road pieces (engine/vector/pieces.js) into wasm memory: [offset, count]. */
 export function writeRoads(core, roads) {
@@ -21,35 +21,27 @@ export function writeProfiles(core, profiles) {
   return [core.write(new Uint8Array(profiles.buffer, profiles.byteOffset, profiles.byteLength)), Math.floor(profiles.length / PROFILE_FLOATS)];
 }
 
-/** The walls measured beside the roads (pieces.js WALL_FLOATS a point, 5.18s) into wasm memory: [offset, count]. */
-export function writeWalls(core, walls) {
-  if (!walls || walls.length < WALL_FLOATS) return [0, 0];
-  return [core.write(new Uint8Array(walls.buffer, walls.byteOffset, walls.byteLength)), Math.floor(walls.length / WALL_FLOATS)];
-}
-
 /**
  * 'terrain-ground': the lookup data physics needs to stand on a tile (its quantized vertices, its triangles, and a
  * grid that finds the triangle under a point quickly). Normally made with the tile itself ('terrain-tile' with
  * `ground`); this job is for a tile loaded before physics needed it, fetched again by URL with the same headers,
  * which the HTTP cache normally answers without the network. { missing: true } where the service has no such tile.
  */
-export async function groundJob(core, { url, rect, roads, profiles, walls, accept, priority }, signal) {
+export async function groundJob(core, { url, rect, roads, profiles, accept, priority }, signal) {
   const bytes = await fetchBytes(url, { signal, priority, headers: accept ? { accept } : undefined });
   if (!bytes) return { missing: true };
-  return groundIndex(core, new Uint8Array(bytes), rect, roads, profiles, walls);
+  return groundIndex(core, new Uint8Array(bytes), rect, roads, profiles);
 }
 
-/** The index alone, shaped with the same pieces (and railways' given profiles, and walls measured beside the roads) as
- *  the tile was drawn with. */
-export function groundIndex(core, bytes, rect, roads = null, profiles = null, walls = null) {
+/** The index alone, shaped with the same pieces (and railways' given profiles) as the tile was drawn with. */
+export function groundIndex(core, bytes, rect, roads = null, profiles = null) {
   core.reset();
   const src = core.write(bytes);
   const [roadsOff, roadCount] = writeRoads(core, roads);
   const [profilesOff, profileCount] = roadCount ? writeProfiles(core, profiles) : [0, 0];
-  const [wallsOff, wallCount] = roadCount ? writeWalls(core, walls) : [0, 0];
   const resultOffset = core.alloc(core.exports.qm_ground_size());
   const status = core.exports.qm_ground(src, bytes.byteLength, rect.west, rect.south, rect.east, rect.north,
-    roadsOff, roadCount, resultOffset, profilesOff, profileCount, wallsOff, wallCount);
+    roadsOff, roadCount, resultOffset, profilesOff, profileCount);
   core.sync();
   if (status !== 0) throw new Error(`ground index failed (${status})`);
   return groundOut(core, resultOffset);

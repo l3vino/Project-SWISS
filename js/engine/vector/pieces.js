@@ -35,16 +35,12 @@
  * twice, a doubled and flickering track and road in a band ~20 m wide along
  * every road tile's edge). And a railway line cut here brings its given
  * profile (the block's `profiles`: engine/tunnels/rail-profiles.js, 5.18d),
- * which the terrain takes its height from (shape.c), the same in every tile;
- * and a road cut here, or passing beside the tile, the walls measured beside
- * it (the block's `walls`: engine/tunnels/wall-profiles.js, 5.18s) over the
- * stretch of it cut, WALL_MARGIN either way.
+ * which the terrain takes its height from (shape.c), the same in every tile.
  */
 
 import { BLOCK, segmentArcs } from '../../formats/vector-tile.js';
 import { PIN_FLOATS } from './bridges.js';
 import { WIDEN_FLOATS, WIDEN_FULL, WIDEN_TO, APRON_FLOATS, INSIDE_FLOATS } from './portals.js';
-import { WALL_PRIORITY } from './walls.js';
 
 export const PIECE_FLOATS = 10;
 /* A piece of a railway's track (wasm/src/track.c TrackPiece, 5.18b): its ends in the tile's quantized units, the
@@ -55,13 +51,6 @@ export const TRACK_RACK = 1;
 /* A point of a railway line's given profile (wasm/src/shape.c ProfilePoint, 5.18d): its line (the pieces'), the metres
  * along it, its height there (NaN: a break between two stretches on the ground). */
 export const PROFILE_FLOATS = 3;
-/* A point of a road's measured walls (wasm/src/shape.c WallPoint, 5.18s): its line (the pieces'), the metres along it,
- * and to its left and its right the wall's distance from its middle (-1: none), the ground's heights on its road's side
- * and past it, and its zone (walls.c wall_profile). */
-export const WALL_FLOATS = 10;
-/* Metres beyond a road's stretch cut into a tile its measured walls go with it (round its pieces' ends: shape.c
- * WALL_PAST, and a measured point's spacing). */
-const WALL_MARGIN = 20;
 const Q = 32767;
 /* Metres from a terrain tile a pin still reaches into it (shape.c eases one
  * over at most this). */
@@ -82,7 +71,6 @@ const place = { b: null, E: 1, n: 1, west: 0, south: 0, du: 0, dv: 0, ax: 0, ay:
 const ownScratch = [];
 const cutScratch = new Float64Array(6);
 const profiled = new Set();   // the block's railway lines cut (their given profiles go with the pieces)
-const walled = new Map();     // the block's roads cut with walls measured: line → [s from, s to] cut
 
 /**
  * Pieces over `rect` from the given blocks, appended to `out` (a growable
@@ -95,17 +83,13 @@ const walled = new Map();     // the block's roads cut with walls measured: line
  *                for none: one a segment on the ground of a kind with a gauge, one a stretch of a known deck
  * @param profiles  where the given profiles of the railway lines cut go (PROFILE_FLOATS a point, the same growable
  *                kind; the block's `profiles`: rail-profiles.js, 5.18d), or null for none
- * @param walls   where the measured walls of the roads cut go (WALL_FLOATS a point, likewise; the block's `walls`:
- *                wall-profiles.js, 5.18s), or null for none
  */
-export function piecesFor(blocks, rect, kinds, widths, out = { data: new Float32Array(1024 * PIECE_FLOATS), count: 0 }, tracks = null, profiles = null, walls = null) {
+export function piecesFor(blocks, rect, kinds, widths, out = { data: new Float32Array(1024 * PIECE_FLOATS), count: 0 }, tracks = null, profiles = null) {
   const du = Q / (rect.east - rect.west), dv = Q / (rect.north - rect.south);
   const c = place;
   for (const b of blocks) {
     const given = profiles && b.profiles ? b.profiles : null;
-    const measured = walls && b.walls ? b.walls : null;
     profiled.clear();
-    walled.clear();
     const bytes = b.block;
     const u32 = new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength >>> 2);
     const f32 = new Float32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength >>> 2);
@@ -171,11 +155,6 @@ export function piecesFor(blocks, rect, kinds, widths, out = { data: new Float32
               // and its line's given profile (5.18d) with the pieces.
               if (tracks && kind.gauge > 0) pushTrack(tracks, c, g0, g1, a0, span, kind, id, NaN, NaN);
               if (given && kind.gauge > 0 && given.has(line)) profiled.add(line);
-              // And its measured walls (5.18s), over the stretch of it cut here.
-              if (measured && kind.priority >= WALL_PRIORITY && measured.has(line)) {
-                const s0 = a0 + span * g0, s1 = a0 + span * g1, w = walled.get(line);
-                if (w) { w[0] = Math.min(w[0], s0); w[1] = Math.max(w[1], s1); } else walled.set(line, [s0, s1]);
-              }
               // In front of a tunnel's portal, stretches at the widths its level cut takes (portals.js); else one.
               const parts = b.widen && span > 1e-6 ? stretchesOf(b.widen, line, a0 + span * g0, a0 + span * g1, half, stretches) : null;
               for (let r = 0, m = parts ? parts.length : 3; r < m; r += 3) {
@@ -190,8 +169,6 @@ export function piecesFor(blocks, rect, kinds, widths, out = { data: new Float32
     }
     // The given profiles of the railway lines cut here (5.18d), each once.
     for (const line of profiled) pushProfile(profiles, b.id * 65536 + line, given.get(line));
-    // The measured walls of the roads cut here (5.18s), each once, over what of them was cut.
-    for (const [line, [s0, s1]] of walled) pushWalls(walls, b.id * 65536 + line, measured.get(line), s0 - WALL_MARGIN, s1 + WALL_MARGIN);
     const cosLat = Math.cos(((rect.south + rect.north) / 2) * Math.PI / 180);
     const mu = (PIN_REACH * du) / (111320 * cosLat), mv = (PIN_REACH * dv) / 111132;
     // The block's tunnel portals' aprons and open cuttings near the tile (portals.js: the landing in front of a portal,
@@ -302,18 +279,6 @@ function pushProfile(profiles, id, p) {
     d[at + 1] = p[k];
     d[at + 2] = p[k + 1];
     profiles.count++;
-  }
-}
-
-/* A road's measured walls (walls.c wall_profile's points, 9 floats each, by s) from `lo` to `hi` along it as points of
- * line `id`. */
-function pushWalls(walls, id, p, lo, hi) {
-  for (let k = 0; k + 9 <= p.length; k += 9) {
-    if (p[k] < lo || p[k] > hi) continue;
-    const d = room(walls, WALL_FLOATS), at = walls.count * WALL_FLOATS;
-    d[at] = id;
-    for (let i = 0; i < 9; i++) d[at + 1 + i] = p[k + i];
-    walls.count++;
   }
 }
 

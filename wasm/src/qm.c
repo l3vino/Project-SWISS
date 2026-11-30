@@ -21,18 +21,13 @@
  *   offset 16   uvhs       unorm16x4   u, v, normalised height, and the last
  *                                         a skirt's 1, or for the surface 0.25
  *                                         and from 0 (a fill face beside a
- *                                         road) to 0.5 (a cut one: shape.c;
- *                                         a wall's foot and top the two least
- *                                         marks over 0.25, 129 and 130)
+ *                                         road) to 0.5 (a cut one: shape.c)
  *   stride 24
  */
 
 #include "qm.h"
 
 #define VERTEX_STRIDE 24
-/* A triangle whose normal's up part is less than this (81°: steeper than any face shape.c cuts, a wall beside a road)
- * leans no normal of the ground beside it (see the normals below; terrain.wgsl WALL_UP). */
-#define WALL_UP 0.15
 
 typedef struct {
   double originX, originY, originZ;              /*  0 tile origin, absolute ECEF */
@@ -272,13 +267,12 @@ static void qm_tops(const QmMesh *m, u16 *tops) {
  * @param resOff       where to write the QmResult
  * @param tracksOff, trackCount  railway track to build over it (TrackPiece, track.c), or none
  * @param profilesOff, profileCount  lines' given profiles (ProfilePoint, shape.c: Stage 5.18d), or none
- * @param wallsOff, wallCount  lines' measured walls (WallPoint, shape.c: Stage 5.18s), or none
  * Returns the status code, also stored in the result.
  */
 EXPORT u32 qm_decode(u32 srcOff, u32 srcLen,
                      double west, double south, double east, double north,
                      double skirtHeight, u32 roadsOff, u32 roadCount, u32 groundOff, u32 resOff,
-                     u32 tracksOff, u32 trackCount, u32 profilesOff, u32 profileCount, u32 wallsOff, u32 wallCount) {
+                     u32 tracksOff, u32 trackCount, u32 profilesOff, u32 profileCount) {
   QmResult *res = (QmResult *)PTR(resOff);
   memset(res, 0, sizeof(QmResult));
 
@@ -289,7 +283,7 @@ EXPORT u32 qm_decode(u32 srcOff, u32 srcLen,
     double mu, mv;
     qm_unit_metres(west, south, east, north, &mu, &mv);
     status = qm_shape(&mesh, (const RoadPiece *)PTR(roadsOff), roadCount, (const ProfilePoint *)PTR(profilesOff),
-                      profilesOff ? profileCount : 0, (const WallPoint *)PTR(wallsOff), wallsOff ? wallCount : 0, mu, mv, &res->shape);
+                      profilesOff ? profileCount : 0, mu, mv, &res->shape);
     if (status != QM_OK) return (res->status = status);
   }
   /* Physics' index over the same triangles, from the same parse. */
@@ -381,19 +375,10 @@ EXPORT u32 qm_decode(u32 srcOff, u32 srcLen,
     }
   } else {
     /* Otherwise from accumulated face normals. Averaging stops at the tile's
-     * edge, so these do show faint seams where tiles meet. In a tile shaped
-     * round roads, a near vertical triangle (a wall beside a road, shape.c
-     * 5.18r) leans no normal of the ground at its foot or its top: a vertex
-     * with others takes its normal from those alone (the shader lights a
-     * wall as its own triangle faces; its normals leant the level ground
-     * beside it half over, a shaded band along the wall). */
+     * edge, so these do show faint seams where tiles meet. */
     double *nrm = (double *)PTR(arena_alloc(vCount * 24u));
-    double *steep = (double *)PTR(arena_alloc(vCount * 24u));
-    if (!nrm || !steep) return (res->status = QM_OOM);
+    if (!nrm) return (res->status = QM_OOM);
     memset(nrm, 0, vCount * 24u);
-    memset(steep, 0, vCount * 24u);
-    double ux0 = bx, uy0 = by, uz0 = bz, ul = m_sqrt(bx * bx + by * by + bz * bz);
-    if (ul > 0) { ux0 /= ul; uy0 /= ul; uz0 /= ul; }
 
     for (u32 t = 0; t < idxCount; t += 3) {
       u32 a = tris[t], b = tris[t + 1], c = tris[t + 2];
@@ -409,11 +394,9 @@ EXPORT u32 qm_decode(u32 srcOff, u32 srcLen,
       double nx = uy * wz - uz * wy;
       double ny = uz * wx - ux * wz;
       double nz = ux * wy - uy * wx;
-      double *acc = nrm;
-      if (mesh.recompute && m_abs(nx * ux0 + ny * uy0 + nz * uz0) < WALL_UP * m_sqrt(nx * nx + ny * ny + nz * nz)) acc = steep;
-      acc[a * 3] += nx; acc[a * 3 + 1] += ny; acc[a * 3 + 2] += nz;
-      acc[b * 3] += nx; acc[b * 3 + 1] += ny; acc[b * 3 + 2] += nz;
-      acc[c * 3] += nx; acc[c * 3 + 1] += ny; acc[c * 3 + 2] += nz;
+      nrm[a * 3] += nx; nrm[a * 3 + 1] += ny; nrm[a * 3 + 2] += nz;
+      nrm[b * 3] += nx; nrm[b * 3 + 1] += ny; nrm[b * 3 + 2] += nz;
+      nrm[c * 3] += nx; nrm[c * 3 + 1] += ny; nrm[c * 3 + 2] += nz;
     }
 
     for (u32 i = 0; i < vCount; i++) {
@@ -423,8 +406,7 @@ EXPORT u32 qm_decode(u32 srcOff, u32 srcLen,
         write_vertex(vb + i * VERTEX_STRIDE, pos + i * 3, oct, uArr[i], vArr[i], hArr[i], mesh.face ? mesh.face[i] : 128);
         continue;
       }
-      const double *from = nrm[i * 3] != 0 || nrm[i * 3 + 1] != 0 || nrm[i * 3 + 2] != 0 ? nrm : steep;
-      double nx = from[i * 3], ny = from[i * 3 + 1], nz = from[i * 3 + 2];
+      double nx = nrm[i * 3], ny = nrm[i * 3 + 1], nz = nrm[i * 3 + 2];
       double l = m_sqrt(nx * nx + ny * ny + nz * nz);
       if (l > 0) { nx /= l; ny /= l; nz /= l; }
       else {

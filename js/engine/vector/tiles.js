@@ -52,9 +52,8 @@ import { LruList } from '../lru.js';
 import { GpuPool } from './pool.js';
 import { VectorSource } from './source.js';
 import { schemaTables, BLOCK } from '../../formats/vector-tile.js';
-import { piecesFor, neighboursIn, PIECE_FLOATS, TRACK_FLOATS, PROFILE_FLOATS, WALL_FLOATS } from './pieces.js';
+import { piecesFor, neighboursIn, PIECE_FLOATS, TRACK_FLOATS, PROFILE_FLOATS } from './pieces.js';
 import { railLines } from './rails.js';
-import { wallLines } from './walls.js';
 import { bridgeRuns, pinsFor, PIN_FLOATS } from './bridges.js';
 import { portalPinsFor, joinPins, floorNear, floorKey } from './portals.js';
 
@@ -162,15 +161,11 @@ export class VectorTiles {
     this.trackScratch = { data: new Float32Array(256 * TRACK_FLOATS), count: 0 };
     // The railway lines' given profiles handed to the terrain with the pieces (5.18d: PROFILE_FLOATS each).
     this.profileScratch = { data: new Float32Array(1024 * PROFILE_FLOATS), count: 0 };
-    // And the walls measured beside its roads (5.18s: WALL_FLOATS each).
-    this.wallScratch = { data: new Float32Array(1024 * WALL_FLOATS), count: 0 };
     this.version = 0;
-    // Changes whenever a detail tile with tunnels comes or goes (engine/tunnels), one with railways (their profiles:
-    // engine/tunnels/rail-profiles.js, 5.18d), and one with roads beside which walls may stand (their walls:
-    // engine/tunnels/wall-profiles.js, 5.18s).
+    // Changes whenever a detail tile with tunnels comes or goes (engine/tunnels), and one with railways (their profiles:
+    // engine/tunnels/rail-profiles.js, 5.18d).
     this.tunnelVersion = 0;
     this.railVersion = 0;
-    this.wallVersion = 0;
     // Whether the railways' profiles come at all (the tunnels' thread there: engine/tunnels/view.js), so loads wait.
     this.profilesExpected = false;
     this.layers = { roads: true, paths: true };
@@ -613,9 +608,9 @@ export class VectorTiles {
   /* A detail tile's stamp from what was done to it since it came: its
    * widths, its bridges' pins and its tunnels' (0: nothing). Whether it changed. */
   #restamp(t) {
-    const w = t.widthStamp ?? 0, d = t.deckStamp ?? 0, p = t.portalStamp ?? 0, r = t.profileStamp ?? 0, l = t.wallStamp ?? 0;
-    const stamp = !w && !d && !p && !r && !l ? 0
-      : (Math.imul(Math.imul(Math.imul(Math.imul(Math.imul(2166136261 ^ w, 16777619) ^ d, 16777619) ^ p, 16777619) ^ r, 16777619) ^ l, 16777619) >>> 0) || 1;
+    const w = t.widthStamp ?? 0, d = t.deckStamp ?? 0, p = t.portalStamp ?? 0, r = t.profileStamp ?? 0;
+    const stamp = !w && !d && !p && !r ? 0
+      : (Math.imul(Math.imul(Math.imul(Math.imul(2166136261 ^ w, 16777619) ^ d, 16777619) ^ p, 16777619) ^ r, 16777619) >>> 0) || 1;
     if (stamp === t.stamp) return false;
     t.stamp = stamp;
     return true;
@@ -637,24 +632,6 @@ export class VectorTiles {
       h = Math.imul(h ^ Math.round((p[1] || 0) * 10), 16777619);
     }
     t.profileStamp = (h >>> 0) || 1;
-    if (this.#restamp(t)) this.version++;
-  }
-
-  /**
-   * The walls measured beside a detail tile's roads on the tunnels' thread (engine/tunnels/wall-profiles.js, 5.18s):
-   * [[line, Float32Array of points, wall_profile's]]. The terrain tiles cut along them take them (pieces.js,
-   * wasm/src/shape.c), the same in every tile; those whose walls changed are cut again (terrain.js #accept).
-   */
-  setWalls(key, lines) {
-    const t = this.tiles.get(key);
-    if (!t?.cpu) return;
-    t.cpu.walls = new Map(lines);
-    let h = 2166136261;
-    for (const [line, p] of lines) {
-      h = Math.imul(h ^ line, 16777619);
-      h = Math.imul(h ^ p.length, 16777619);
-    }
-    t.wallStamp = (h >>> 0) || 1;
     if (this.#restamp(t)) this.version++;
   }
 
@@ -854,13 +831,10 @@ export class VectorTiles {
         widen: null, aprons: null, profiles: null, arcs: result.arcs ?? undefined };
       this.cpuBytes += size + (result.arcs?.byteLength ?? 0);
       t.widths = 0;
-      t.stamp = t.widthStamp = t.deckStamp = t.portalStamp = t.profileStamp = t.wallStamp = 0;
-      // Its railway lines, for their profiles (rails.js; setProfiles brings them), and its roads beside which walls may
-      // stand, for their walls (walls.js; setWalls brings them).
+      t.stamp = t.widthStamp = t.deckStamp = t.portalStamp = t.profileStamp = 0;
+      // Its railway lines, for their profiles (rails.js; setProfiles brings them).
       t.rails = railLines(t.cpu, this.shapeKinds);
       if (t.rails.length) this.railVersion++;
-      t.wallLines = wallLines(t.cpu, this.shapeKinds, this.halfWidths);
-      if (t.wallLines.length) this.wallVersion++;
       t.deckPins = t.portalPins = null;
       // Its bridges are joined to their decks on the next frames (#refreshDecks).
       t.bridges = result.runs ?? null;
@@ -887,13 +861,11 @@ export class VectorTiles {
     this.cpuBytes -= t.cpu.block.byteLength + (t.cpu.arcs?.byteLength ?? 0);
     t.cpu = null;
     t.widths = 0;
-    t.stamp = t.widthStamp = t.deckStamp = t.portalStamp = t.profileStamp = t.wallStamp = 0;
+    t.stamp = t.widthStamp = t.deckStamp = t.portalStamp = t.profileStamp = 0;
     t.deckPins = t.portalPins = null;
     t.bridges = null;
     if (t.rails?.length) this.railVersion++;
     t.rails = null;
-    if (t.wallLines?.length) this.wallVersion++;
-    t.wallLines = null;
     if (t.tunnels) { t.tunnels = null; this.tunnelVersion++; }
     this.deckDirty.delete(t);
     this.portalDirty.delete(t);
@@ -1044,21 +1016,19 @@ export class VectorTiles {
   }
 
   /**
-   * The pieces to cut into a terrain tile (pieces.js): { pieces, tracks, profiles, walls, sig },
+   * The pieces to cut into a terrain tile (pieces.js): { pieces, tracks, profiles, sig },
    * the pieces a fresh Float32Array (null if there are none) that can be handed
    * to a decode thread, the railways' track pieces likewise (null for none,
    * or with the track off: 5.18b), their lines' given profiles likewise (null
-   * for none: 5.18d), the walls measured beside their roads likewise (null for
-   * none: 5.18s), the signature as roadsSig gives it. Null while the roads
+   * for none: 5.18d), the signature as roadsSig gives it. Null while the roads
    * there are not all here.
    */
   roadsFor(rect) {
     const sig = this.roadsSig(rect);
     if (sig === ROADS_NOT_READY) return null;
-    const out = this.scratch, tracks = this.tracks ? this.trackScratch : null, profiles = this.profileScratch, walls = this.wallScratch;
+    const out = this.scratch, tracks = this.tracks ? this.trackScratch : null, profiles = this.profileScratch;
     out.count = 0;
     profiles.count = 0;
-    walls.count = 0;
     if (tracks) tracks.count = 0;
     const tiles = this.coverScratch;
     for (let i = 0; i < tiles.length; i++) {
@@ -1066,13 +1036,12 @@ export class VectorTiles {
       tiles[i].cpu.id = i;
       // Its neighbours cut in too: the parts of its lines over their squares are theirs (pieces.js, 5.18c).
       tiles[i].cpu.owners = neighboursIn(tiles, tiles[i]);
-      piecesFor([tiles[i].cpu], rect, this.shapeKinds, this.halfWidths, out, tracks, profiles, walls);
+      piecesFor([tiles[i].cpu], rect, this.shapeKinds, this.halfWidths, out, tracks, profiles);
     }
     return {
       pieces: out.count ? out.data.slice(0, out.count * PIECE_FLOATS) : null,
       tracks: tracks?.count ? tracks.data.slice(0, tracks.count * TRACK_FLOATS) : null,
       profiles: profiles.count ? profiles.data.slice(0, profiles.count * PROFILE_FLOATS) : null,
-      walls: walls.count ? walls.data.slice(0, walls.count * WALL_FLOATS) : null,
       sig,
     };
   }
@@ -1096,24 +1065,8 @@ export class VectorTiles {
       blocks: this.pool.blocks - 1, records: this.tiles.size, cpuBytes: this.cpuBytes, version: this.version,
       widths: { ...this.widthTotals, waiting: this.widthQueue.length, jobs: this.widthJobs, on: this.widthsOn && Boolean(this.widthRules) },
       bridges: this.#bridgeStats(),
-      walls: this.#wallStats(),
       distance: this.distance, detailDistance: this.detailDistance, shapeDistance: this.shapeDistance, ...this.totals,
     };
-  }
-
-  /* Detail tiles with roads beside which walls may stand, those whose walls came measured (5.18s), and their points. */
-  #wallStats() {
-    let tiles = 0, measured = 0, lines = 0, points = 0, walled = 0;
-    for (const t of this.tiles.values()) {
-      if (t.wallLines?.length) tiles++;
-      if (!t.cpu?.walls) continue;
-      measured++;
-      for (const p of t.cpu.walls.values()) {
-        lines++;
-        for (let k = 0; k + 9 <= p.length; k += 9) { points++; if (p[k + 1] >= 0 || p[k + 5] >= 0) walled++; }
-      }
-    }
-    return { tiles, measured, lines, points, walled };
   }
 
   /* Detail tiles with bridges joined to their decks, and their pins and gaps; the tunnels' portals pinned. */

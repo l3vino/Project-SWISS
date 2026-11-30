@@ -1151,15 +1151,14 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   const Qm = 32767;
   // A tile's shaped mesh through qm_ground (u, v, h, triangles), and the
   // triangle count qm_decode draws with the same pieces.
-  const shapeOf = (bytes, rect, pieces, profiles = null, walls = null) => {
+  const shapeOf = (bytes, rect, pieces, profiles = null) => {
     core.reset();
     const src = core.write(bytes);
     const roads = pieces ? core.write(new Uint8Array(pieces.buffer, pieces.byteOffset, pieces.byteLength)) : 0;
     const given = profiles ? core.write(new Uint8Array(profiles.buffer, profiles.byteOffset, profiles.byteLength)) : 0;
-    const measured = walls ? core.write(new Uint8Array(walls.buffer, walls.byteOffset, walls.byteLength)) : 0;
     const res = core.alloc(core.exports.qm_ground_size());
     const status = core.exports.qm_ground(src, bytes.byteLength, rect.west, rect.south, rect.east, rect.north, roads, pieces ? pieces.length / PIECE_FLOATS : 0, res,
-      given, profiles ? profiles.length / 3 : 0, measured, walls ? walls.length / 10 : 0);
+      given, profiles ? profiles.length / 3 : 0);
     core.sync();
     const r = new DataView(core.buffer, res, 64);
     const n = r.getUint32(8, true), tc = r.getUint32(12, true), uvh = r.getUint32(16, true), io = r.getUint32(20, true), wide = r.getUint32(24, true);
@@ -1306,159 +1305,6 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   if (!(atFloor < 0.05 && pastFloor < 0.05 && floorHalf > 0.3 && floorHalf < 2.8 && underMoved < 0.01))
     problems.push(`a floor 3 m over the road: ${JSON.stringify({ atFloor, floorHalf, pastFloor, underMoved })}`);
   const floorLine = `a floor 3 m up held to ${atFloor.toFixed(3)} m over its hold, ${floorHalf.toFixed(2)} m 25 m on, ${pastFloor.toFixed(3)} m 47 m on, one under the road moving it ${underMoved.toFixed(3)} m`;
-  // (a4c) Walls (5.18r: shape.c WALL_*): a road 5 m from a 3.8 m step the mesh zigzags 0.3 m either way along it (a
-  // retaining wall, as by Locarno's Piazza Grande: its rows of vertices 0.7 m apart). The ground from the road's level
-  // width out to the wall held at the road's height; the wall vertical (3.2 m of its rise within 0.15 m) and straight
-  // (where it crosses halfway up within 0.15 m along 150 m); its foot's and top's vertices marked. The same step as a
-  // 35° bank (5.4 m across) gets no wall: nowhere steeper than the faces (1 m over 0.2 m at most).
-  let wallLine = '';
-  {
-    // A tile of rows of vertices (heights in metres) on a grid, its rows' v per column.
-    const encodeGrid = (C, R, uOf, vOf, hOf, minH, maxH) => {
-      const uq = [], vq = [], hq = [];
-      for (let j = 0; j < R; j++) for (let i = 0; i < C; i++) {
-        uq.push(uOf(i)); vq.push(vOf(i, j)); hq.push(Math.round(((hOf(i, j) - minH) / (maxH - minH)) * Qm));
-      }
-      const tris = [];
-      for (let j = 0; j < R - 1; j++) for (let i = 0; i < C - 1; i++) { const a = j * C + i; tris.push(a, a + 1, a + C + 1, a, a + C + 1, a + C); }
-      const order = [], map = new Map();
-      const ren = tris.map((t) => { if (!map.has(t)) { map.set(t, order.length); order.push(t); } return map.get(t); });
-      let hwm = 0;
-      const codes = ren.map((x) => { const c = hwm - x; if (c === 0) hwm++; return c; });
-      const sideOf = (pred) => order.map((k, i) => (pred(uq[k], vq[k]) ? i : -1)).filter((i) => i >= 0);
-      const edges = [sideOf((u) => u === 0), sideOf((u, v) => v === 0), sideOf((u) => u === Qm), sideOf((u, v) => v === Qm)];
-      const out = new Uint8Array(88 + 4 + order.length * 6 + 2 + 4 + codes.length * 2 + edges.reduce((a, e) => a + 4 + e.length * 2, 0));
-      const dv = new DataView(out.buffer);
-      dv.setFloat32(24, minH, true); dv.setFloat32(28, maxH, true);
-      let o = 88;
-      dv.setUint32(o, order.length, true); o += 4;
-      for (const arr of [zz(order.map((k) => uq[k])), zz(order.map((k) => vq[k])), zz(order.map((k) => hq[k]))]) for (const x of arr) { dv.setUint16(o, x, true); o += 2; }
-      if (o % 2) o++;
-      dv.setUint32(o, codes.length / 3, true); o += 4;
-      for (const c of codes) { dv.setUint16(o, c, true); o += 2; }
-      for (const e of edges) { dv.setUint32(o, e.length, true); o += 4; for (const x of e) { dv.setUint16(o, x, true); o += 2; } }
-      return out.subarray(0, o);
-    };
-    // Rows (metres north of the tile's south edge); the step's two rows, low and high, at its foot and top.
-    const C = 36, low = 200, high = 203.8, step = 140, roadV = 135;
-    const rowsAt = (across) => [0, 40, 80, 110, 125, step - 0.35, step - 0.35 + across, 160, 200, 250, mLat];
-    const tileOf = (across, jag) => {
-      const rows = rowsAt(across);
-      return encodeGrid(C, rows.length, (i) => Math.round((i / (C - 1)) * Qm),
-        (i, j) => {
-          const zig = j === 5 || j === 6 ? (i % 2 ? jag : -jag) : 0;
-          return Math.max(0, Math.min(Qm, Math.round(((rows[j] + zig) / mLat) * Qm)));
-        },
-        (i, j) => (j <= 5 ? low : high), low - 1, high + 1);
-    };
-    const wallRoad = new Float32Array([-1000, (roadV / mLat) * Qm, Qm + 1000, (roadV / mLat) * Qm, 0, ((Qm + 2000) / Qm) * mLon, 2.5, 0.08, 40, 0]);
-    const at = (m, east, north) => heightAt(m, (east / mLon) * Qm, (north / mLat) * Qm);
-    const wallTile = tileOf(0.7, 0.3), bankTile = tileOf(3.8 / Math.tan((35 * Math.PI) / 180), 0);
-    const walled = shapeOf(wallTile.slice(), hrect, wallRoad), banked = shapeOf(bankTile.slice(), hrect, wallRoad);
-    let pavement = 0, steepest = 0, banksteep = 0;
-    const where = [];
-    for (let e = 30; e <= 180; e += 15) {
-      const road = at(walled, e, roadV);
-      // Where it crosses halfway up, every 2 cm; its rise either side of there; the ground up to it.
-      let cross = NaN;
-      for (let n = 136; n <= 144; n += 0.02) if (at(walled, e, n) >= (low + high) / 2) { cross = n; break; }
-      where.push(cross);
-      for (let n = roadV + 2.6; n < cross - 0.1; n += 0.1) pavement = Math.max(pavement, Math.abs(at(walled, e, n) - road));
-      steepest = Math.max(steepest, at(walled, e, cross + 0.1) - at(walled, e, cross - 0.05));
-      for (let n = roadV + 2.5; n < step + 6; n += 0.1) banksteep = Math.max(banksteep, Math.abs(at(banked, e, n + 0.2) - at(banked, e, n)));
-    }
-    const spread = Math.max(...where) - Math.min(...where), mid = (Math.max(...where) + Math.min(...where)) / 2;
-    // Its marks (qm_decode's vertices: 16512 a wall's foot, 16640 its top).
-    core.reset();
-    const src = core.write(wallTile.slice());
-    const roadsAt = core.write(new Uint8Array(wallRoad.buffer, wallRoad.byteOffset, wallRoad.byteLength));
-    const res = core.alloc(core.exports.qm_result_size());
-    core.exports.qm_decode(src, wallTile.byteLength, hrect.west, hrect.south, hrect.east, hrect.north, 0, roadsAt, 1, 0, res);
-    core.sync();
-    const r = new DataView(core.buffer, res, core.exports.qm_result_size());
-    let feet = 0, tops = 0;
-    for (let i = 0, vc = r.getUint32(64, true), vo = r.getUint32(72, true); i < vc; i++) {
-      const w = new DataView(core.buffer, vo + i * 24 + 22, 2).getUint16(0, true);
-      feet += w === 16512; tops += w === 16640;
-    }
-    if (!(walled.status === 0 && pavement < 0.05 && steepest > 3.2 && spread < 0.15 && feet > 0 && tops > 0 && banked.status === 0 && banksteep < 1.0))
-      problems.push(`walls: ${JSON.stringify({ status: walled.status, pavement, steepest, spread, feet, tops, bank: banked.status, banksteep })}`);
-    wallLine = `a road beside a 3.8 m step zigzagging 0.3 m either way: walled ${(mid - roadV).toFixed(2)} m from its middle, ` +
-      `straight within ${spread.toFixed(2)} m along 150 m, ${steepest.toFixed(2)} m of it within 0.15 m, the ground up to it within ` +
-      `${pavement.toFixed(3)} m of the road, ${feet} vertices marked its foot and ${tops} its top; as a 35° bank no wall (at most ${banksteep.toFixed(2)} m over 0.2 m)`;
-
-    // (a4d) Walls measured once per road line (5.18s: walls.c wall_profile). Stand-in readings across a road every 2 m
-    // (its level width's half 3 m): to its left a sharp 3.8 m step 2.25 m past the level width for 20 positions, smeared
-    // over 3 m for the next 10, then 20 positions 22 m on smeared alone; to its right a 35° bank. Walls on the first 30
-    // (5.25 to 5.5 m from its middle), none on the lone smeared ones, none on the bank.
-    const WN = 25, wn = 50, S = new Float64Array(wn), HALF = new Float64Array(wn).fill(3), ZC = new Float64Array(wn).fill(200);
-    const HL = new Float64Array(wn * WN), HR = new Float64Array(wn * WN);
-    for (let k = 0; k < wn; k++) {
-      S[k] = k < 30 ? k * 2 : 80 + (k - 30) * 2;
-      for (let r = 0; r < WN; r++) {
-        const o = r * 0.5;
-        HL[k * WN + r] = k < 20 ? (o < 2.2 ? 200 : 203.8) : o <= 1 ? 200 : o >= 4 ? 203.8 : 200 + ((o - 1) / 3) * 3.8;
-        HR[k * WN + r] = 200 + Math.max(0, o - 1) * 0.7;
-      }
-    }
-    core.reset();
-    const put = (a) => core.write(new Uint8Array(a.buffer, a.byteOffset, a.byteLength));
-    const offs = [S, HALF, ZC, HL, HR].map(put), wOut = core.alloc(wn * 9 * 4);
-    const wCount = core.exports.wall_profile(...offs, wn, wOut);
-    core.sync();
-    const wp = new Float32Array(core.buffer.slice(wOut, wOut + wCount * 36));
-    let leftLeast = Infinity, leftMost = -Infinity, strays = 0;
-    for (let k = 0; k < wCount; k++) {
-      const dl = wp[k * 9 + 1], dr = wp[k * 9 + 5];
-      if (k < 30) { leftLeast = Math.min(leftLeast, dl); leftMost = Math.max(leftMost, dl); } else if (dl >= 0) strays++;
-      if (dr >= 0) strays++;
-    }
-    if (!(wCount === wn && leftLeast >= 5.2 && leftMost <= 5.55 && strays === 0))
-      problems.push(`measured walls: ${JSON.stringify({ wCount, leftLeast, leftMost, strays })}`);
-
-    // (a4e) Measured walls in the terrain (5.18s: shape.c). Two tiles, the second north of the first, a road running north
-    // through both at 105 m from their west edge, a 3.8 m step 6 m east of its middle in the elevation model, its wall
-    // measured 6.3 m east: the wall stands at 6.3 m in both, and their shared edge comes out alike in both. A road 4 m
-    // south of the second tile, outside it, its wall measured 6.4 m north of it (inside, where the model's step is at
-    // 6 m): the wall in the second tile at 6.4 m; none there without.
-    const xs = [0, 20, 40, 60, 80, 100, 104, 108, 110.65, 111.35, 114, 118, 130, 150, 170, 190, mLon];
-    const ys = [0, 30, 60, 90, 120, 150, 180, 210, 240, 270, mLat];
-    const stepTile = (eastWest) => {
-      // eastWest: the step runs east to west (rows), 2 m north of the tile's south edge; else north to south (columns) at 111 m.
-      const cols = eastWest ? [0, 40, 80, 120, 160, mLon] : xs, rows = eastWest ? [0, 1.65, 2.35, 20, 60, 120, 200, mLat] : ys;
-      return encodeGrid(cols.length, rows.length, (i) => Math.round((cols[i] / mLon) * Qm), (i, j) => Math.round((rows[j] / mLat) * Qm),
-        (i, j) => ((eastWest ? rows[j] >= 2.35 : cols[i] >= 111.35) ? high : low), low - 1, high + 1);
-    };
-    const north = { west: hrect.west, south: hrect.north, east: hrect.east, north: hrect.north + size };
-    const runNorth = (dy) => new Float32Array([(105 / mLon) * Qm, ((-30 - dy) / mLat) * Qm, (105 / mLon) * Qm, ((2 * mLat + 30 - dy) / mLat) * Qm,
-      0, 2 * mLat + 60, 3, 0.08, 40, 0]);
-    const wallsAlong = (len, right, left) => {
-      const out = [];
-      for (let s = 0; s <= len + 1e-9; s += 2) out.push(0, s, ...(left ?? [-1, 0, 0, 0]), ...(right ?? [-1, 0, 0, 0]));
-      return new Float32Array(out);
-    };
-    const measuredNS = wallsAlong(2 * mLat + 60, [6.3, low, high, 0.75]);
-    const tA = shapeOf(stepTile(false), hrect, runNorth(0), null, measuredNS), tB = shapeOf(stepTile(false), north, runNorth(mLat), null, measuredNS);
-    const atA = (e, n) => heightAt(tA, (e / mLon) * Qm, (n / mLat) * Qm), atB = (e, n) => heightAt(tB, (e / mLon) * Qm, (n / mLat) * Qm);
-    let edgeOff = 0;
-    for (let e = 100; e <= 120; e += 0.05) edgeOff = Math.max(edgeOff, Math.abs(atA(e, mLat) - atB(e, 0)));
-    const inside = [atA(111.2, 150), atA(111.4, 150)], onEdge = [atA(111.2, mLat), atA(111.4, mLat)];
-    // The road outside the second tile (4 m south of it), its wall measured 6.4 m north of its middle.
-    const runEast = new Float32Array([-1000, (-4 / mLat) * Qm, Qm + 1000, (-4 / mLat) * Qm, 0, ((Qm + 2000) / Qm) * mLon, 3, 0.08, 40, 0]);
-    const measuredEW = wallsAlong(((Qm + 2000) / Qm) * mLon, null, [6.4, low, high, 0.75]);
-    const outside = shapeOf(stepTile(true), north, runEast, null, measuredEW), bare = shapeOf(stepTile(true), north, runEast);
-    const atO = (m, e, n) => heightAt(m, (e / mLon) * Qm, (n / mLat) * Qm);
-    const fromOutside = [atO(outside, 100, 2.3), atO(outside, 100, 2.5)], withoutIt = atO(bare, 100, 2.3);
-    if (!(tA.status === 0 && tB.status === 0 && edgeOff < 0.01 && Math.abs(inside[0] - low) < 0.05 && Math.abs(inside[1] - high) < 0.05 &&
-      Math.abs(onEdge[0] - low) < 0.05 && Math.abs(onEdge[1] - high) < 0.05 && Math.abs(fromOutside[0] - low) < 0.05 &&
-      Math.abs(fromOutside[1] - high) < 0.05 && withoutIt > low + 2))
-      problems.push(`measured walls in the terrain: ${JSON.stringify({ edgeOff, inside, onEdge, fromOutside, withoutIt })}`);
-    wallLine += `; measured from readings: walls ${leftLeast.toFixed(2)}..${leftMost.toFixed(2)} m from the middle where sharp and on ` +
-      `where smeared, ${strays} where smeared alone or on a bank; measured into two neighbouring tiles: at 6.3 m in both ` +
-      `(${inside.map((h) => h.toFixed(2)).join('→')} 0.2 m apart, ${onEdge.map((h) => h.toFixed(2)).join('→')} on their shared edge), ` +
-      `the edge alike in both within ${edgeOff.toFixed(3)} m; from a road outside the tile ${fromOutside.map((h) => h.toFixed(2)).join('→')} ` +
-      `either side of 6.4 m (${withoutIt.toFixed(2)} without)`;
-  }
   if (after.status !== 0) problems.push(`hillside status ${after.status}`);
   if (!(worstTilt < 0.01)) problems.push(`the road on the hillside tilts ${(worstTilt * 100).toFixed(1)}% across`);
   if (!(worstAlong < 0.5)) problems.push(`the road's middle moved ${worstAlong.toFixed(2)} m`);
@@ -1856,7 +1702,7 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   if (drawn.triangles !== g1.tc) problems.push(`physics stands on ${g1.tc} triangles, ${drawn.triangles} are drawn`);
   console.log(`terrain under roads: a 30% hillside's road ${(worstTilt * 100).toFixed(2)}% across (its middle within ${worstAlong.toFixed(2)} m), ` +
     `closed ${hillOpen.open ? `but for ${hillOpen.open} edges with corners on them (≤ ${hillOpen.step.toFixed(3)} m)` : 'everywhere'}, ` +
-    `${cutMarks} vertices marked cut and ${fillMarks} fill; a pin 2 m up held to ${atPin.toFixed(3)} m, ${halfWay.toFixed(2)} m 16 m on, ${farOff.toFixed(3)} m 45 m on; a portal 7 m under it held to ${atPortal.toFixed(3)} m, a deck as low left alone (${deckLeft.toFixed(3)} m); ${floorLine}; ${wallLine}; ` +
+    `${cutMarks} vertices marked cut and ${fillMarks} fill; a pin 2 m up held to ${atPin.toFixed(3)} m, ${halfWay.toFixed(2)} m 16 m on, ${farOff.toFixed(3)} m 45 m on; a portal 7 m under it held to ${atPortal.toFixed(3)} m, a deck as low left alone (${deckLeft.toFixed(3)} m); ${floorLine}; ` +
     `Göschenen ${out.count} pieces (${drawn.used} cut in), ` +
     `triangles ${g0.tc} → ${g1.tc}, ${steep} pieces over 10% across before, at most ${(worstAfter * 100).toFixed(1)}% after, closed ` +
     `${gOpen.open ? `but for ${gOpen.open} edges with corners on them (≤ ${gOpen.step.toFixed(3)} m)` : 'everywhere'}; ` +

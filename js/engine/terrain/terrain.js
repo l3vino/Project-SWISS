@@ -188,15 +188,6 @@ function sameProfiles(was, now) {
   return true;
 }
 
-/* Whether the walls measured beside its roads a tile was cut with (pieces.js WALL_FLOATS a point, or null for none)
- * still stand for `now` (5.18s): the same points, all alike. */
-function sameWalls(was, now) {
-  if (!was || !now) return !was === !now;
-  if (was.length !== now.length) return false;
-  for (let i = 0; i < was.length; i++) if (was[i] !== now[i]) return false;
-  return true;
-}
-
 /* Whether pieces a tile was cut with still stand for `now` (both from
  * pieces.js, or null for none): the same pieces in the same order, their
  * half-widths (field 6) apart by less than WIDTH_RECUT, and the pins (field
@@ -227,7 +218,6 @@ function transferOf(roads) {
   if (roads.pieces) list.push(roads.pieces.buffer);
   if (roads.tracks) list.push(roads.tracks.buffer);
   if (roads.profiles) list.push(roads.profiles.buffer);
-  if (roads.walls) list.push(roads.walls.buffer);
   return list.length ? list : undefined;
 }
 
@@ -300,7 +290,6 @@ class TerrainTile {
     this.reshape = false;         // queued to be cut again
     this.cutPieces = null;        // the road pieces its mesh was cut with (a copy), for physics and for new widths
     this.cutProfiles = null;      // and the railways' given profiles (5.18d, a copy), for physics and for new ones
-    this.cutWalls = null;         // and the walls measured beside its roads (5.18s, a copy), likewise
     this.shaped = null;           // what the cutting did (codec.js shapeStats), for the probe
     // The railway's track built over it (5.18b: wasm/src/track.c), drawn by the terrain pass near the camera.
     this.trackVbuf = null;
@@ -798,9 +787,8 @@ export class Terrain {
     if (!roads || !sameCut(t.cutPieces, roads.pieces)) return false;
     // The railway's track switched on or off where there is one (5.18b): decoded again.
     if (Boolean(roads.tracks) !== t.tracksAsked) return false;
-    // A railway's given profile came or changed (5.18d), or a road's walls measured (5.18s): cut again.
+    // A railway's given profile came or changed (5.18d): cut again.
     if (!sameProfiles(t.cutProfiles, roads.profiles)) return false;
-    if (!sameWalls(t.cutWalls, roads.walls)) return false;
     t.roadsSig = roads.sig;
     this.shapeTotals.kept++;
     return true;
@@ -887,11 +875,6 @@ export class Terrain {
     return t.cutProfiles ? t.cutProfiles.slice() : null;
   }
 
-  /** The walls measured beside its roads tile `t`'s mesh was cut with (5.18s), likewise. */
-  shapedWalls(t) {
-    return t.cutWalls ? t.cutWalls.slice() : null;
-  }
-
   /* A pruned branch's tiles are no longer in the tree; loading one would
    * strand its buffers where nothing draws or drops them. */
   #loadable(t, now) {
@@ -975,13 +958,12 @@ export class Terrain {
         // What it is cut with, kept (the decode thread is handed the pieces).
         const cut = roads?.pieces ? roads.pieces.slice() : null;
         const cutProfiles = roads?.profiles ? roads.profiles.slice() : null;
-        const cutWalls = roads?.walls ? roads.walls.slice() : null;
         const tracks = roads?.tracks ?? null;
         let result;
         try {
           result = await this.client.run('terrain-tile', {
             url, rect: t.rect, skirt: skirtFor(t.z), accept: source.accept, ground: Boolean(this.wantsGround?.(t)),
-            roads: roads?.pieces ?? null, tracks, profiles: roads?.profiles ?? null, walls: roads?.walls ?? null,
+            roads: roads?.pieces ?? null, tracks, profiles: roads?.profiles ?? null,
           }, { item: t, cls, cost: 4, host: hostFor(source), timeout: 20000, transfer: transferOf(roads) });
         } catch (err) {
           // Called off: back in line whenever it is wanted again.
@@ -1008,7 +990,6 @@ export class Terrain {
         result.roadsSig = roads ? roads.sig : ROADS_NOT_READY;
         result.cutPieces = cut;
         result.cutProfiles = cutProfiles;
-        result.cutWalls = cutWalls;
         result.tracksAsked = Boolean(tracks);
         // To the GPU during a frame's upload slice, not the moment it lands.
         if (this.uploads) await this.uploads.schedule(() => this.#upload(t, result));
@@ -1056,11 +1037,11 @@ export class Terrain {
     this.inFlight++;
     try {
       const source = t.source, url = t.url, pieces = roads?.pieces ?? null, tracks = roads?.tracks ?? null;
-      const profiles = roads?.profiles ?? null, walls = roads?.walls ?? null;
-      const cut = pieces ? pieces.slice() : null, cutProfiles = profiles ? profiles.slice() : null, cutWalls = walls ? walls.slice() : null;
+      const profiles = roads?.profiles ?? null;
+      const cut = pieces ? pieces.slice() : null, cutProfiles = profiles ? profiles.slice() : null;
       const result = await this.client.run('terrain-tile', {
         url, rect: t.rect, skirt: skirtFor(t.z), accept: source.accept, ground: Boolean(this.wantsGround?.(t)),
-        roads: pieces, tracks, profiles, walls,
+        roads: pieces, tracks, profiles,
       }, { item: t, cls: VIEW, cost: 4, host: hostFor(source), timeout: 20000, transfer: transferOf(roads) });
       if (result.missing || t.state !== READY || t.url !== url) {
         if (!result.missing) this.#recycle(result);
@@ -1069,7 +1050,6 @@ export class Terrain {
       result.roadsSig = sig;
       result.cutPieces = cut;
       result.cutProfiles = cutProfiles;
-      result.cutWalls = cutWalls;
       result.tracksAsked = Boolean(tracks);
       const swap = () => {
         if (t.state !== READY) { this.#recycle(result); return; }
@@ -1148,10 +1128,8 @@ export class Terrain {
     t.roadsWaitUntil = 0;
     this.cutBytes += (r.cutPieces?.byteLength ?? 0) - (t.cutPieces?.byteLength ?? 0);
     this.cutBytes += (r.cutProfiles?.byteLength ?? 0) - (t.cutProfiles?.byteLength ?? 0);
-    this.cutBytes += (r.cutWalls?.byteLength ?? 0) - (t.cutWalls?.byteLength ?? 0);
     t.cutPieces = r.cutPieces ?? null;
     t.cutProfiles = r.cutProfiles ?? null;
-    t.cutWalls = r.cutWalls ?? null;
     t.shaped = r.shape ?? null;
     if (r.shape) {
       const s = this.shapeTotals;
@@ -1196,10 +1174,9 @@ export class Terrain {
   #release(t) {
     this.shapeable.delete(t);
     t.roadsSig = ROADS_NOT_READY;
-    this.cutBytes -= (t.cutPieces?.byteLength ?? 0) + (t.cutProfiles?.byteLength ?? 0) + (t.cutWalls?.byteLength ?? 0);
+    this.cutBytes -= (t.cutPieces?.byteLength ?? 0) + (t.cutProfiles?.byteLength ?? 0);
     t.cutPieces = null;
     t.cutProfiles = null;
-    t.cutWalls = null;
     t.tracksAsked = false;
     this.lru.remove(t);
     t.vbuf?.destroy();
@@ -1568,10 +1545,6 @@ export class Terrain {
     s.nodes = this.tiles.size;
     s.dropped = this.dropped;
     s.shaping = this.shapeTotals;
-    // (Shaped tiles cut with walls measured beside their roads, 5.18s.)
-    let walled = 0;
-    for (const t of this.shapeable) if (t.cutWalls) walled++;
-    s.walled = walled;
     s.shapeLevel = this.shaping ? this.shapeLevel : null;
     s.reshapes = this.reshapes.length;
     s.cutBytes = this.cutBytes;
