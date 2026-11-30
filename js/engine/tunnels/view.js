@@ -177,12 +177,11 @@ export class TunnelView {
 
   /**
    * The tunnels for the probe: the thread's report of its tubes (tunnels.js report), with what only this thread
-   * knows: each tube's portal checks (trimSeen), whether the camera is in its mesh, its cuttings' walls against the
-   * ground as drawn; the portals; the bore the camera is in.
-   * @param groundAt  (lon, lat) => the ground as drawn (accurate), or null
+   * knows: each tube's portal checks (trimSeen), whether the camera is in its mesh; the portals; the bore the camera
+   * is in.
    * @param camera    { lon, lat, height }
    */
-  async report(groundAt, camera) {
+  async report(camera) {
     let base = null;
     try { base = await this.thread.request('report', null, undefined, { timeout: 10000 }); } catch (err) { base = { error: err.message, tubes: [] }; }
     if (!base) return null;
@@ -192,7 +191,6 @@ export class TunnelView {
       const m = drawn.get(t.key);
       t.trimSeen = m?.tube.trimSeen ?? null;
       if (t.mesh) t.mesh.inside = Boolean(m?.inside);
-      t.cuttings = m?.cuttings ? m.cuttings.map((c) => c && cuttingReport(c, groundAt)) : null;
     }
     const b = this.boreAt(camera.lon, camera.lat, camera.height - 1.7, {});
     return {
@@ -321,29 +319,6 @@ export class TunnelView {
       if (m && !m.inside) { m.inside = true; m.insideAt = NaN; }
     }
   }
-}
-
-/* A portal's cutting for the probe (5.17u: tunnels.js cuttingFrom): metres long, the walls' half-width apart, their
- * tops' most either side, the headwall's top lowest and highest (metres over the floor); at its collar, a quarter, half
- * and three quarters out and its end: metres out, each wall's top and the ground as drawn 1 m outside it (null: not
- * indexed), over the floor there. */
-function cuttingReport(c, groundAt) {
-  const r2 = (v) => Math.round(v * 100) / 100;
-  return {
-    len: c.len, half: r2(c.half),
-    walls: [0, 1].map((k) => { let most = -Infinity; for (let i = 0; i < c.n; i++) most = Math.max(most, c.tops[2 * i + k]); return r2(most); }),
-    head: [r2(Math.min(...c.head)), r2(Math.max(...c.head))],
-    along: [0, 0.25, 0.5, 0.75, 1].map((f) => {
-      const d = f * c.len, i = Math.min(c.n - 1, Math.round((d / c.len) * (c.n - 1))), floor = c.h + c.rise * d;
-      const at = (a) => {
-        const x = c.te * c.dir * d + c.tn * a, y = c.tn * c.dir * d - c.te * a, m = (6378137 * Math.PI) / 180;
-        const g = groundAt(c.lon + x / (m * Math.cos((c.lat * Math.PI) / 180)), c.lat + y / m);
-        return g === null ? null : r2(g - floor);
-      };
-      const w = c.half + Math.min(d, c.wing ?? 1e9) * (c.splay ?? 0) + 1.5;   // (1 m past a wall's outer face)
-      return [Math.round(d), r2(c.tops[2 * i]), at(c.off - w), r2(c.tops[2 * i + 1]), at(c.off + w)];
-    }),
-  };
 }
 
 /* The daylight falling in at a mesh's portals where the camera is in it (its insideAt), against level ground's, as

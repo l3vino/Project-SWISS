@@ -2162,9 +2162,12 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
 
     if (!(rails.wire > 0) || Math.abs(rails.lo - 5) > 1e-3 || !(rails.hi > 5.16 && rails.hi < 8)) problems.push(`the conductor rail: ${rails.n} vertices, ${rails.lo.toFixed(2)}..${rails.hi.toFixed(2)} m up, ${rails.wire} of its wire`);
     if (!(fans.n > 0) || !(fans.lo >= 4.6 - 1e-3)) problems.push(`jet fans: ${fans.n} vertices, from ${fans.lo.toFixed(2)} m up`);
-    const looks = [lookFor({ family: 1 }, { id: 'footway' }, box({ width: 3, height: 2.8 }), null, 40).look, lookFor({ family: 1 }, { id: 'path' }, box({ width: 3, height: 2.8 }), null, 40).look,
+    // (5.18t: a path's underpass is a walk tunnel, a hill path's 400 m one the bare rock, a track's underpass a small road's.)
+    const walkBox = box({ width: 3, height: 2.6 });
+    const looks = [lookFor({ family: 1 }, { id: 'footway' }, walkBox, null, 40).look, lookFor({ family: 1 }, { id: 'path' }, walkBox, null, 40).look,
+      lookFor({ family: 1 }, { id: 'path' }, walkBox, null, 400).look, lookFor({ family: 1 }, { id: 'track' }, walkBox, null, 40).look,
       railLook.look, roadLook.look];
-    if (looks.join() !== [LOOK.FOOT, LOOK.ROCK, LOOK.RAIL, LOOK.ROAD].join() || roadLook.ways !== 1 || !(roadLook.flags & LOOK_SAFETY) || railLook.flags & LOOK_SLAB) problems.push(`looks ${looks.join()}, ways ${roadLook.ways}, flags ${roadLook.flags}/${railLook.flags}`);
+    if (looks.join() !== [LOOK.FOOT, LOOK.FOOT, LOOK.ROCK, LOOK.ROAD, LOOK.RAIL, LOOK.ROAD].join() || roadLook.ways !== 1 || !(roadLook.flags & LOOK_SAFETY) || railLook.flags & LOOK_SLAB) problems.push(`looks ${looks.join()}, ways ${roadLook.ways}, flags ${roadLook.flags}/${railLook.flags}`);
     const fitLineN = `fittings: a conductor rail ${rails.lo.toFixed(2)}..${rails.hi.toFixed(2)} m up (${rails.n} vertices), jet fans from ${fans.lo.toFixed(2)} m up (${fans.n / 64} pairs, every ${roadLook.fanStep} m), rails' heads ${railTop.toFixed(3)} m up (${railVerts} vertices, flush at the portals${railLine}${cutLine}), ${lampsDown} luminaires facing down, a handrail (${railsAt} vertices)`;
     meshLine = `stand-in tube ${m.rings} rings, ${m.vertexCount} vertices, ${m.indexCount / 3} triangles (${collars} of the collar and wing walls), floor within ${floorOff.toFixed(3)} m; ${fitLineN}; ` +
       `as a road tunnel with a ventilation ceiling ${mr.indexCount / 3} triangles, ${slab} of the slab facing down at 5 m, ${slabTop} up on it, a bulkhead of ${bulkhead} over it at the portal; ` +
@@ -2298,15 +2301,6 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
         fillZs.every((z) => Math.abs(z - fillTop) < 0.01) && !keptFit.ends[0].fill && !keptFit.ends[1].fill && nearFit.section && !nearFit.ends[0].fill && !nearFit.ends[1].fill &&
         A.length === 10 && Math.hypot(A[0] - mxC, A[1] - myC) < 0.01 && Math.abs(A[6] - (sideC + 0.3)) < 1e-3 &&
         pinsM.widen && Math.abs(pinsM.widen[3] - (sideC - midOff + 0.3)) < 0.01)) problems.push(fillLine);
-  // (5.18q) An underpass's mouth in a cut gets the portals' concrete (tunnels.js cuttingFrom: headwall, splayed wing walls,
-  // walls stepping down with the ground) where the ground out of it stands 1.5 m or more over its floor: 3 m, one 8 m
-  // long; 1 m, none (a long tunnel's from 0.4 m, as since 5.17v).
-  const { cuttingFrom } = await import('../js/engine/tunnels/tunnels.js');
-  const cutFrame = { lon: 8.6, lat: 46.5, h: 500, te: 1, tn: 0, dir: 1, off: 0, wide: 1, rise: 0 };
-  const cutGround = (rise) => Float64Array.from({ length: 11 * 3 + 9 }, (_, i) => (i < 33 ? 500 + Math.max(0, rise - Math.floor(i / 3) * 0.75) : 500 + rise));
-  const cutIn = cuttingFrom(cutFrame, 5, cutGround(3), 1.5), cutLow = cuttingFrom(cutFrame, 5, cutGround(1), 1.5), cutLong = cuttingFrom(cutFrame, 5, cutGround(1), 0.4);
-  const underpassCutLine = `an underpass's mouth in a cut 3 m deep ${cutIn ? `walled ${cutIn.len} m out (headwall ${Math.max(...cutIn.head).toFixed(2)} m)` : 'not walled'}, 1 m deep ${cutLow ? 'walled' : 'not walled'} (a long tunnel's ${cutLong ? `${cutLong.len} m` : 'none'})`;
-  if (!(cutIn && cutIn.len === 8 && !cutLow && cutLong)) problems.push(underpassCutLine);
   // 3 m of ground over a 60 m one: the least box of its kind (2.5 m inside, 0.25 m of concrete and 0.2 m of soil over
   // it: 5.17h; 5.17f and g found no ground over their 2.8 m one and dug an open cutting the whole way). 2.7 m: no
   // tube at all, the way runs in the open (tunnels.js openWays).
@@ -2349,7 +2343,7 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   const fitLine = `fit: underpass a ${under.section?.height.toFixed(1)} m box from ${u0?.start} and ${u1?.start} m in (collar ${u0?.collar}), its concrete ${under.collarWidth?.toFixed(2)} m thick; ` +
     `no room: ${none.section ? 'built' : 'not built'}; hillside face ${h0?.face} m in, the tube from ${h0?.start?.toFixed(2)} m in, its outer side ${h0?.shell} m (the hill falling away to its right: ${f0?.shell} m); 3 m of ground over a 60 m one: ${flat.section ? `a ${flat.section.height.toFixed(1)} m box` : 'not built'}, 2.7 m: ${low.section ? 'built' : 'not built'}, a path under 2.6 m: ${pathUnder.section ? `a ${pathUnder.section.height.toFixed(1)} m box` : 'not built'}; ` +
     `under a valley the floor dips ${dip.floor.dipped.toFixed(1)} m (vault ≥ ${worstCover.toFixed(2)} m under the ground, ≤ ${(worstGrade * 100).toFixed(2)}%); ` +
-    `to a dead end under a town ${(500 - stEnd).toFixed(1)} m down; ${underLine}; ${crossLine}; ${fillLine}; ${underpassCutLine}`;
+    `to a dead end under a town ${(500 - stEnd).toFixed(1)} m down; ${underLine}; ${crossLine}; ${fillLine}`;
   console.log(`tunnels: stand-in ${rail.length} railway tube, ${t0?.tracks} tracks, ${t0?.length.toFixed(0)} m, ends ${t0?.ends.map((e) => e.type).join('/')}; ` +
     `Göschenen ${gRuns.length} runs → ${gTubes.length} tubes; ${impliedLine}; ${meshLine}; ${fitLine} — ${problems.length ? `WRONG: ${problems.join('; ')}` : 'as built'}`);
   if (problems.length) process.exitCode = 1;

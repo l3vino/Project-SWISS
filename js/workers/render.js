@@ -1794,7 +1794,7 @@ function adaptEye(dt) {
  * what is drawn of them here. */
 async function tunnelsReport() {
   if (!tunnels) return null;
-  const base = await tunnels.report(exactGround, camera);
+  const base = await tunnels.report(camera);
   if (!base) return null;
   return {
     ...base, eye: { gain: eye.gain, light: eye.light },

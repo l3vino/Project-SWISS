@@ -49,10 +49,10 @@ import { GroundPoints } from '../terrain/ground-points.js';
 import { TUBE_END, TUBE_POINT, LINE_FLOATS, LINE_MOST } from './groups.js';
 import { placeOn } from './trace.js';
 import { sectionFor, tableEntry, floorProfile, clearanceFor, outlineAt, wallRound, lookFor, vaultUp, LOOK, MATERIAL } from './sections.js';
-import { meshPoints, spineOf, middleAt, boreWide, MESH_END, POINT_DOUBLES, HEAD_N, CUT_FOOT } from './mesh.js';
+import { meshPoints, spineOf, middleAt, boreWide, MESH_END, POINT_DOUBLES } from './mesh.js';
 import { fitPoints, fitTube, SHORT, COLLAR_WIDTH } from './fit.js';
 import { boreCut, addAprons, boreMeets } from './cuts.js';
-import { placedCopy, wingOff, WING_SPLAY, WING_LEN } from './placed.js';
+import { placedCopy } from './placed.js';
 import { railFloors, stationFloor, gradeLimit, steepest } from './junctions.js';
 import { floorKey } from '../vector/portals.js';
 import { impliedKey, impliedPoints, impliedHolds } from './runs.js';
@@ -94,25 +94,6 @@ const IMPLIED_BATCH = 12, IMPLIED_NEAR = 1500;
 const NEAR_OVER = 1.5, RISE_REACH = 9;
 /* Metres out of a portal as mapped its approach's ground is drawn as the floor is (5.17r: cuts.js addAprons). */
 const APRON_OUT = 20;
-/* A portal's cutting (5.17u, tunnel.c `cutting`): looked for every CUT_STEP metres out of its collar to CUT_MOST,
- * running out to where the ground along its middle comes within CUT_ENDS of its floor (beyond, the way runs on the
- * ground; 5.17u's first cut ran on while the ground at either wall was over it, 80 m of walls along a road on a
- * hillside); its walls stand CUT_OUT past the collar's outer side, their tops CUT_OVER over the ground at their outer
- * faces, where the terrain meets them (between CUT_LEAST and CUT_TALL over the floor: a wall lower than the ground at
- * its face would leave the terrain's cut edge open over it), the headwall's over the ground CUT_BEHIND metres inside
- * its face. */
-const CUT_STEP = 2, CUT_MOST = 20, CUT_ENDS = 0.4, CUT_OUT = 0.3, CUT_OVER = 0.15, CUT_LEAST = 0.5, CUT_TALL = 40, CUT_BEHIND = 0.5;
-const CUT_WALL = 0.5, CUT_AGAIN_MS = 250;
-/* Since 5.17v (his words on 5.17u: "now it looks too strange"): as the real portals by Giubiasco, short wing walls
- * splayed WING_SPLAY (tan 30°) off the way either side over their first WING_LEN metres (a whole number of CUT_STEPs;
- * tunnel.c WING_LEN), then along it, each one's top in straight runs through the ground's heights along it, never under
- * one and at most CUT_SLACK over one (topLine: it steps down where the ground does), out to CUT_MOST at most. A road's
- * tunnel under CUT_ROAD_LEAST (an underpass) has one only where the ground out of its mouth stands UNDERPASS_CUT or more
- * over its floor: its road in a cut (5.18q, his screenshots: by Camorino a box under the motorway's embankment had
- * cuttings dug into its slope, and in Locarno the sunken roads under the square ran between jagged terrain walls; 5.17u
- * put concrete at every road underpass, those in level ground too). */
-const CUT_SLACK = 0.6, CUT_ROAD_LEAST = 150, UNDERPASS_CUT = 1.5;
-const CUT_THICK = CUT_WALL * Math.hypot(1, WING_SPLAY);   // a wing wall's thickness across the way
 const GROUND_LEVEL = 17;
 const LEAST_LEVEL = 12;
 /* Terrain tiles kept indexed for the ground (those no list waits for go first, the least lately used), and lists
@@ -1170,33 +1151,6 @@ export class TunnelSet {
     return g;
   }
 
-  /*
-   * Each portal's cutting (5.17t; tunnel.c `cutting` builds it from the mesh's end, this its frame the same way):
-   * [end 0, end 1], each null (none: the ground out of the collar is not over its floor) or cuttingFrom's; null while
-   * the ground there is on its way (its tiles go with the tube's: #pick).
-   */
-  #cuttings(r, mp, sec, cw) {
-    const near = r.tube, f = r.fit.ends, out = [null, null];
-    let waiting = false;
-    for (let e = 0; e < 2; e++) {
-      const fe = f[e];
-      if (near.ends[e].type !== TUBE_END.PORTAL || !fe || mp.count < 2) continue;
-      // (An underpass's only where its road runs in a cut, 5.18q.)
-      const least = near.family === 2 || near.length >= CUT_ROAD_LEAST ? CUT_ENDS : UNDERPASS_CUT;
-      const g = cuttingFrame(mp, e, fe.collar ?? 0, fe.rise ?? 0);
-      const half = outlineAt(sec, g.wide).half + cw + CUT_OUT;
-      const key = `k|${portalKey(near.ends[e], near.family)}|${g.lon.toFixed(6)},${g.lat.toFixed(6)},${half.toFixed(1)}`;
-      const gr = this.#groundFor(key, () => ({ lonlat: cuttingPoints(g, half) }));
-      if (gr.state === 'tiles') {
-        waiting = true;
-        if (!(r.grounds ??= []).includes(gr)) r.grounds.push(gr);
-        continue;
-      }
-      if (gr.state === 'done' && gr.heights) out[e] = cuttingFrom(g, half, gr.heights, least);
-    }
-    return waiting ? null : out;
-  }
-
   /* ---- meshes ----------------------------------------------------------------- */
 
   async #runMesh(r) {
@@ -1214,11 +1168,14 @@ export class TunnelSet {
       const mp = meshPoints(near, r.floorAt, sec.half, zoom, from, to, sec.low?.half ?? 0, facing);
       const o = mp.origin, origin = geodeticToEcef(o.lon, o.lat, o.h);
       const ends = near.ends.map(meshEnd);
-      // No wing walls (5.17d): the road's own cut holds the slope beside the approach (shape.c, pinned at the portal).
+      // No walls at a portal (5.18t, his words: "don't ever do ANY walls, NEVER. just put the hole in"; "A tunnel is just
+      // essentially air that goes through a mountain"): no face round its opening, no outer side over its vault, no
+      // cutting, no wing walls (tunnel.c builds none with no collar); the terrain opened along its outline is the hole,
+      // the road in front on the ground (shape.c, pinned at the portal).
       // How it looks inside by what it is for (5.17n, sections.js lookFor): its lamps, walls and fittings.
       const look = lookFor(near, r.kind, sec, r.entry, (r.whole ?? near).length);
-      const spec = { origin: [origin[0], origin[1], origin[2]], ends, spring: sec.spring, ringStep: 25, collar: r.fit.collarWidth ?? COLLAR_WIDTH,
-        ceiling: sec.ceiling ?? 0, collarDepth: [f[0]?.collar ?? 0, f[1]?.collar ?? 0], shell: [f[0]?.shell ?? 0, f[1]?.shell ?? 0], wingTop: [0, 0],
+      const spec = { origin: [origin[0], origin[1], origin[2]], ends, spring: sec.spring, ringStep: 25, collar: 0,
+        ceiling: sec.ceiling ?? 0, collarDepth: [f[0]?.collar ?? 0, f[1]?.collar ?? 0], shell: [0, 0], wingTop: [0, 0],
         rise: [f[0]?.rise ?? 0, f[1]?.rise ?? 0], overhead: look.overhead, fanStep: look.fanStep, gauge: look.gauge ?? 0 };
       // Luminaires' housings where the lamps hang in the vault or under the ceiling, a handrail along a railway's
       // walkways (5.17p, his words on 5.17o: "more detailed tunnels").
@@ -1233,11 +1190,6 @@ export class TunnelSet {
       }
       // Its tracks on a ballast bed as high as the open track's, so that runs straight in (5.18c: tunnel.c bedTop).
       if (look.look === LOOK.RAIL) spec.bedTop = this.trackBed;
-      // Its portals' cuttings (5.17t, tunnel.c `cutting`): from the ground out of each collar; until that ground is
-      // here, the mesh waits (its tiles fetched first as the tube's: #pick).
-      const cuttings = this.#cuttings(r, mp, sec, spec.collar);
-      if (cuttings === null) { r.meshWanted = true; r.meshAgainAt = performance.now() + CUT_AGAIN_MS; return; }
-      spec.cutting = cuttings.map((c) => (c ? { len: c.len, half: c.half, tops: c.tops, feet: c.feet, head: c.head } : null));
       // The room it takes, cut out of the terrain and of what is built (cuts.js): from its points before they go to
       // the decode thread; where the ground is far over its vault, nothing can reach into it.
       const coverAt = r.fit.floor ? coverAlong(r.fit.floor) : null;
@@ -1248,8 +1200,7 @@ export class TunnelSet {
       const aprons = [];
       for (let e = 0; e < 2; e++) {
         const fe = f[e], collar = fe?.collar ?? 0;
-        // (A cutting's floor is the tube's own, its walls hold the ground: no apron.)
-        if (!fe || near.ends[e].type !== TUBE_END.PORTAL || cuttings[e]) continue;
+        if (!fe || near.ends[e].type !== TUBE_END.PORTAL) continue;
         const sTube = e === 0 ? from : to, rise = fe.rise ?? 0, h = r.floorAt(sTube);
         if ((fe.start ?? 0) - collar >= APRON_LEAST) {
           aprons.push(meshPoints(near, (s) => h + rise * Math.abs(s - sTube), sec.half, zoom, e === 0 ? 0 : to + collar, e === 0 ? from - collar : near.length, sec.low?.half ?? 0));
@@ -1272,14 +1223,11 @@ export class TunnelSet {
         }
       }
       addAprons(cut, aprons, sec);
-      // The terrain inside each cutting is left out, from a hair under its floor up (terrain.wgsl inBore: a piece
-      // of the terrain's that is not an apron), out to its walls' outer faces.
-      for (const c of cuttings) if (c) addCuttingBox(cut, c);
       const sphere = meshSphere(mp, sec, r.fit.collarWidth ?? COLLAR_WIDTH);
       // The box round it (the bodies' questions start with it) and the copy of the tube as placed that the render
       // thread keeps for them (placed.js), made with the floor the mesh is made with.
-      const box = meshBox(near.points, cuttings);
-      const copy = placedCopy(r, box, cuttings, this.#portalState(r));
+      const box = meshBox(near.points);
+      const copy = placedCopy(r, box, null, this.#portalState(r));
       const points = mp.points, profile = Float32Array.from(sec.points);
       const m = await this.client.run('tunnel-mesh', { spec, points, profile }, { cls: VIEW, cost: 1, transfer: [points.buffer, profile.buffer] });
       if (this.records.get(near.key) !== r || r.sig !== sig) return;
@@ -1300,8 +1248,6 @@ export class TunnelSet {
         portals: [f[0] ? from : -1e9, f[1] ? to : 1e9],
         inside: false,
         cut,
-        // Its portals' cuttings (boreAt: their floors to stand on; the road in front pinned past them).
-        cuttings,
       };
       // Drawn once the render thread has its buffers (made there in a frame's upload slice: view.js).
       await this.sink.mesh(mesh, m, copy);
@@ -1408,9 +1354,8 @@ export class TunnelSet {
           offset: q.offset, bend: q.bend,
           half: w.half, spring: w.top, crown: w.crown, archY: w.archY, archA: w.archA, archH: w.archH,
           before: -q.from, depth: q.depth,
-          // The tube's half-width at its mouth (the road in front: vector/portals.js) and its walls' concrete (fit.js
-          // collarWidth: the mesh's collar).
-          mouth, wall: r.fit.collarWidth ?? 0,
+          // The tube's half-width at its mouth (the road in front: vector/portals.js; no walls round it, 5.18t).
+          mouth,
           // How far round it the opening reaches (the tiles it opens), and the tiles drawn from both sides (seen from
           // inside the tunnel, the ground round the way out is met from beneath: terrain.wgsl fsPortal).
           open: reachOpen,
@@ -1419,17 +1364,15 @@ export class TunnelSet {
           // Where the tube starts, metres in (fit.js: where the ground covers it), and the open cutting up to there.
           start: f.start ?? 0,
           cutting: cuttingOf(r, e),
-          // Metres out of the portal as mapped its cutting runs (5.17t: the road in front is pinned there).
-          cut: r.mesh.cuttings?.[e] ? Math.max(0, r.mesh.cuttings[e].len - ((f.start ?? 0) - (f.collar ?? 0))) : 0,
           // Whether its way goes on as a bridge (#portalFloor: its floor on the deck, 5.17x).
           bridge: this.ground.lists.get(`a|${near.family}|${end.lon.toFixed(5)}|${end.lat.toFixed(5)}`)?.bridge === true,
           // Metres its tube runs on out of it under a way crossing over its mouth, and those ways to hold over its top
           // (fit.js crossingsOver, 5.18n).
           collar: f.collar ?? 0, over: f.over ?? null,
-          // The bore's middle at the mouth and its half-width there to its walls' outer faces (the level cut in front of
-          // it as wide as it, where it is), and a short tube's ground filled in over it (fit.js fillOver; 5.18o).
+          // The bore's middle at the mouth and its half-width there (the level cut in front of it as wide as it, where it
+          // is), and a short tube's ground filled in over it (fit.js fillOver; 5.18o).
           mid: [end.lon - (end.dirY * f.offset) / (111320 * Math.cos((end.lat * Math.PI) / 180)), end.lat + (end.dirX * f.offset) / 111132],
-          side: f.outline.half + (r.fit.collarWidth ?? 0), fill: f.fill ?? null,
+          side: f.outline.half, fill: f.fill ?? null,
         });
       }
     }
@@ -1446,14 +1389,14 @@ export class TunnelSet {
     for (const m of this.meshes) { m.cutIndex = m.cut ? this.cuts.indexOf(m.cut) : -1; m.meet = null; }
     this.stats.meets = this.meets.reduce((n, list) => n + list.length, 0) / 2;
     // Each portal's floor, for the road running into it (vector/portals.js): told to the road tiles when it changes.
-    // (And the tunnel's half-width there to its walls' outer faces: the road's level cut in front of it is as wide as
-    // the tunnel and its walls, else a line of sight out through the mouth's lower corners runs on under its banks.)
+    // (And the tunnel's half-width there: the road's level cut in front of it is as wide as the tunnel, else a line of
+    // sight out through the mouth's lower corners runs on under its banks.)
     // (And the open cutting from the portal to where the tube starts: 5.17f.)
     // (And whether its way goes on as a bridge: no level cut or apron of its own under the deck, 5.17x.)
     // (And how far its tube runs on out of it, and the ways crossing over it to hold over its top: 5.18n.)
     // (And the bore's middle and half-width at its mouth, and the ground filled in over a short tube: 5.18o.)
     const floors = this.portals.map((q) => ({
-      lon: q.lon, lat: q.lat, height: q.h, rise: q.rise, half: q.mouth + q.wall, outX: -q.dirX, outY: -q.dirY, cutting: q.cutting, cut: q.cut,
+      lon: q.lon, lat: q.lat, height: q.h, rise: q.rise, half: q.mouth, outX: -q.dirX, outY: -q.dirY, cutting: q.cutting,
       bridge: q.bridge, collar: q.collar, over: q.over, midLon: q.mid[0], midLat: q.mid[1], side: q.side, fill: q.fill,
     }));
     const sig = floors.map(floorKey).join('|');
@@ -1561,7 +1504,7 @@ export class TunnelSet {
 
 /** A mesh's fields the render thread draws it with (view.js; passes/tunnels.js), sent with its buffers. */
 export const MESH_FIELDS = ['id', 'origin', 'originLonLat', 'zoom', 'mercOrigin', 'center', 'radius', 'indexCount', 'bytes', 'lampStep', 'lamp',
-  'lampColour', 'lampSize', 'look', 'flags', 'ways', 'wall', 'spring', 'inner', 'kerb', 'ceiling', 'portals', 'cut', 'cuttings'];
+  'lampColour', 'lampSize', 'look', 'flags', 'ways', 'wall', 'spring', 'inner', 'kerb', 'ceiling', 'portals', 'cut'];
 
 /* A tube's floor along it for the probe: [s, height] at most every 10 m (41 at most), its ends among them. */
 function floorSamples(r) {
@@ -1844,122 +1787,14 @@ function median(v) {
 
 export { MATERIAL };
 
-/* ---- portal cuttings (5.17t) ---------------------------------------------------------------------------------- */
-
-const WGS84_A = 6378137, DEG = Math.PI / 180;
-
-/* A cutting's frame as tunnel.c makes it from the mesh's end (ring_between, ring_beyond): where its collar's ring is
- * (degrees, its floor), the way along there (te, tn: east and north), which way is out along it (dir), the bore's
- * middle right of the line there and how many lines wide it is; the floor's rise a metre out. */
-function cuttingFrame(mp, e, collar, rise) {
-  const p = mp.points, n = mp.count, i = e === 0 ? 0 : n - 1, j = e === 0 ? 1 : n - 2;
-  const oa = (e === 0 ? i : j) * POINT_DOUBLES, ob = (e === 0 ? j : i) * POINT_DOUBLES, o = i * POINT_DOUBLES;
-  const latm = 0.5 * (p[oa + 1] + p[ob + 1]) * DEG;
-  const de = (p[ob] - p[oa]) * DEG * WGS84_A * Math.cos(latm), dn = (p[ob + 1] - p[oa + 1]) * DEG * WGS84_A;
-  const l = Math.hypot(de, dn) || 1, te = de / l, tn = dn / l, dir = e === 0 ? -1 : 1, d = dir * collar;
-  return {
-    lon: p[o] + (te * d) / (WGS84_A * Math.cos(p[o + 1] * DEG)) / DEG, lat: p[o + 1] + (tn * d) / WGS84_A / DEG, h: p[o + 2] + rise * collar,
-    te, tn, dir, off: p[o + 7], wide: p[o + 8] || 1, rise,
-  };
-}
-
-/* Degrees of the point `d` metres out of a cutting's collar and `a` right of its line. */
-function cuttingPoint(g, d, a) {
-  const x = g.te * g.dir * d + g.tn * a, y = g.tn * g.dir * d - g.te * a;
-  return [g.lon + x / (WGS84_A * Math.cos(g.lat * DEG) * DEG), g.lat + y / (WGS84_A * DEG)];
-}
-
-
-/* The box round a tube's mesh (degrees, [west, south, east, north]): its spine and 30 m round, and its portals'
- * cuttings out to their ends (the bodies' questions start with it: placed.js TubeQuery). */
-function meshBox(p, cuttings) {
+/* The box round a tube's mesh (degrees, [west, south, east, north]): its spine and 30 m round (the bodies' questions
+ * start with it: placed.js TubeQuery). */
+function meshBox(p) {
   let w = Infinity, so = Infinity, e = -Infinity, no = -Infinity;
   for (let k = 0; k < p.length; k += TUBE_POINT) { w = Math.min(w, p[k]); e = Math.max(e, p[k]); so = Math.min(so, p[k + 1]); no = Math.max(no, p[k + 1]); }
   const dl = 30 / (111320 * Math.cos((so * Math.PI) / 180)), dt = 30 / 111132;
-  const box = [w - dl, so - dt, e + dl, no + dt];
-  for (const c of cuttings ?? []) {
-    if (!c) continue;
-    const far = cuttingPoint(c, c.len, c.off);
-    box[0] = Math.min(box[0], far[0] - dl); box[1] = Math.min(box[1], far[1] - dt);
-    box[2] = Math.max(box[2], far[0] + dl); box[3] = Math.max(box[3], far[1] + dt);
-  }
-  return box;
+  return [w - dl, so - dt, e + dl, no + dt];
 }
-
-/* Where a cutting's ground is looked at: every CUT_STEP out to CUT_MOST, its middle and both walls' outer faces; then
- * HEAD_N across its headwall, CUT_BEHIND inside its face. */
-function cuttingPoints(g, half) {
-  const pts = [];
-  const at = (d, a) => { const q = cuttingPoint(g, d, a); pts.push(q[0], q[1]); };
-  for (let i = 0; i <= CUT_MOST / CUT_STEP; i++) {
-    const d = i * CUT_STEP, w = wingOff(half, d) + CUT_THICK;
-    at(d, g.off); at(d, g.off - w); at(d, g.off + w);
-  }
-  for (let k = 0; k < HEAD_N; k++) at(-CUT_BEHIND, g.off - half - CUT_WALL + (k * 2 * (half + CUT_WALL)) / (HEAD_N - 1));
-  return pts;
-}
-
-/* A cutting from the ground at cuttingPoints': none where the ground out of the collar is not `least` (CUT_ENDS; an
- * underpass's UNDERPASS_CUT) over the floor along its middle; else out to where it comes down to CUT_ENDS along its
- * middle and both walls (CUT_MOST at most); each wall's top in straight runs through the ground along its outer face
- * (CUT_OVER over it, topLine: never under it, so the terrain's edge never stands open over a wall), meeting the
- * headwall's at its root, its foot under the ground there (under the floor at the least: where the ground falls away
- * beside it, nothing is open under it); the headwall's top through the ground behind its face. */
-export function cuttingFrom(g, half, H, least = CUT_ENDS) {
-  const steps = CUT_MOST / CUT_STEP, over = (i, k) => H[i * 3 + k] - (g.h + g.rise * i * CUT_STEP);
-  if (!(over(0, 0) >= least)) return null;
-  let last = steps;
-  for (let i = 1; i <= steps; i++) if (!(Math.max(over(i, 0), over(i, 1), over(i, 2)) >= CUT_ENDS)) { last = i; break; }
-  const n = last + 1, tops = new Float32Array(2 * n), feet = new Float32Array(2 * n), head = new Float32Array(HEAD_N);
-  const clamp = (v) => Math.min(CUT_TALL, Math.max(CUT_LEAST, Number.isFinite(v) ? v : CUT_LEAST));
-  const xs = Array.from({ length: HEAD_N }, (_, k) => k);
-  const hd = topLine(xs, xs.map((k) => clamp(H[3 * (steps + 1) + k] - g.h + CUT_OVER)), CUT_SLACK);
-  for (let k = 0; k < HEAD_N; k++) head[k] = hd[k];
-  const ds = Array.from({ length: n }, (_, i) => i * CUT_STEP);
-  for (let k = 0; k < 2; k++) {
-    const raw = ds.map((_, i) => clamp(over(i, k + 1) + CUT_OVER));
-    raw[0] = Math.max(raw[0], k === 0 ? head[0] : head[HEAD_N - 1]);
-    const line = topLine(ds, raw, CUT_SLACK);
-    for (let i = 0; i < n; i++) {
-      tops[2 * i + k] = line[i];
-      const ground = over(i, k + 1);
-      feet[2 * i + k] = Number.isFinite(ground) ? Math.max(-CUT_TALL, Math.min(-CUT_FOOT, ground - CUT_FOOT)) : -CUT_FOOT;
-    }
-  }
-  return { ...g, len: last * CUT_STEP, half, n, tops, feet, head, box: half + CUT_THICK, splay: WING_SPLAY, wing: WING_LEN };
-}
-
-/* A wall's top over heights ys at xs (rising): straight runs between some of the points, never under any and nowhere
- * more than `slack` over one, so it steps down where the ground does (5.17v's first, the points' upper hull, bridged
- * every dip: a wall standing 3 m over the ground falling away beside the branch at Giubiasco); at each x. */
-function topLine(xs, ys, slack) {
-  const n = xs.length, keep = new Uint8Array(n);
-  keep[0] = keep[n - 1] = 1;
-  const split = (a, b) => {
-    let worst = -1, most = 0;
-    for (let i = a + 1; i < b; i++) {
-      const gap = ys[a] + ((ys[b] - ys[a]) * (xs[i] - xs[a])) / (xs[b] - xs[a] || 1) - ys[i];
-      // (A point over the run always splits it, first; a run more than `slack` over one splits at the furthest.)
-      const e = gap < 0 ? 1e6 - gap : gap > slack ? gap : 0;
-      if (e > most) { most = e; worst = i; }
-    }
-    if (worst < 0) return;
-    keep[worst] = 1;
-    split(a, worst);
-    split(worst, b);
-  };
-  if (n > 2) split(0, n - 1);
-  const out = new Array(n);
-  for (let a = 0; a < n - 1;) {
-    let b = a + 1;
-    while (!keep[b]) b++;
-    for (let i = a; i <= b; i++) out[i] = ys[a] + ((ys[b] - ys[a]) * (xs[i] - xs[a])) / (xs[b] - xs[a] || 1);
-    a = b;
-  }
-  if (n === 1) out[0] = ys[0];
-  return out;
-}
-
 
 /* The point `d` metres along a tube's spine from its end e: [lon, lat], or null. */
 function pointAlong(t, e, d) {
@@ -2018,16 +1853,3 @@ function onItsWay(q) {
   return !q.mesh && !q.dropped && !q.skipped;
 }
 
-/* The terrain left out inside a cutting (cuts.js aprons, a piece that is not one: terrain.wgsl inBore), from a hair
- * under its floor up, to its walls' outer faces. */
-function addCuttingBox(cut, c) {
-  const pts = [], wing = c.wing ?? 0, ds = c.len > wing && wing > 0 ? [0, wing, c.len] : [0, c.len];
-  for (const d of ds) {
-    const [lon, lat] = cuttingPoint(c, d, c.off), e = geodeticToEcef(lon, lat, c.h + c.rise * d - 0.02);
-    const box = wingOff(c.box, d, c.splay ?? 0, wing);   // (out to the walls' outer faces, splaying, then along)
-    pts.push(e[0], e[1], e[2], box, CUT_BOX_TOP, 0, 0, 0, box);
-    cut.radius = Math.max(cut.radius, Math.hypot(e[0] - cut.centre[0], e[1] - cut.centre[1], e[2] - cut.centre[2]) + box + CUT_BOX_TOP);
-  }
-  (cut.aprons ??= []).push({ points: Float64Array.from(pts), count: ds.length, kerb: 0, lowR: 0 });
-}
-const CUT_BOX_TOP = 100;

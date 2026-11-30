@@ -112,7 +112,7 @@ export const PORTAL_NEAR = 200;
 /** A portal's floor as a string, for telling which changed (every field the pins are made from). */
 export function floorKey(q) {
   return `${q.lon.toFixed(6)},${q.lat.toFixed(6)},${q.height.toFixed(2)},${q.rise.toFixed(3)},${q.half.toFixed(2)},${q.outX.toFixed(3)},${q.outY.toFixed(3)},` +
-    `${q.cutting ? q.cutting.length + ':' + q.cutting[q.cutting.length - 2].toFixed(1) : 0},${q.cut.toFixed(1)},${q.bridge ? 1 : 0},` +
+    `${q.cutting ? q.cutting.length + ':' + q.cutting[q.cutting.length - 2].toFixed(1) : 0},${q.bridge ? 1 : 0},` +
     `${(q.collar ?? 0).toFixed(2)},${(q.over ?? []).map((c) => `${c.lon.toFixed(6)}/${c.lat.toFixed(6)}/${c.hold.toFixed(1)}/${c.z.toFixed(2)}`).join(';')},` +
     `${(q.side ?? 0).toFixed(2)},${(q.midLon ?? 0).toFixed(6)},${(q.midLat ?? 0).toFixed(6)},` +
     `${(q.fill ?? []).map((l) => `${l.points.length}:${l.points[2].toFixed(2)}:${l.points[l.points.length - 2].toFixed(1)}:${l.mouth ? 1 : 0}`).join(';')}`;
@@ -200,12 +200,9 @@ export function portalPinsFor(runs, floors, tile = { z: 0, x: 0, y: 0, extent: 0
       if (!best) continue;
       // The floor's rise out of the portal, along s (which grows out of it where dir is +1).
       const rise = Math.max(-RISE_MOST, Math.min(RISE_MOST, best.rise));
-      // Out of a portal with a cutting (5.17t: tunnel.c `cutting`, its walls holding the ground and the terrain left out
-      // inside it), pinned where it ends, straight out, and no widening, apron or open cutting of its own (their
-      // faces were the striped curtains beside the tracks, his "the terrain things ... are infuriating"). Out of one
-      // whose tube runs on under a way crossing over its mouth (5.18n), pinned where the tube ends, the road's metres up
-      // to there in the tube (`inside`).
-      const cut = best.cut > 0 ? best.cut : 0, collar = cut > 0 ? 0 : Math.max(0, best.collar ?? 0), off = cut + collar;
+      // Out of one whose tube runs on under a way crossing over its mouth (5.18n), pinned where the tube ends, the road's
+      // metres up to there in the tube (`inside`). (No portal has walls since 5.18t: no cutting of its own.)
+      const collar = Math.max(0, best.collar ?? 0), off = collar;
       const z = pinnedRoadAt(best.height, best.rise, off);
       const px = pin.x + ((best.outX ?? 0) * off) / mpu, py = pin.y - ((best.outY ?? 0) * off) / mpu, ps = pin.s + pin.dir * off;
       out.push(px, py, ps, z, pin.dir * rise, pin.line, 2 * pin.dir);
@@ -221,7 +218,7 @@ export function portalPinsFor(runs, floors, tile = { z: 0, x: 0, y: 0, extent: 0
       }
       if (best.over) for (const c of best.over) holdOver(c, run.ends[e].over);
       // (Onto a bridge, 5.17x: the deck carries the way out of the portal, the ground under it is left as it is.)
-      if (cut > 0 || best.bridge) continue;
+      if (best.bridge) continue;
       // Its level cut widened as far as the tube's near wall from its line (5.18o: the bore's middle may lie off it, and
       // the far wall's reach mirrored onto the near side dug 9.5 m either side of the line by the Ceneri north portal,
       // past the box into the grass banks); the apron below spans the tube's whole width.
@@ -236,7 +233,7 @@ export function portalPinsFor(runs, floors, tile = { z: 0, x: 0, y: 0, extent: 0
   // 1.9 m from its west portal): its apron straight out of its mouth from the bore's middle (5.18o: from its road's line,
   // 2.6 m off the middle by the Ceneri north portal), as wide as the tube to its walls' outer faces, pinned the same way.
   for (const f of floors) {
-    if (f.cut > 0 || f.bridge || !mine(f)) continue;
+    if (f.bridge || !mine(f)) continue;
     // (From where its tube ends: 5.18n.)
     const collar = Math.max(0, f.collar ?? 0), [mx, my] = unitsOf(f.midLon ?? f.lon, f.midLat ?? f.lat);
     const z = pinnedRoadAt(f.height, f.rise, collar), rise = Math.max(-RISE_MOST, Math.min(RISE_MOST, f.rise));
@@ -250,7 +247,7 @@ export function portalPinsFor(runs, floors, tile = { z: 0, x: 0, y: 0, extent: 0
   // tile is cut with the tiles over it only: one beside the portal's tile would leave the hillside standing in it).
   for (const f of floors) {
     const c = f.cutting;
-    if (f.cut > 0 || !c || c.length < 2 * CUTTING_FLOATS || !(f.half > 0) || !reaches(c, f.half + CUTTING_MARGIN)) continue;
+    if (!c || c.length < 2 * CUTTING_FLOATS || !(f.half > 0) || !reaches(c, f.half + CUTTING_MARGIN)) continue;
     const line = 65535 - own++;
     let last = null;
     for (let k = 0; k < c.length; k += CUTTING_FLOATS) {

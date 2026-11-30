@@ -70,8 +70,10 @@ export const TUNNEL_TABLE = [
     portals: { north: 1106, south: 1142 }, top: { h: 1151, from: 'north', at: 8000 } },
 ];
 
-/* Kinds by what their tunnels are like (the transport schema's ids). */
-const PATHS = new Set(['path', 'footway', 'steps', 'track', 'trail', 'via_ferrata', 'cycleway']);
+/* Kinds by what their tunnels are like (the transport schema's ids): a walk tunnel's (WALKS), a farm or forest track's
+ * (a small road's), and the railways' narrow ones. PATHS: the ways under a road's clearance (clearanceFor). */
+const WALKS = new Set(['path', 'footway', 'steps', 'trail', 'via_ferrata', 'cycleway']);
+const PATHS = new Set([...WALKS, 'track']);
 const NARROW = new Set(['narrow_gauge', 'rack', 'rack_rail', 'tram', 'transit_other']);
 const MAIN = new Set(['motorway', 'trunk', 'primary', 'secondary']);
 
@@ -130,7 +132,11 @@ function sectionOf(tube, kind, entry, length) {
     if (length < 100) return box({ width: 5.4, height: 6.0, walkway: 0.6, kerb: 0.35 });
     return horseshoe({ width: 5.0, height: 6.2, spring: 3.0, walkway: 0.6, kerb: 0.35 });
   }
-  if (PATHS.has(id)) return length < 60 ? box({ width: 3.0, height: 2.8 }) : horseshoe({ width: 3.0, height: 3.0, spring: 1.8 });
+  // A walk tunnel (5.18t, his words: "distinguish walk tunnels, road tunnel, and train tunnels"): a pedestrian
+  // underpass's box, 3 m wide and 2.6 m high (Swiss practice 2.5 to 4 m by 2.3 to 2.6 m), a longer one's arch 2.8 m;
+  // a farm or forest track's a little wider and higher, as a small road's.
+  if (WALKS.has(id)) return length < WALK_UNDERPASS ? box({ width: 3.0, height: 2.6 }) : horseshoe({ width: 3.0, height: 2.8, spring: 1.8 });
+  if (id === 'track') return length < WALK_UNDERPASS ? box({ width: 3.5, height: 3.2 }) : horseshoe({ width: 3.5, height: 3.5, spring: 2.0 });
   if (id === 'motorway') return horseshoe({ width: 11.0, height: 7.5, spring: 3.2, walkway: 1.0, kerb: 0.25, ceiling: length > 5000 ? 5.2 : 0 });
   // Roads: their drawn width, walkways either side.
   const road = Math.max(5.5, (kind?.width ?? 7) + 2.2);
@@ -150,7 +156,10 @@ export const LOOK = { ROAD: 1, RAIL: 2, FOOT: 3, ROCK: 4 };
  * SRT). */
 export const LOOK_SLAB = 1, LOOK_MASONRY = 2, LOOK_SAFETY = 4, LOOK_NARROW = 8;
 const TOWN_FOOT = new Set(['footway', 'steps', 'cycleway']);
-const HILL = new Set(['path', 'trail', 'via_ferrata', 'track']);
+/* Metres under which a walk tunnel or a track's is an underpass (a concrete box under a road or a railway, in town or
+ * out of it): longer, a hill path's or a forest track's runs through bare rock (5.18t: a path's underpass was drawn as
+ * a cave). */
+const WALK_UNDERPASS = 100;
 
 /**
  * How a tube looks inside: its lamps (metres apart, colour at a metre, size along, where: tunnels.js lampAt), its
@@ -181,11 +190,14 @@ export function lookFor(tube, kind, sec, entry, length = tube.length) {
         (narrow || id === 'funicular' ? LOOK_NARROW : 0),
     };
   }
-  if (TOWN_FOOT.has(id)) {
+  // A walk tunnel: in town or under WALK_UNDERPASS, a pedestrian underpass (tiled, bright, lamps every 4 m: tunnel.wgsl
+  // tFootWall); longer out in the hills, the bare rock a path is cut through, a lamp now and then. A track's: a small
+  // road's (below) where it is an underpass, the bare rock where it is longer.
+  if (TOWN_FOOT.has(id) || (WALKS.has(id) && length < WALK_UNDERPASS)) {
     return { look: LOOK.FOOT, lamps: { step: 4, colour: [5.0, 5.2, 5.5], size: 1.2, place: 'vault' }, wall: [0.58, 0.59, 0.58],
       overhead: 0, fanStep: 0, ways: 2, flags: 0 };
   }
-  if (HILL.has(id)) {
+  if (WALKS.has(id) || id === 'track' && length >= WALK_UNDERPASS) {
     return { look: LOOK.ROCK, lamps: { step: 30, colour: [1.4, 1.15, 0.8], size: 0.25, place: 'wall' }, wall: [0.20, 0.18, 0.16],
       overhead: 0, fanStep: 0, ways: 2, flags: 0 };
   }
