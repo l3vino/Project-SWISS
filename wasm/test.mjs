@@ -1305,6 +1305,87 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   if (!(atFloor < 0.05 && pastFloor < 0.05 && floorHalf > 0.3 && floorHalf < 2.8 && underMoved < 0.01))
     problems.push(`a floor 3 m over the road: ${JSON.stringify({ atFloor, floorHalf, pastFloor, underMoved })}`);
   const floorLine = `a floor 3 m up held to ${atFloor.toFixed(3)} m over its hold, ${floorHalf.toFixed(2)} m 25 m on, ${pastFloor.toFixed(3)} m 47 m on, one under the road moving it ${underMoved.toFixed(3)} m`;
+  // (a4c) Walls (5.18r: shape.c WALL_*): a road 5 m from a 3.8 m step the mesh zigzags 0.3 m either way along it (a
+  // retaining wall, as by Locarno's Piazza Grande: its rows of vertices 0.7 m apart). The ground from the road's level
+  // width out to the wall held at the road's height; the wall vertical (3.2 m of its rise within 0.15 m) and straight
+  // (where it crosses halfway up within 0.15 m along 150 m); its foot's and top's vertices marked. The same step as a
+  // 35° bank (5.4 m across) gets no wall: nowhere steeper than the faces (1 m over 0.2 m at most).
+  let wallLine = '';
+  {
+    // A tile of rows of vertices (heights in metres) on a grid, its rows' v per column.
+    const encodeGrid = (C, R, uOf, vOf, hOf, minH, maxH) => {
+      const uq = [], vq = [], hq = [];
+      for (let j = 0; j < R; j++) for (let i = 0; i < C; i++) {
+        uq.push(uOf(i)); vq.push(vOf(i, j)); hq.push(Math.round(((hOf(i, j) - minH) / (maxH - minH)) * Qm));
+      }
+      const tris = [];
+      for (let j = 0; j < R - 1; j++) for (let i = 0; i < C - 1; i++) { const a = j * C + i; tris.push(a, a + 1, a + C + 1, a, a + C + 1, a + C); }
+      const order = [], map = new Map();
+      const ren = tris.map((t) => { if (!map.has(t)) { map.set(t, order.length); order.push(t); } return map.get(t); });
+      let hwm = 0;
+      const codes = ren.map((x) => { const c = hwm - x; if (c === 0) hwm++; return c; });
+      const sideOf = (pred) => order.map((k, i) => (pred(uq[k], vq[k]) ? i : -1)).filter((i) => i >= 0);
+      const edges = [sideOf((u) => u === 0), sideOf((u, v) => v === 0), sideOf((u) => u === Qm), sideOf((u, v) => v === Qm)];
+      const out = new Uint8Array(88 + 4 + order.length * 6 + 2 + 4 + codes.length * 2 + edges.reduce((a, e) => a + 4 + e.length * 2, 0));
+      const dv = new DataView(out.buffer);
+      dv.setFloat32(24, minH, true); dv.setFloat32(28, maxH, true);
+      let o = 88;
+      dv.setUint32(o, order.length, true); o += 4;
+      for (const arr of [zz(order.map((k) => uq[k])), zz(order.map((k) => vq[k])), zz(order.map((k) => hq[k]))]) for (const x of arr) { dv.setUint16(o, x, true); o += 2; }
+      if (o % 2) o++;
+      dv.setUint32(o, codes.length / 3, true); o += 4;
+      for (const c of codes) { dv.setUint16(o, c, true); o += 2; }
+      for (const e of edges) { dv.setUint32(o, e.length, true); o += 4; for (const x of e) { dv.setUint16(o, x, true); o += 2; } }
+      return out.subarray(0, o);
+    };
+    // Rows (metres north of the tile's south edge); the step's two rows, low and high, at its foot and top.
+    const C = 36, low = 200, high = 203.8, step = 140, roadV = 135;
+    const rowsAt = (across) => [0, 40, 80, 110, 125, step - 0.35, step - 0.35 + across, 160, 200, 250, mLat];
+    const tileOf = (across, jag) => {
+      const rows = rowsAt(across);
+      return encodeGrid(C, rows.length, (i) => Math.round((i / (C - 1)) * Qm),
+        (i, j) => {
+          const zig = j === 5 || j === 6 ? (i % 2 ? jag : -jag) : 0;
+          return Math.max(0, Math.min(Qm, Math.round(((rows[j] + zig) / mLat) * Qm)));
+        },
+        (i, j) => (j <= 5 ? low : high), low - 1, high + 1);
+    };
+    const wallRoad = new Float32Array([-1000, (roadV / mLat) * Qm, Qm + 1000, (roadV / mLat) * Qm, 0, ((Qm + 2000) / Qm) * mLon, 2.5, 0.08, 40, 0]);
+    const at = (m, east, north) => heightAt(m, (east / mLon) * Qm, (north / mLat) * Qm);
+    const wallTile = tileOf(0.7, 0.3), bankTile = tileOf(3.8 / Math.tan((35 * Math.PI) / 180), 0);
+    const walled = shapeOf(wallTile.slice(), hrect, wallRoad), banked = shapeOf(bankTile.slice(), hrect, wallRoad);
+    let pavement = 0, steepest = 0, banksteep = 0;
+    const where = [];
+    for (let e = 30; e <= 180; e += 15) {
+      const road = at(walled, e, roadV);
+      // Where it crosses halfway up, every 2 cm; its rise either side of there; the ground up to it.
+      let cross = NaN;
+      for (let n = 136; n <= 144; n += 0.02) if (at(walled, e, n) >= (low + high) / 2) { cross = n; break; }
+      where.push(cross);
+      for (let n = roadV + 2.6; n < cross - 0.1; n += 0.1) pavement = Math.max(pavement, Math.abs(at(walled, e, n) - road));
+      steepest = Math.max(steepest, at(walled, e, cross + 0.1) - at(walled, e, cross - 0.05));
+      for (let n = roadV + 2.5; n < step + 6; n += 0.1) banksteep = Math.max(banksteep, Math.abs(at(banked, e, n + 0.2) - at(banked, e, n)));
+    }
+    const spread = Math.max(...where) - Math.min(...where), mid = (Math.max(...where) + Math.min(...where)) / 2;
+    // Its marks (qm_decode's vertices: 16512 a wall's foot, 16640 its top).
+    core.reset();
+    const src = core.write(wallTile.slice());
+    const roadsAt = core.write(new Uint8Array(wallRoad.buffer, wallRoad.byteOffset, wallRoad.byteLength));
+    const res = core.alloc(core.exports.qm_result_size());
+    core.exports.qm_decode(src, wallTile.byteLength, hrect.west, hrect.south, hrect.east, hrect.north, 0, roadsAt, 1, 0, res);
+    core.sync();
+    const r = new DataView(core.buffer, res, core.exports.qm_result_size());
+    let feet = 0, tops = 0;
+    for (let i = 0, vc = r.getUint32(64, true), vo = r.getUint32(72, true); i < vc; i++) {
+      const w = new DataView(core.buffer, vo + i * 24 + 22, 2).getUint16(0, true);
+      feet += w === 16512; tops += w === 16640;
+    }
+    if (!(walled.status === 0 && pavement < 0.05 && steepest > 3.2 && spread < 0.15 && feet > 0 && tops > 0 && banked.status === 0 && banksteep < 1.0))
+      problems.push(`walls: ${JSON.stringify({ status: walled.status, pavement, steepest, spread, feet, tops, bank: banked.status, banksteep })}`);
+    wallLine = `a road beside a 3.8 m step zigzagging 0.3 m either way: walled ${(mid - roadV).toFixed(2)} m from its middle, ` +
+      `straight within ${spread.toFixed(2)} m along 150 m, ${steepest.toFixed(2)} m of it within 0.15 m, the ground up to it within ` +
+      `${pavement.toFixed(3)} m of the road, ${feet} vertices marked its foot and ${tops} its top; as a 35° bank no wall (at most ${banksteep.toFixed(2)} m over 0.2 m)`;
+  }
   if (after.status !== 0) problems.push(`hillside status ${after.status}`);
   if (!(worstTilt < 0.01)) problems.push(`the road on the hillside tilts ${(worstTilt * 100).toFixed(1)}% across`);
   if (!(worstAlong < 0.5)) problems.push(`the road's middle moved ${worstAlong.toFixed(2)} m`);
@@ -1702,7 +1783,7 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   if (drawn.triangles !== g1.tc) problems.push(`physics stands on ${g1.tc} triangles, ${drawn.triangles} are drawn`);
   console.log(`terrain under roads: a 30% hillside's road ${(worstTilt * 100).toFixed(2)}% across (its middle within ${worstAlong.toFixed(2)} m), ` +
     `closed ${hillOpen.open ? `but for ${hillOpen.open} edges with corners on them (≤ ${hillOpen.step.toFixed(3)} m)` : 'everywhere'}, ` +
-    `${cutMarks} vertices marked cut and ${fillMarks} fill; a pin 2 m up held to ${atPin.toFixed(3)} m, ${halfWay.toFixed(2)} m 16 m on, ${farOff.toFixed(3)} m 45 m on; a portal 7 m under it held to ${atPortal.toFixed(3)} m, a deck as low left alone (${deckLeft.toFixed(3)} m); ${floorLine}; ` +
+    `${cutMarks} vertices marked cut and ${fillMarks} fill; a pin 2 m up held to ${atPin.toFixed(3)} m, ${halfWay.toFixed(2)} m 16 m on, ${farOff.toFixed(3)} m 45 m on; a portal 7 m under it held to ${atPortal.toFixed(3)} m, a deck as low left alone (${deckLeft.toFixed(3)} m); ${floorLine}; ${wallLine}; ` +
     `Göschenen ${out.count} pieces (${drawn.used} cut in), ` +
     `triangles ${g0.tc} → ${g1.tc}, ${steep} pieces over 10% across before, at most ${(worstAfter * 100).toFixed(1)}% after, closed ` +
     `${gOpen.open ? `but for ${gOpen.open} edges with corners on them (≤ ${gOpen.step.toFixed(3)} m)` : 'everywhere'}; ` +

@@ -106,6 +106,26 @@
  * edges its height is fitted to it rather than to the ground on the edge,
  * so both tiles give the edge one height, whatever their levels.
  *
+ * Walls (Stage 5.18r): the elevation model has the retaining walls beside
+ * town roads as steps a metre wide (by Locarno's Piazza Grande 196.7 m to
+ * 200.1 m within 1 m), but the mesh's triangles zigzag along them, smear
+ * them over metres where its vertices are sparse (2 to 3.5 m along the same
+ * wall in the level-16 tile), and a road's faces made banks of them. Where
+ * the ground beside a road (a service road and up, a railway) lies level
+ * with it out to such a step and lies on past it (no bank, no rock face going
+ * on up: WALL_*), the step is a wall: measured every sample along the line
+ * (wall_at: where the ground crosses halfway up it), kept where it runs
+ * WALL_LEN along it and is sharp at two samples at least, and smoothed along
+ * it. Lines go in along its foot and its top WALL_THICK beyond (near
+ * vertical); the vertex rule holds the ground out to its foot at the road's
+ * height (as a pavement), past its top at the ground's height beyond it over
+ * WALL_ZONE, and the road has no face on that side (wall_beside: nor round a
+ * piece's end, where the piece before or after it decides). Its foot's and
+ * top's vertices are marked (the two least cut marks, WALL_FOOT_CODE and
+ * WALL_TOP_CODE), so the shader draws it as concrete. Within BORDER_FADE of
+ * the tile's edge the edge rule, which knows no walls, takes over as it does
+ * from the faces.
+ *
  * Every vertex on a face is marked (m->face: cut or fill, and how much), so
  * the shader colours faces from the ground beside them rather than from the
  * photo's road and kerb smeared over them.
@@ -137,6 +157,7 @@
 #define PROBE 4.0                 /* metres beyond the level width the hillside's slope is read over */
 #define FACE_MOST 4.0             /* the steepest face, rise per metre (76°) */
 #define SAMPLE_STEP 2.0           /* metres between profile samples along a line */
+#define SAMPLE_X 12u              /* values a sample has across its line: band, face, meet; wall, its far height, sharp (left, right) */
 #define SMOOTH 6.0                /* metres either way the profile is smoothed over */
 #define GAP 4.5                   /* metres between samples beyond which a line has left the tile */
 #define MITRE_MOST 2.0            /* an offset line's corner reaches at most this many offsets out */
@@ -156,6 +177,43 @@
 #define GIVEN_TOL 0.05            /* metres a piece's ground may stray from its given height and be left as it is */
 #define PORTAL_HOLD 3.0           /* metres out of a tunnel's portal its pin holds the line, against a junction's height */
 #define FLOOR_SIDE 3.5            /* a pin's side beyond this is a floor (side 4: see the top), ±2 and ±3 a portal's */
+/* Walls (Stage 5.18r, see the top): beside a road of WALL_PRIORITY or more (a service road and up, every railway), the
+ * ground level with it (within WALL_FLAT) out to a step of WALL_LEAST or more within WALL_RUN (sharp) or WALL_SOFT (soft:
+ * the mesh's triangles smear a wall over metres where its vertices are sparse), which starts at most WALL_REACH past its
+ * level width, on through the smear while the ground falls (or rises) WALL_ONTO a metre, and past which it goes on up
+ * (or down) by WALL_ON at most over the next 2 m (else it is a bank or a rock face, which the faces cut); read every
+ * WALL_STEP out (WALL_N readings) where the ground PROBE or WALL_FAR out stands WALL_LEAST off the level width's edge,
+ * never within WALL_PORTAL of a tunnel's portal or of a floor's hold (the tunnel's own walls stand there). Kept where it
+ * is seen along WALL_LEN of the line (a run of samples broken where it moves more than WALL_JUMP from one to the next),
+ * sharp at WALL_SEED of them at least (a lone bank, soft all along, is none; a single sample between two that see it
+ * sees it too, a bend having turned its probe off it), smoothed along it over WALL_SMOOTH (the mesh's zigzag, a
+ * vertex's spacing long, left out), reaching WALL_PAST beyond its first and last samples; its lines run straight on
+ * where it bends WALL_STRAIGHT at most. There the road's level reaches out to it, it stands WALL_THICK across (near
+ * vertical: steeper than any face cut into rock, FACE_MOST, by which the shader tells it), and past it the ground lies
+ * at its height there over WALL_ZONE (the elevation model's own step, a metre wide, left out). */
+#define WALL_PRIORITY 38.0
+#define WALL_LEAST 1.5
+#define WALL_RUN 1.0
+#define WALL_SOFT 2.0
+#define WALL_ONTO 0.3
+#define WALL_SEED 2u
+#define WALL_FLAT 0.5
+#define WALL_REACH 6.0
+#define WALL_ON 1.0
+#define WALL_STEP 0.5
+#define WALL_N 25
+#define WALL_FAR ((WALL_N - 1) * WALL_STEP)
+#define WALL_PORTAL 40.0
+#define WALL_LEN 6.0
+#define WALL_JUMP 1.0
+#define WALL_SMOOTH 10.0
+#define WALL_PAST 1.0
+#define WALL_STRAIGHT 0.03
+#define WALL_THICK 0.05
+#define WALL_ZONE 1.2
+/* Its vertices' marks (m->face): its foot 129, its top 130, a face barely marked (terrain.wgsl WALL_FOOT, WALL_TOP). */
+#define WALL_FOOT_CODE 129u
+#define WALL_TOP_CODE 130u
 #define END_SHARP 0.3             /* metres beyond a square end the ground is its own again (a line there) */
 #define SPREAD 6.0                /* metres: a face is made steeper (up to FACE_MOST) rather than reach out further than this */
 #define BORDER_FADE 8.0           /* metres from the tile's edge over which the cut gives way to the edge rule */
@@ -600,6 +658,41 @@ static double band_for(double rise, double slope, double *face, double *meet) {
   return band < BAND_MIN ? BAND_MIN : band > BAND_MAX ? BAND_MAX : band;
 }
 
+/* A wall beside a road (Stage 5.18r, see WALL_*): at (x, y) (quantized units), out along (nx, ny) (a metre out, in
+ * quantized units) from `half` metres off its middle, the road's height there `zc`, its step WALL_LEAST within `run`
+ * metres: how far past `half` the wall stands (metres: where the ground crosses the height halfway up it; -1 none), and
+ * the ground's height past it (*far). */
+static double wall_at(Tin *T, double x, double y, double nx, double ny, double half, double zc, double run, double *far) {
+  double h[WALL_N];
+  const u32 r = (u32)(run / WALL_STEP + 0.5), last = (u32)(WALL_REACH / WALL_STEP + 0.5), on = (u32)(2.0 / WALL_STEP + 0.5);
+  for (u32 i = 0; i < WALL_N; i++) { const double o = half + i * WALL_STEP; h[i] = height_at(T, x + nx * o, y + ny * o); }
+  for (u32 i = 0; i <= last && i + r < WALL_N; i++) {
+    if (m_abs(h[i] - zc) > WALL_FLAT) return -1.0;        /* not level with the road up to here: a slope, no wall */
+    if (m_abs(h[i + r] - h[i]) < WALL_LEAST) continue;
+    const double up = h[i + r] > h[i] ? 1.0 : -1.0;
+    u32 e = i + r;
+    while (e + 1u < WALL_N && e < i + r + on && (h[e + 1u] - h[e]) * up > WALL_ONTO * WALL_STEP) e++;   /* on through the smear */
+    const double top = h[e];
+    for (u32 j = e + 1u; j <= e + on && j < WALL_N; j++) if ((h[j] - top) * up > WALL_ON) return -1.0;   /* going on: a bank */
+    const double mid = 0.5 * (h[i] + top);
+    double at = (double)e;
+    for (u32 j = i; j < e; j++) if ((h[j + 1u] - mid) * up >= 0) { at = j + (mid - h[j]) / (h[j + 1u] - h[j]); break; }
+    *far = top;
+    return at * WALL_STEP;
+  }
+  return -1.0;
+}
+
+/* Whether a road's ground across it at (x, y) (quantized units; nx, ny a metre to its left; its level width `half`,
+ * its height `zc`, the ground at its level width's edges zl and zr) stands WALL_LEAST off its edge PROBE or WALL_FAR
+ * further out on either side, where a wall may stand (wall_at reads it closely only there). */
+static int wall_probe(Tin *T, double x, double y, double nx, double ny, double half, double zl, double zr, u32 side) {
+  const double sg = side ? -1.0 : 1.0, z0 = side ? zr : zl;
+  const double a = half + PROBE, b = half + WALL_FAR;
+  return m_abs(height_at(T, x + sg * nx * a, y + sg * ny * a) - z0) >= WALL_LEAST ||
+         m_abs(height_at(T, x + sg * nx * b, y + sg * ny * b) - z0) >= WALL_LEAST;
+}
+
 /* Smooth minimum and maximum (polynomial, Quilez): equal to min and max
  * where a and b are more than k apart, a rounded joint where they are not. */
 INLINE double smin(double a, double b, double k) {
@@ -673,6 +766,8 @@ typedef struct {
   u32 k0, k1;               /* its line's profile samples that cover it */
   u32 gFirst, gCount;       /* its line's given profile points (Stage 5.18d; gCount 0: none) */
   u32 sq0, sq1;             /* its start, its end square (Stage 5.17f: at a tunnel's portal pin, side ±2, on its line) */
+  u32 prev, next;           /* the pieces before and after it in its run (NONE: its run ends there) */
+  u32 wallOnly;             /* level already, shaped for a wall beside it alone (5.18r): no level width's edges of its own */
   u32 cuts;                 /* bits: its run's square start, its square end near enough that its width or faces would
                              * reach past them; nothing beyond such an end (the plane across it) is in them */
   double cx[2], cy[2];      /* each such end, quantized units, */
@@ -877,6 +972,73 @@ static double pin_ramp(double delta) {
 static double floor_weight(double d, double hold, double ramp) {
   d = m_abs(d) - hold;
   return d <= 0 ? 1.0 : d >= ramp ? 0.0 : 1.0 - ease01(d / ramp);
+}
+
+/* How far (metres) point c of a line's points (quantized units) lies off the straight line from point a to point b. */
+static double off_line(const double *x, const double *y, u32 a, u32 b, u32 c, double mu, double mv) {
+  const double ex = (x[b] - x[a]) * mu, ey = (y[b] - y[a]) * mv, px = (x[c] - x[a]) * mu, py = (y[c] - y[a]) * mv;
+  const double l2 = ex * ex + ey * ey;
+  double t = l2 > 0 ? (px * ex + py * ey) / l2 : 0;
+  t = t < 0 ? 0 : t > 1 ? 1 : t;
+  const double dx = px - ex * t, dy = py - ey * t;
+  return m_sqrt(dx * dx + dy * dy);
+}
+
+/* A wall's foot or top line (5.18r) from (ax, ay) to (bx, by), quantized units, clipped `iu`, `iv` in from the tile's
+ * edges, into the mesh; its vertices marked `mark` (1 its foot, 2 its top) in *marks (each vertex times 4, plus the
+ * mark; grown in the arena). 0 where the arena ran out. */
+static int wall_line(Tin *T, double ax, double ay, double bx, double by, double iu, double iv, u32 *chain, u32 chainCap,
+                     u32 **marks, u32 *nmarks, u32 *markCap, u32 mark) {
+  double t0, t1;
+  if (!clip_box(ax, ay, bx, by, iu, iv, Q - iu, Q - iv, &t0, &t1)) return 1;
+  const u32 got = insert_segment(T, ax + (bx - ax) * t0, ay + (by - ay) * t0, ax + (bx - ax) * t1, ay + (by - ay) * t1, chain, chainCap);
+  if (*nmarks + got > *markCap) {
+    int oom = 0;
+    const u32 cap = (*nmarks + got) * 2u;
+    u32 *m2 = (u32 *)take(cap * 4u, &oom);
+    if (oom) return 0;
+    copy_words(m2, *marks, *nmarks * 4u);
+    *marks = m2; *markCap = cap;
+  }
+  for (u32 g = 0; g < got; g++) (*marks)[(*nmarks)++] = chain[g] * 4u + mark;
+  return 1;
+}
+
+/* Whether s along line l is within WALL_PORTAL of a tunnel's portal pin or of a floor's hold (no walls there: the
+ * tunnel's own walls stand there, see WALL_*). */
+static int near_tunnel(const Pins *p, u32 l, double s) {
+  for (u32 q = 0; q < p->n; q++) {
+    if (p->line[q] != l || !(p->portal[q] || p->floor[q])) continue;
+    if (m_abs(s - p->s[q]) < WALL_PORTAL + (p->floor[q] ? p->g[q] : 0)) return 1;
+  }
+  return 0;
+}
+
+/* A piece's wall on one side (5.18r) at s along its line, from its line's samples either side of s (W: the wall's
+ * distance past the level width, -1 none; F: the ground's height past it): between them where both have one, a run's
+ * first or last sample's own WALL_PAST beyond it. Its distance and height into *w and *far; 0 where there is none. */
+static int wall_here(const double *ps, const double *W, const double *F, const Prep *P, double s, double *w, double *far) {
+  At at;
+  profile_find(ps, P->k0, P->k1, s, &at);
+  const double wa = W[at.a], wb = W[at.b];
+  if (wa >= 0 && wb >= 0) { *w = wa + (wb - wa) * at.f; *far = F[at.a] + (F[at.b] - F[at.a]) * at.f; return 1; }
+  if (wa >= 0 && m_abs(s - ps[at.a]) <= WALL_PAST) { *w = wa; *far = F[at.a]; return 1; }
+  if (wb >= 0 && m_abs(ps[at.b] - s) <= WALL_PAST) { *w = wb; *far = F[at.b]; return 1; }
+  return 0;
+}
+
+/* Whether a point (quantized units) lies beside a piece (between the planes across its ends), or round the outside of
+ * the bend where its run goes on into the next or the last piece (beyond both): where its wall reaches (5.18r). Round
+ * its other ends, the ground lies beside the piece before or after it, whose wall it is if any (a wall starting a metre
+ * into a piece reached round its start into the ground beside the one before, 4.6 m past its level width). */
+static int wall_beside(const Prep *prep, const Prep *P, double mu, double mv, double x, double y) {
+  const double t = (x - P->ax) * mu * P->ux + (y - P->ay) * mv * P->uy;
+  if (t >= 0 && t <= P->len) return 1;
+  const u32 n = t < 0 ? P->prev : P->next;
+  if (n == NONE) return 0;
+  const Prep *N = &prep[n];
+  const double u = (x - N->ax) * mu * N->ux + (y - N->ay) * mv * N->uy;
+  return t < 0 ? u > N->len : u < 0;
 }
 
 static double edge_dz(const Prep *prep, const RoadPiece *pieces, const Pins *pins, const ProfilePoint *given, const u32 *list,
@@ -1085,6 +1247,7 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
     if (pinP[npins]) linePortal[pinL[npins]] = 1;
     npins++;
   }
+  const Pins pinSet = { pinS, pinZ, pinG, pinL, pinP, pinF, npins };
 
   /* Each piece measured; the ones whose ground is already level across are left out. */
   for (u32 i = 0; i < count; i++) {
@@ -1094,6 +1257,8 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
     P->used = 0;
     P->level = 0;
     P->sq0 = P->sq1 = 0;
+    P->prev = P->next = NONE;
+    P->wallOnly = 0;
     P->cuts = 0;
     P->crosses = 0;
     P->fit = 0;
@@ -1170,13 +1335,32 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
      * beyond decides by probes of its own, which may disagree: both shape
      * it, so the two meet). */
     if ((worst < LEVEL_MIN || worst < LEVEL_SLOPE * P->half) && givenOff <= GIVEN_TOL && t0 <= 0 && t1 >= 1) {
-      int pinned = 0;
+      int shaped = 0;   /* a deck's pin reaches it, or a wall stands beside it */
       double lo = (P->s0 < P->s1 ? P->s0 : P->s1) - PIN_RAMP_MOST, hi = (P->s0 < P->s1 ? P->s1 : P->s0) + PIN_RAMP_MOST;
-      for (u32 q = 0; q < npins && !pinned; q++) {
+      for (u32 q = 0; q < npins && !shaped; q++) {
         const double hold = pinF[q] ? pinG[q] : 0;   /* (a floor reaches its hold further) */
-        pinned = pinL[q] == P->line && pinS[q] >= lo - hold && pinS[q] <= hi + hold;
+        shaped = pinL[q] == P->line && pinS[q] >= lo - hold && pinS[q] <= hi + hold;
       }
-      if (!pinned) { st->skipped++; P->level = 1; continue; }
+      /* (Nor where a wall stands beside it, 5.18r: looked for every half WALL_LEN along it.) */
+      if (!shaped && R->priority >= WALL_PRIORITY) {
+        const double nx = -P->uy / mu, ny = P->ux / mv;
+        const u32 steps = (u32)(P->len / (0.5 * WALL_LEN)) + 1u;
+        for (u32 k = 0; k <= steps && !shaped; k++) {
+          const double f = (double)k / steps, s = P->s0 + (P->s1 - P->s0) * f;
+          if (near_tunnel(&pinSet, P->line, s)) continue;
+          const double cx = R->u0 + (R->u1 - R->u0) * f, cy = R->v0 + (R->v1 - R->v0) * f;
+          double zc;
+          if (!(P->gCount && given_at(given, P->gFirst, P->gCount, s, &zc))) zc = height_at(&T, cx, cy);
+          const double zl = height_at(&T, cx + nx * P->half, cy + ny * P->half), zr = height_at(&T, cx - nx * P->half, cy - ny * P->half);
+          for (u32 e = 0; e < 2 && !shaped; e++) {
+            double far;
+            const double sg = e ? -1.0 : 1.0;
+            if (wall_probe(&T, cx, cy, nx, ny, P->half, zl, zr, e) && wall_at(&T, cx, cy, sg * nx, sg * ny, P->half, zc, WALL_RUN, &far) >= 0) shaped = 2;
+          }
+        }
+      }
+      if (!shaped) { st->skipped++; P->level = 1; continue; }
+      P->wallOnly = shaped == 2;
     }
     P->used = 1;
     st->used++;
@@ -1229,6 +1413,7 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
         b++;
       }
       runFrom[nruns] = a; runTo[nruns] = b; runLine[nruns] = l; nruns++;
+      for (u32 k = a; k < b; k++) { prep[o[k]].prev = k > a ? o[k - 1u] : NONE; prep[o[k]].next = k + 1u < b ? o[k + 1u] : NONE; }
       a = b;
     }
   }
@@ -1253,10 +1438,11 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
   }
 
   /* Samples: s, the middle's height, and per side the band, the face's
-   * slope and where it meets the ground. */
+   * slope and where it meets the ground, and a wall's distance and the
+   * ground's height past it (SAMPLE_X values, see below). */
   u32 sampleCap = 4096, nsamples = 0;
   double *sampS = (double *)take(sampleCap * 8u, &oom), *sampZ = (double *)take(sampleCap * 8u, &oom);
-  double *sampX = (double *)take(sampleCap * 6u * 8u, &oom);
+  double *sampX = (double *)take(sampleCap * SAMPLE_X * 8u, &oom);
   u32 *sampLine = (u32 *)take(sampleCap * 4u, &oom);
   if (oom) return (st->status = QM_OOM);
   for (u32 r = 0; r < nruns; r++) {
@@ -1286,11 +1472,11 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
         if (x < -1e-6 || y < -1e-6 || x > Q + 1e-6 || y > Q + 1e-6) continue;
         if (nsamples >= sampleCap) {
           u32 cap = sampleCap * 2u;
-          double *s2 = (double *)take(cap * 8u, &oom), *z2 = (double *)take(cap * 8u, &oom), *x2 = (double *)take(cap * 6u * 8u, &oom);
+          double *s2 = (double *)take(cap * 8u, &oom), *z2 = (double *)take(cap * 8u, &oom), *x2 = (double *)take(cap * SAMPLE_X * 8u, &oom);
           u32 *l2 = (u32 *)take(cap * 4u, &oom);
           if (oom) return (st->status = QM_OOM);
           copy_words(s2, sampS, nsamples * 8u); copy_words(z2, sampZ, nsamples * 8u);
-          copy_words(x2, sampX, nsamples * 6u * 8u); copy_words(l2, sampLine, nsamples * 4u);
+          copy_words(x2, sampX, nsamples * SAMPLE_X * 8u); copy_words(l2, sampLine, nsamples * 4u);
           sampS = s2; sampZ = z2; sampX = x2; sampLine = l2; sampleCap = cap;
         }
         double h = P->half, ofs = P->half + PROBE;
@@ -1299,10 +1485,24 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
         if (!(P->gCount && given_at(given, P->gFirst, P->gCount, P->s0 + (P->s1 - P->s0) * f, &zc))) zc = height_at(&T, x, y);
         double zl = height_at(&T, x + nx * h, y + ny * h), zr = height_at(&T, x - nx * h, y - ny * h);
         double zl2 = height_at(&T, x + nx * ofs, y + ny * ofs), zr2 = height_at(&T, x - nx * ofs, y - ny * ofs);
-        double *X = sampX + nsamples * 6u;
+        double *X = sampX + nsamples * SAMPLE_X;
         X[0] = band_for(zl - zc, (zl2 - zl) / PROBE, &X[2], &X[4]);
         X[1] = band_for(zr - zc, (zr2 - zr) / PROBE, &X[3], &X[5]);
-        sampS[nsamples] = P->s0 + (P->s1 - P->s0) * f;
+        /* A wall beside it either side (5.18r): looked for closely only where the ground further out stands off; sharp
+         * (X[10 + e] 1), else soft. */
+        X[6] = X[7] = -1.0;
+        X[8] = X[9] = zc;
+        X[10] = X[11] = 0;
+        const double sHere = P->s0 + (P->s1 - P->s0) * f;
+        if (R->priority >= WALL_PRIORITY && !near_tunnel(&pinSet, l, sHere))
+          for (u32 e = 0; e < 2; e++) {
+            if (!wall_probe(&T, x, y, nx, ny, h, zl, zr, e)) continue;
+            const double wx = e ? -nx : nx, wy = e ? -ny : ny;
+            X[6 + e] = wall_at(&T, x, y, wx, wy, h, zc, WALL_RUN, &X[8 + e]);
+            if (X[6 + e] >= 0) X[10 + e] = 1;
+            else X[6 + e] = wall_at(&T, x, y, wx, wy, h, zc, WALL_SOFT, &X[8 + e]);
+          }
+        sampS[nsamples] = sHere;
         sampZ[nsamples] = zc;
         sampLine[nsamples] = l;
         nsamples++;
@@ -1312,23 +1512,27 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
 
   /* Samples grouped by line (they came in order along each): s, the
    * profile (smoothed, then anchored), the raw terrain, and the smoothed
-   * cross-section: bands, faces and meeting points, left and right. */
+   * cross-section: bands, faces and meeting points, walls and the ground's
+   * height past them, left and right. */
   u32 ns8 = nsamples * 8u + 8u;
   double *ps = (double *)take(ns8, &oom), *pz = (double *)take(ns8, &oom), *praw = (double *)take(ns8, &oom);
   double *pbl = (double *)take(ns8, &oom), *pbr = (double *)take(ns8, &oom);
   double *pfl = (double *)take(ns8, &oom), *pfr = (double *)take(ns8, &oom);
   double *pml = (double *)take(ns8, &oom), *pmr = (double *)take(ns8, &oom);
+  double *pwl = (double *)take(ns8, &oom), *pwr = (double *)take(ns8, &oom);
+  double *phl = (double *)take(ns8, &oom), *phr = (double *)take(ns8, &oom);
+  double *pkl = (double *)take(ns8, &oom), *pkr = (double *)take(ns8, &oom);
   double *scratchA = (double *)take(ns8, &oom), *scratchB = (double *)take(ns8, &oom);
   if (oom) return (st->status = QM_OOM);
   for (u32 i = 0; i < nsamples; i++) lines[sampLine[i]].count++;
   for (u32 l = 0, at = 0; l < nlines; l++) { lines[l].first = at; at += lines[l].count; lines[l].count = 0; }
   {
-    double *raw6[6] = { pbl, pbr, pfl, pfr, pml, pmr };
+    double *rawX[SAMPLE_X] = { pbl, pbr, pfl, pfr, pml, pmr, pwl, pwr, phl, phr, pkl, pkr };
     for (u32 i = 0; i < nsamples; i++) {
       LineProfile *L = &lines[sampLine[i]];
       u32 at = L->first + L->count++;
       ps[at] = sampS[i]; praw[at] = pz[at] = sampZ[i];
-      for (u32 c = 0; c < 6; c++) raw6[c][at] = sampX[i * 6u + c];
+      for (u32 c = 0; c < SAMPLE_X; c++) rawX[c][at] = sampX[i * SAMPLE_X + c];
     }
     /* Smoothed along each line: bands and meeting points by the most
      * within XS_SMOOTH first (never narrower than a neighbour needs), the
@@ -1337,9 +1541,41 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
       u32 first = lines[l].first, n = lines[l].count;
       if (n < 2) continue;
       for (u32 c = 0; c < 6; c++) {
-        double *a = raw6[c] + first;
+        double *a = rawX[c] + first;
         for (u32 i = 0; i < n; i++) scratchA[i] = a[i];
         smooth_along(ps + first, scratchA, a, scratchB, n, XS_SMOOTH, c < 2 || c >= 4);
+      }
+    }
+    /* Walls (5.18r): along each line and side, the runs of samples that follow on from each other with one, moving
+     * WALL_JUMP at most from each to the next; a run seen along less than WALL_LEN (a wall WALL_LEN long is seen along
+     * WALL_LEN less a sample step: it reaches WALL_PAST beyond its ends) or sharp at fewer than WALL_SEED samples is
+     * dropped, the rest smoothed along within it by a tent over WALL_SMOOTH (its foot straight where the elevation
+     * model's step zigzags). */
+    for (u32 l = 0; l < nlines; l++) {
+      const u32 first = lines[l].first, n = lines[l].count;
+      const double *s = ps + first;
+      for (u32 e = 0; e < 2; e++) {
+        double *W = (e ? pwr : pwl) + first, *F = (e ? phr : phl) + first;
+        const double *K = (e ? pkr : pkl) + first;
+        for (u32 k = 1; k + 1u < n; k++)
+          if (W[k] < 0 && W[k - 1u] >= 0 && W[k + 1u] >= 0 && follows(s, k) && follows(s, k + 1u) && m_abs(W[k + 1u] - W[k - 1u]) <= WALL_JUMP) {
+            W[k] = 0.5 * (W[k - 1u] + W[k + 1u]);
+            F[k] = 0.5 * (F[k - 1u] + F[k + 1u]);
+          }
+        for (u32 a = 0; a < n;) {
+          if (W[a] < 0) { a++; continue; }
+          u32 b = a + 1u, sharp = K[a] > 0.5;
+          while (b < n && W[b] >= 0 && follows(s, b) && m_abs(W[b] - W[b - 1u]) <= WALL_JUMP) { sharp += K[b] > 0.5; b++; }
+          if (s[b - 1u] - s[a] < WALL_LEN - SAMPLE_STEP - 1e-6 || sharp < WALL_SEED) { for (u32 k = a; k < b; k++) W[k] = -1.0; }
+          else {
+            for (u32 c = 0; c < 2; c++) {
+              double *v = c ? F : W;
+              for (u32 k = a; k < b; k++) scratchA[k - a] = v[k];
+              smooth_along(s + a, scratchA, v + a, scratchB, b - a, WALL_SMOOTH, 0);
+            }
+          }
+          a = b;
+        }
       }
     }
   }
@@ -1356,11 +1592,14 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
       profile_find(ps, L->first, L->first + L->count - 1u, P->in1, &b);
       P->k0 = a.a; P->k1 = b.b;
     }
-    double lo = (P->s0 < P->s1 ? P->s0 : P->s1) - 1.0, hi = (P->s0 < P->s1 ? P->s1 : P->s0) + 1.0;
+    /* (A wall's zone too, 5.18r: as far as WALL_PAST beyond its last sample.) */
+    double lo = (P->s0 < P->s1 ? P->s0 : P->s1) - 1.0 - WALL_PAST, hi = (P->s0 < P->s1 ? P->s1 : P->s0) + 1.0 + WALL_PAST;
     for (u32 k = L->first, e = L->first + L->count; k < e; k++) {
       if (ps[k] < lo || ps[k] > hi) continue;
       if (pbl[k] > P->bandL) P->bandL = pbl[k];
       if (pbr[k] > P->bandR) P->bandR = pbr[k];
+      if (pwl[k] >= 0 && pwl[k] + WALL_ZONE + 0.5 > P->bandL) P->bandL = pwl[k] + WALL_ZONE + 0.5;
+      if (pwr[k] >= 0 && pwr[k] + WALL_ZONE + 0.5 > P->bandR) P->bandR = pwr[k] + WALL_ZONE + 0.5;
     }
   }
 
@@ -1370,6 +1609,13 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
   const double insetU = INSET / mu, insetV = INSET / mv;
   u32 chainCap = 8192;
   u32 *chain = (u32 *)take(chainCap * 4u, &oom);
+  /* Walls (5.18r): the points along a piece its lines run through, and the vertices on their feet and tops (each
+   * vertex times 4, and 1 its foot or 2 its top: the vertex rule holds them to either height exactly). */
+  double *wallS = (double *)take((nsamples * 3u + 8u) * 8u, &oom);
+  double *wallX = (double *)take((nsamples * 3u + 8u) * 8u, &oom), *wallY = (double *)take((nsamples * 3u + 8u) * 8u, &oom);
+  double *topX = (double *)take((nsamples * 3u + 8u) * 8u, &oom), *topY = (double *)take((nsamples * 3u + 8u) * 8u, &oom);
+  u32 markCap = 1024, nmarks = 0;
+  u32 *marks = (u32 *)take(markCap * 4u, &oom);
   /* A run's corners: position (quantized units), the mitre (a unit normal
    * scaled so the offset there is right on both pieces), the level width. */
   u32 cornerCap = 256;
@@ -1428,7 +1674,7 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
       for (u32 side = 0; side < 6 && !T.oom; side++) {
         double sign = (side & 1u) ? -1.0 : 1.0;
         u32 what = side >> 1;            /* 0 the level width, 1 the crest, 2 the band */
-        u32 n2 = what == 0 ? 1u : parts;
+        u32 n2 = what == 0 ? (P->wallOnly ? 0u : 1u) : parts;
         for (u32 q = 0; q < n2 && !T.oom; q++) {
           double f0 = (double)q / n2, f1 = (double)(q + 1u) / n2;
           double ox[2], oy[2];
@@ -1447,6 +1693,9 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
               double meet = profile_at(Ln, ps, sign > 0 ? pml : pmr, sq);
               if (what == 1) { if (meet < CREST_LINE || band - meet < 0.5 || band < BAND_LINE) skip = 1; o2 = half + meet; }
               else { if (band < BAND_LINE || meet < 0.75 * band) skip = 1; o2 = half + band; }
+              /* (No face beside a wall: its own lines, below.) */
+              double ww, wf;
+              if (Ln->count && wall_here(ps, sign > 0 ? pwl : pwr, sign > 0 ? phl : phr, P, sq, &ww, &wf)) skip = 1;
             }
             ox[e] = px + nxq * o2 * sign; oy[e] = py + nyq * o2 * sign;
           }
@@ -1459,6 +1708,57 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
           if (!clip_box(ox[0], oy[0], ox[1], oy[1], iu, iv, Q - iu, Q - iv, &t0, &t1)) continue;
           insert_segment(&T, ox[0] + (ox[1] - ox[0]) * t0, oy[0] + (oy[1] - oy[0]) * t0,
                          ox[0] + (ox[1] - ox[0]) * t1, oy[0] + (oy[1] - oy[0]) * t1, chain, chainCap);
+        }
+      }
+      /* Its walls (5.18r): each one's foot and its top, through its line's samples along the piece and where a run of
+       * them ends WALL_PAST beyond its last one, so they follow the wall as measured (and smoothed), straight on past a
+       * point within WALL_STRAIGHT of the line from the last one kept to the next (a wall runs straight or bends
+       * gently: most of them); the vertices on its foot and its top marked. */
+      if (Ln->count && R->priority >= WALL_PRIORITY) {
+        const double lo = P->in0, hi = P->in1, span = P->s1 - P->s0;
+        for (u32 e = 0; e < 2 && !T.oom; e++) {
+          const double *W = e ? pwr : pwl, *F = e ? phr : phl, sign = e ? -1.0 : 1.0;
+          const u32 last = Ln->first + Ln->count - 1u;
+          u32 np = 0;
+          int any = 0;
+          wallS[np++] = lo;
+          for (u32 q = P->k0; q <= P->k1; q++) {
+            if (W[q] < 0) continue;
+            any = 1;
+            const int starts = q == Ln->first || W[q - 1u] < 0 || !follows(ps, q);
+            const int ends = q == last || W[q + 1u] < 0 || !follows(ps, q + 1u);
+            const double at3[3] = { starts ? ps[q] - WALL_PAST : -1e30, ps[q], ends ? ps[q] + WALL_PAST : -1e30 };
+            for (u32 j = 0; j < 3; j++) if (at3[j] > wallS[np - 1u] + 1e-3 && at3[j] < hi - 1e-3) wallS[np++] = at3[j];
+          }
+          if (!any) continue;
+          wallS[np++] = hi;
+          u32 nk = 0;
+          for (u32 j = 0; j <= np && !T.oom; j++) {
+            double w, far;
+            if (j < np && wall_here(ps, W, F, P, wallS[j], &w, &far)) {
+              const double f = span != 0 ? (wallS[j] - P->s0) / span : 0;
+              const double px = R->u0 + (R->u1 - R->u0) * f, py = R->v0 + (R->v1 - R->v0) * f;
+              /* At the piece's ends, the corners' mitres; between, its own normal (as its level width's edges). */
+              const double nxq = f <= 1e-9 ? mx[k] : f >= 1 - 1e-9 ? mx[k + 1u] : pnx;
+              const double nyq = f <= 1e-9 ? my[k] : f >= 1 - 1e-9 ? my[k + 1u] : pny;
+              const double half = f <= 1e-9 ? ch[k] : f >= 1 - 1e-9 ? ch[k + 1u] : P->half;
+              wallX[nk] = px + nxq * (half + w) * sign; wallY[nk] = py + nyq * (half + w) * sign;
+              topX[nk] = px + nxq * (half + w + WALL_THICK) * sign; topY[nk] = py + nyq * (half + w + WALL_THICK) * sign;
+              nk++;
+              continue;
+            }
+            /* Where it ends (or the piece does): in, from each point kept to the next. */
+            for (u32 a = 0, b = 1; b < nk && !T.oom; b++) {
+              int on = b + 1u < nk;
+              for (u32 c = a + 1u; c <= b && on; c++) on = off_line(wallX, wallY, a, b + 1u, c, mu, mv) <= WALL_STRAIGHT;
+              if (on) continue;
+              if (!wall_line(&T, wallX[a], wallY[a], wallX[b], wallY[b], insetU, insetV, chain, chainCap, &marks, &nmarks, &markCap, 1u) ||
+                  !wall_line(&T, topX[a], topY[a], topX[b], topY[b], insetU, insetV, chain, chainCap, &marks, &nmarks, &markCap, 2u))
+                return (st->status = QM_OOM);
+              a = b;
+            }
+            nk = 0;
+          }
         }
       }
     }
@@ -1710,11 +2010,13 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
    * edges' rules are blended in by how near each is. */
   u32 moved = 0;
   double worstCut = 0, worstFill = 0, worstEdge = 0;
-  const Pins pinSet = { pinS, pinZ, pinG, pinL, pinP, pinF, npins };
   u8 *recompute = (u8 *)take(T.n + 4u, &oom);
   u8 *faceCode = (u8 *)take(T.n + 4u, &oom);
   double *zNew = (double *)take(T.n * 8u + 8u, &oom);
+  u8 *wallMark = (u8 *)take(T.n + 4u, &oom);    /* 1 on a wall's foot line, 2 on its top line (5.18r) */
   if (oom) return (st->status = QM_OOM);
+  memset(wallMark, 0, T.n + 4u);
+  for (u32 i = 0; i < nmarks; i++) if (marks[i] / 4u < T.n) wallMark[marks[i] / 4u] = (u8)(marks[i] & 3u);
   for (u32 v = 0; v < T.n; v++) {
     zNew[v] = T.z[v];
     recompute[v] = T.fresh[v];
@@ -1744,10 +2046,13 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
     const double w1 = (1.0 - w0) * piX, w2 = (1.0 - w0) * (1.0 - piX);
     double dz = 0, inFace = 0;
     int found = 0, onFace = 0;
+    u32 mark = 128;   /* a wall's mark for the vertex (5.18r), or none */
     if (w0 > 0) {
       double zLevel = 0, prLevel = -1, dLevel = 1e30;
+      double zWall = 0, prWall = -1, dWall = 1e30;
       double sumW = 0, sumWD = 0, wMost = 0, inMost = 0;
-      int level = 0, keep = 0;
+      int level = 0, keep = 0, wall = 0;
+      u32 wallCode = 128;
       for (u32 b = from; b < to; b++) {
         Prep *P = &prep[bucketList[b]];
         double across, along;
@@ -1764,6 +2069,23 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
           double pr = Ln->priority;
           if (!level || pr > prLevel || (pr == prLevel && d < dLevel)) { zLevel = zp; prLevel = pr; dLevel = d; }
           level = 1;
+          continue;
+        }
+        /* A wall on this side here (5.18r, see the top): out to its foot, the road's level; past it, over WALL_ZONE, the
+         * ground's height past it; and none of this road's face on this side. The most important road's wall where
+         * several reach, then the nearer one's; any road's level width before it. */
+        double ww, wf;
+        if (wall_here(ps, across >= 0 ? pwl : pwr, across >= 0 ? phl : phr, P, piece_s(P, along), &ww, &wf)) {
+          const double in = d - P->half, pr = Ln->priority;
+          if (in > ww + WALL_ZONE + 0.05 || !wall_beside(prep, P, mu, mv, x, y)) continue;
+          const u32 mk = wallMark[v];
+          const int outer = mk == 2u || (mk != 1u && in > ww + 0.5 * WALL_THICK);
+          if (!wall || pr > prWall || (pr == prWall && d < dWall)) {
+            zWall = outer ? wf : zp; prWall = pr; dWall = d;
+            /* (Marked by which of its foot and top it is on: the road's side is its top where the ground falls away.) */
+            wallCode = !mk ? 128u : (outer ? wf > zp : wf < zp) ? WALL_TOP_CODE : WALL_FOOT_CODE;
+          }
+          wall = 1;
           continue;
         }
         double band = at_value(&at, across >= 0 ? pbl : pbr);
@@ -1794,6 +2116,7 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
         if (w > wMost) { wMost = w; inMost = in; }
       }
       if (level) { dz += w0 * (zLevel - zt); found = 1; }
+      else if (!keep && wall) { dz += w0 * (zWall - zt); found = 1; mark = wallCode; }
       else if (!keep && sumW > 0) { dz += w0 * (sumWD / sumW); found = 1; onFace = 1; inFace = inMost; }
     }
     /* Each edge near: its own rule, in its share (on the corner itself the
@@ -1812,7 +2135,8 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
     }
     if (!found) continue;
     double z = zt + dz;
-    if (onFace) {
+    if (mark != 128u) faceCode[v] = (u8)mark;
+    else if (onFace) {
       /* On a face: which kind, and how much (the shader's colours). */
       double dzv = m_abs(dz);
       double w = ease01(inFace / 0.8) * ease01((dzv - 0.03) / 0.3);

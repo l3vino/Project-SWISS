@@ -157,6 +157,59 @@ fn faceLook(merc : vec2f, height : f32, n : vec3f, blur : vec4f, rock : f32) -> 
   return base * (1.0 + g * mix(0.5, 0.9, rock));
 }
 
+// A wall beside a road (shape.c, 5.18r): the vertices on its foot carry the face mark WALL_FOOT, those on its top
+// WALL_TOP (the two least cut marks, 129 and 130 of 255: the ground beside it looks as it did), and it stands steeper
+// than any face cut into rock (shape.c FACE_MOST, 76°): a triangle whose normal's up part is under WALL_UP (qm.c's
+// too), its marks between those two.
+const WALL_FOOT : f32 = (16512.0 / 65535.0 - 0.25) * 4.0;
+const WALL_TOP : f32 = (16640.0 / 65535.0 - 0.25) * 4.0;
+const WALL_UP : f32 = 0.15;
+// Its concrete (linear), cast in panels WALL_PANEL metres long with a joint WALL_JOINT wide between each two; lit with
+// WALL_RELIEF of the model's relief beside the photo (the ground takes a quarter, photoLight: the photo holds no sun on
+// a wall, and one in shadow should read as one).
+const WALL_RGB : vec3f = vec3f(0.27, 0.26, 0.24);
+const WALL_PANEL : f32 = 4.0;
+const WALL_JOINT : f32 = 0.02;
+const WALL_RELIEF : f32 = 0.6;
+
+// A wall's concrete (5.18r): light grey, its panels a little off each other, weathered in streaks down it and darker
+// at its foot, its top's coping lighter with a shadow line under it. Along it: the north for one looking east or west,
+// the east for one looking north or south, blended by which way it looks (as faceLook's beds). `n`: the way it looks;
+// `at`: 0 at its foot, 1 at its top; `px`: a pixel's footprint, metres (its joints fade out once they are finer).
+fn wallLook(merc : vec2f, height : f32, n : vec3f, at : f32, px : f32) -> vec3f {
+  let whole = floor(merc);
+  let wrapped = (vtInfo.anchor + vec2u(vec2i(whole))) & vec2u(65535u);
+  let p = (vec2f(wrapped) + (merc - whole)) * vtMetresPerRef() * vec2f(1.0, -1.0) + vec2f(16384.0);
+  let h = abs(vec2f(dot(n, frame.east), dot(n, frame.north)));
+  let h4 = h * h * h * h + vec2f(1e-6);
+  let w = h4 / (h4.x + h4.y);
+  var joint = 0.0;
+  var grain = 0.0;
+  for (var i = 0u; i < 2u; i++) {
+    let east = i == 1u;
+    let along = select(p.y, p.x, east);
+    let k = select(w.x, w.y, east);
+    let d = abs(fract(along / WALL_PANEL + 0.5) - 0.5) * WALL_PANEL;   // metres to the nearest joint
+    joint += k * (1.0 - smoothstep(WALL_JOINT, WALL_JOINT + px, d));
+    let panel = u32(max(floor(along / WALL_PANEL), 0.0)) & 65535u;
+    grain += k * (0.10 * (vtNoise(vec2f(along / 0.4, (height + 8192.0) / 3.0), 65536u) - 0.5)
+                + 0.08 * (vtNoise(vec2f(along / 2.0, (height + 8192.0) / 2.0), 65536u) - 0.5)
+                + 0.06 * (vtHash(vec2u(panel, 7u)) - 0.5));
+  }
+  var c = WALL_RGB * (1.0 + grain);
+  c *= 1.0 - 0.45 * joint * smoothstep(0.3, 0.05, px);
+  c *= mix(0.78, 1.0, smoothstep(0.0, 0.12, at));
+  c *= mix(1.0, 1.18, smoothstep(0.90, 0.93, at));
+  c *= 1.0 - 0.25 * smoothstep(0.86, 0.89, at) * (1.0 - smoothstep(0.89, 0.91, at));
+  return c;
+}
+
+// How a wall looking `n` is lit, where the photo is `found` (5.18r: see WALL_RELIEF).
+fn wallLight(n : vec3f, found : f32) -> vec3f {
+  let model = modelledLight(n);
+  return mix(model, mix(vec3f(1.0), model / max(light.level.rgb, vec3f(1e-3)), WALL_RELIEF), found);
+}
+
 // `front`: always, but while the camera is inside a tunnel (passes/terrain.js `underground`, 5.18j): then every tile
 // is drawn from both sides, and the ground over the tunnel met from beneath is dark rock (UNDER_LIGHT), so a gap
 // between tubes where they meet shows rock, not the sky through the mountain (by the Ceneri junction, 100 m under the
@@ -375,6 +428,16 @@ fn shade(in : VSOut, dmx : vec2f, dmy : vec2f, under : bool, facet : vec3f, apro
         light = mix(light, mix(modelledLight(own), photoLight(own), photo.found), look);
       }
       if (roads.x > 0.0) { albedo = vectorRoads(in.merc, dmx, dmy, albedo, roads, blur, VT_ON_GROUND, vec3f(at, blurWidth)); }
+    }
+    // A wall beside a road (5.18r, WALL_FOOT): concrete, lit as its own triangle faces (the way the ground below it
+    // lies: a height field's triangle looks up, if barely).
+    let wallAt = (abs(face) - WALL_FOOT) / (WALL_TOP - WALL_FOOT);
+    if (frame.debugMode == 0u && fl > 1e-12 && facetSlope < WALL_UP + 0.04 && wallAt > -0.5 && wallAt < 1.5) {
+      let wall = smoothstep(WALL_UP + 0.04, WALL_UP, facetSlope);
+      let own = facet / fl * select(-1.0, 1.0, dot(facet, up) >= 0.0);
+      let px = max(length(dmx), length(dmy)) * vtMetresPerRef();
+      albedo = mix(albedo, wallLook(in.merc, in.height, own, saturate(wallAt), px), wall);
+      light = mix(light, wallLight(own, photo.found), wall);
     }
     if (frame.debugMode == 3u) {
       let edge = min(min(in.uv.x, 1.0 - in.uv.x), min(in.uv.y, 1.0 - in.uv.y));
