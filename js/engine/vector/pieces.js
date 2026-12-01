@@ -16,15 +16,13 @@
  * comes off a deck, a pin carries the deck's height (a piece of priority
  * -1: its place, its distance along the line, the height, the deck's grade,
  * and in its half-width the side the ground is on; shape.c). Where a road
- * goes into a tunnel the same holds for the tunnel's floor (portals.js), and
- * the road's level cut is as wide as the tunnel for the first metres out of
- * the portal (portals.js: the block's `widen`; the segments there are cut
- * into stretches, each with its half-width), and a short apron runs
- * straight out of the portal as wide (the block's `aprons`: pieces of their
- * own lines, pinned at the portal). Where a tube runs on out of its portal
- * under a way crossing over its mouth (5.18n), the road's metres in it are
- * left out (the block's `inside`), and the crossing way is pinned over the
- * tube's top (a floor pin, side 4: shape.c).
+ * goes into a tunnel nothing is dug or built up for its portal (5.18u:
+ * portals.js); where its tube runs on out of the portal (to where its floor
+ * meets the ground, or under a way crossing over its mouth), the road's
+ * metres in it are left out (the block's `inside`), a way crossing over a
+ * tube is pinned over its top (a floor pin, side 4: shape.c), and the ground
+ * filled in over a short tube comes as pieces of lines of their own (the
+ * block's `fills`) with their pins.
  *
  * A railway's track (track.c) runs on over a bridge's deck where the deck is
  * known (the block's `decks`: bridges.js deckProfile, the deck's top along
@@ -40,7 +38,7 @@
 
 import { BLOCK, segmentArcs } from '../../formats/vector-tile.js';
 import { PIN_FLOATS } from './bridges.js';
-import { WIDEN_FLOATS, WIDEN_FULL, WIDEN_TO, APRON_FLOATS, INSIDE_FLOATS } from './portals.js';
+import { FILL_FLOATS, INSIDE_FLOATS } from './portals.js';
 
 export const PIECE_FLOATS = 10;
 /* A piece of a railway's track (wasm/src/track.c TrackPiece, 5.18b): its ends in the tile's quantized units, the
@@ -145,8 +143,8 @@ export function piecesFor(blocks, rect, kinds, widths, out = { data: new Float32
           for (let q = 0; q < own.length; q += 2) {
             const own0 = Math.max(f0, own[q]), own1 = Math.min(f1, own[q + 1]);
             if (own1 - own0 <= 1e-6) continue;
-            // (Where a tube runs on out of its portal under a way crossing over its mouth, the road's first metres are in
-            // the tube, not on the ground: portals.js `inside`, 5.18n.)
+            // (Where a tube runs on out of its portal, the road's first metres are in the tube, not on the ground:
+            // portals.js `inside`, 5.18n.)
             const open = b.inside && span > 1e-6 ? outsideOf(b.inside, line, a0 + span * own0, a0 + span * own1, opens) : null;
             for (let j = 0, mj = open ? open.length : 2; j < mj; j += 2) {
               const g0 = open ? (open[j] - a0) / span : own0, g1 = open ? (open[j + 1] - a0) / span : own1;
@@ -155,13 +153,7 @@ export function piecesFor(blocks, rect, kinds, widths, out = { data: new Float32
               // and its line's given profile (5.18d) with the pieces.
               if (tracks && kind.gauge > 0) pushTrack(tracks, c, g0, g1, a0, span, kind, id, NaN, NaN);
               if (given && kind.gauge > 0 && given.has(line)) profiled.add(line);
-              // In front of a tunnel's portal, stretches at the widths its level cut takes (portals.js); else one.
-              const parts = b.widen && span > 1e-6 ? stretchesOf(b.widen, line, a0 + span * g0, a0 + span * g1, half, stretches) : null;
-              for (let r = 0, m = parts ? parts.length : 3; r < m; r += 3) {
-                const p0 = parts ? (parts[r] - a0) / span : g0, p1 = parts ? (parts[r + 1] - a0) / span : g1;
-                // (A piece ending at a tunnel's portal ends square there: shape.c, by the portal's pin on its line.)
-                pushPiece(out, c, p0, p1, a0, span, parts ? parts[r + 2] : half, kind, id);
-              }
+              pushPiece(out, c, g0, g1, a0, span, half, kind, id);
             }
           }
         }
@@ -171,22 +163,21 @@ export function piecesFor(blocks, rect, kinds, widths, out = { data: new Float32
     for (const line of profiled) pushProfile(profiles, b.id * 65536 + line, given.get(line));
     const cosLat = Math.cos(((rect.south + rect.north) / 2) * Math.PI / 180);
     const mu = (PIN_REACH * du) / (111320 * cosLat), mv = (PIN_REACH * dv) / 111132;
-    // The block's tunnel portals' aprons and open cuttings near the tile (portals.js: the landing in front of a portal,
-    // and the cutting from it to where its tube starts, as wide as its road's widening), as pieces of their own lines.
-    const aprons = b.aprons;
-    for (let k = 0; aprons && k + APRON_FLOATS <= aprons.length; k += APRON_FLOATS) {
-      const u0 = ((b.x + aprons[k] / E) / n) * 360 - 180, v0 = latOf((b.y + aprons[k + 1] / E) / n);
-      const u1 = ((b.x + aprons[k + 2] / E) / n) * 360 - 180, v1 = latOf((b.y + aprons[k + 3] / E) / n);
+    // The ground filled in over the block's short tubes near the tile (portals.js), as pieces of their own lines.
+    const fills = b.fills;
+    for (let k = 0; fills && k + FILL_FLOATS <= fills.length; k += FILL_FLOATS) {
+      const u0 = ((b.x + fills[k] / E) / n) * 360 - 180, v0 = latOf((b.y + fills[k + 1] / E) / n);
+      const u1 = ((b.x + fills[k + 2] / E) / n) * 360 - 180, v1 = latOf((b.y + fills[k + 3] / E) / n);
       const pu0 = (u0 - rect.west) * du, pv0 = (v0 - rect.south) * dv, pu1 = (u1 - rect.west) * du, pv1 = (v1 - rect.south) * dv;
       if (Math.max(pu0, pu1) < -mu || Math.min(pu0, pu1) > Q + mu || Math.max(pv0, pv1) < -mv || Math.min(pv0, pv1) > Q + mv) continue;
       const p = room(out, PIECE_FLOATS), at = out.count * PIECE_FLOATS;
       p[at] = pu0; p[at + 1] = pv0; p[at + 2] = pu1; p[at + 3] = pv1;
-      p[at + 4] = aprons[k + 4];
-      p[at + 5] = aprons[k + 5];
-      p[at + 6] = aprons[k + 6];
-      p[at + 7] = aprons[k + 7];
-      p[at + 8] = aprons[k + 8];
-      p[at + 9] = b.id * 65536 + aprons[k + 9];
+      p[at + 4] = fills[k + 4];
+      p[at + 5] = fills[k + 5];
+      p[at + 6] = fills[k + 6];
+      p[at + 7] = fills[k + 7];
+      p[at + 8] = fills[k + 8];
+      p[at + 9] = b.id * 65536 + fills[k + 9];
       out.count++;
     }
     // The block's pins near the tile.
@@ -343,10 +334,7 @@ function cutAt(ts, n, t) {
   return n;
 }
 
-/* A segment's stretches in front of a tunnel's portal (scratch: [s from, s to, half-width, …]), and its stretches on
- * the ground (scratch: [s from, s to, …]). */
-const stretches = [];
-const cutsScratch = [];
+/* A segment's stretches on the ground (scratch: [s from, s to, …]). */
 const opens = [];
 
 /**
@@ -372,52 +360,4 @@ function outsideOf(inside, line, sA, sB, out) {
     }
   }
   return hit ? out : null;
-}
-/* Steps the widening narrows back to the road's own width in, over WIDEN_FULL..WIDEN_TO metres out. */
-const TAPER_STEPS = 4;
-
-/* The half-width a portal's widening (portals.js: line, s, dir, half at WIDEN_FLOATS k) gives the road at distance x
- * along its line (its own `half` where it gives less or does not reach). */
-function widenedAt(widen, k, x, half) {
-  const d = (x - widen[k + 1]) * widen[k + 2], wide = widen[k + 3];
-  if (d < -1e-6 || d > WIDEN_TO) return half;
-  if (d <= WIDEN_FULL) return Math.max(half, wide);
-  return Math.max(half, wide - ((wide - half) * (d - WIDEN_FULL)) / (WIDEN_TO - WIDEN_FULL));
-}
-
-/**
- * The stretches of a segment from sA to sB along its line (metres) with the half-widths its level cut takes, where a
- * portal's widening reaches it: [s from, s to, half, …] in `out` (each stretch the width at its end nearer the
- * portal: steps of a quarter of the narrowing); null where none reaches it.
- */
-function stretchesOf(widen, line, sA, sB, half, out) {
-  const cuts = cutsScratch;
-  cuts.length = 0;
-  for (let k = 0; k + WIDEN_FLOATS <= widen.length; k += WIDEN_FLOATS) {
-    if (widen[k] !== line || !(widen[k + 3] > half)) continue;
-    const sp = widen[k + 1], dir = widen[k + 2];
-    const lo = dir > 0 ? sp : sp - WIDEN_TO, hi = dir > 0 ? sp + WIDEN_TO : sp;
-    if (hi <= sA || lo >= sB) continue;
-    cuts.push(sp, sp + dir * WIDEN_FULL);
-    for (let t = 1; t <= TAPER_STEPS; t++) cuts.push(sp + dir * (WIDEN_FULL + ((WIDEN_TO - WIDEN_FULL) * t) / TAPER_STEPS));
-  }
-  if (!cuts.length) return null;
-  const xs = [sA];
-  for (const c of cuts) if (c > sA + 1e-3 && c < sB - 1e-3) xs.push(c);
-  xs.push(sB);
-  xs.sort((a, b) => a - b);
-  out.length = 0;
-  for (let i = 0; i + 1 < xs.length; i++) {
-    const x0 = xs[i], x1 = xs[i + 1];
-    if (x1 - x0 < 1e-3) continue;
-    let h = half;
-    for (let k = 0; k + WIDEN_FLOATS <= widen.length; k += WIDEN_FLOATS) {
-      if (widen[k] !== line) continue;
-      // The end nearer the portal (out of it along the road) takes the wider width.
-      const near = (x0 - widen[k + 1]) * widen[k + 2] <= (x1 - widen[k + 1]) * widen[k + 2] ? x0 : x1;
-      h = Math.max(h, widenedAt(widen, k, near, half));
-    }
-    out.push(x0, x1, h);
-  }
-  return out;
 }

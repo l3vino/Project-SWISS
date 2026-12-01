@@ -91,9 +91,15 @@ struct Tube {
   flags      : u32,     // LOOK_SLAB, LOOK_MASONRY, LOOK_SAFETY
   ways       : u32,     // a road's: 1 one way, 2 both ways
   _p3        : f32,
+  // Per portal (5.18u, tunnels/clips.js): its grid of the ground as drawn over the floor: its first row's metres in from
+  // the portal (out of it negative), metres between rows, its first column's metres right of the bore's middle, metres
+  // between columns (clipA); its rows, its columns, where its values start in clipGround, whether it has one (clipB).
+  clipA      : array<vec4f, 2>,
+  clipB      : array<vec4f, 2>,
 };
 
 @group(1) @binding(0) var<uniform> tube : Tube;
+@group(1) @binding(2) var<storage, read> clipGround : array<f32>;
 
 struct VSOut {
   @builtin(position) clip : vec4f,
@@ -652,6 +658,45 @@ fn fs(in : VSOut) -> @location(0) vec4f {
   return tShade(in, dmx, dmy, fw, fa);
 }
 
+// A tube is the air through the hill (5.18u, his words on 5.18t: "A tunnel is just essentially air that goes through a
+// mountain", "just put the whole in"): near its portals, what of it stands over the ground as drawn is left out
+// (tunnels/clips.js: a portal's grid of that ground over the floor), and the hole's own sides are all of it that shows
+// there. The nearer portal's grid, between its four nearest places; past its last row the ground stays over the vault.
+// CLIP_SLACK: metres a pixel may stand over the ground as the grid has it and still be drawn (the grid misses the
+// terrain's own triangles by a little: a sliver of the tube at the hole's rim rather than a slit to under the ground).
+const CLIP_SLACK : f32 = 0.1;
+
+fn tOverGround(in : VSOut) -> bool {
+  let d0 = in.along - tube.portals.x;
+  let d1 = tube.portals.y - in.along;
+  let e = select(0u, 1u, d1 < d0);
+  let a = tube.clipA[e];
+  let b = tube.clipB[e];
+  if (b.w < 0.5) { return false; }
+  let r = (select(d0, d1, e == 1u) - a.x) / a.y;
+  if (r >= b.x - 1.0) { return false; }
+  let rr = max(r, 0.0);
+  let cc = clamp((in.ah.x - in.bore.x - a.z) / a.w, 0.0, b.y - 1.0);
+  let r0 = min(floor(rr), b.x - 2.0);
+  let c0 = min(floor(cc), b.y - 2.0);
+  let n = u32(b.y);
+  let i = u32(b.z) + u32(r0) * n + u32(c0);
+  let fc = cc - c0;
+  let g = mix(mix(clipGround[i], clipGround[i + 1u], fc), mix(clipGround[i + n], clipGround[i + n + 1u], fc), rr - r0);
+  return in.ah.y > g + CLIP_SLACK;
+}
+
+// A mesh with a portal's grid (passes/tunnels.js): as fs, what of it stands over the ground left out.
+@fragment
+fn fsClip(in : VSOut) -> @location(0) vec4f {
+  let dmx = dpdx(in.merc);
+  let dmy = dpdy(in.merc);
+  let fw = max(fwidth(in.along), 1e-3);
+  let fa = max(fwidth(in.ah.x) + fwidth(in.ah.y), 1e-3);
+  if (tOverGround(in)) { discard; }
+  return tShade(in, dmx, dmy, fw, fa);
+}
+
 // Where tubes run into each other (5.17m: a branch, carriageways or tracks joining, two tubes side by side becoming
 // one), each mesh is whole, walls, floor and vault, and stood inside the other's room: a wall across the way into a
 // branch, fins of the other's walls in the curve where they part. For a mesh other bores reach into (passes/tunnels.js
@@ -714,6 +759,8 @@ fn fsMeet(in : VSOut) -> @location(0) vec4f {
   let dmy = dpdy(in.merc);
   let fw = max(fwidth(in.along), 1e-3);
   let fa = max(fwidth(in.ah.x) + fwidth(in.ah.y), 1e-3);
+  // (What of it stands over the ground near its portals, as fsClip.)
+  if (tOverGround(in)) { discard; }
   let onTop = in.material == T_WALKWAY && dot(normalize(in.normal), localUp(in.world)) > 0.7;
   // A railway's tracks (beds and rails) stay: a branch's tube ends at the end wall of the cavern it opens into, where
   // the cavern's own track for its line begins (groups.js wallOf, 5.18l; up to 5.18k a branch's tracks gave way inside

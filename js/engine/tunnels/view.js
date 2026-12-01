@@ -5,9 +5,10 @@
  * the lists the passes read: the meshes in the order drawn, the portals where the terrain is opened, which bores run
  * into each other. Here: the meshes' GPU buffers (made in a frame's upload slice, then the thread is told), the cuts
  * the terrain and buildings passes cut along, the bore the camera and the bodies are in (placed.js TubeQuery), the
- * light at the eye inside one. And the other way, what that thread needs from this one: the camera, the road service,
- * the detail road tiles' tunnel runs and the bridges' decks as they come and go (each sent once, not every time
- * something changes), and what the portals' checks against the ground as drawn found (portal-checks.js).
+ * light at the eye inside one, what of each tube near its portals stands over the ground as drawn (clips.js: not drawn,
+ * 5.18u). And the other way, what that thread needs from this one: the camera, the road service, the detail road
+ * tiles' tunnel runs and the bridges' decks as they come and go (each sent once, not every time something changes),
+ * and what the portals' checks against the ground as drawn found (portal-checks.js).
  *
  * The same face to the rest of the render thread as tunnels.js had up to 5.18b: meshes, portals, cuts, cutVersion,
  * meets, meetsOf, boreAt, boreNear, roomAt, eyeLight, enabled, stats, bytes.
@@ -17,6 +18,7 @@ import { enuBasis } from '../../core/math.js';
 import { meetsInFrame } from './cuts.js';
 import { PlacedTube, TubeQuery } from './placed.js';
 import { PortalChecks } from './portal-checks.js';
+import { TubeClips } from './clips.js';
 
 /* The eye in a tunnel (5.18b): the lamps' light against daylight on level ground (passes/tunnels.js hands it to
  * tunnel.wgsl, which dims them by it: from daylight a tunnel is dark inside), and how fast the eye adapts, in
@@ -47,6 +49,7 @@ export class TunnelView {
     this.byId = new Map();         // mesh id → mesh with its buffers (listed, or about to be)
     this.query = new TubeQuery();
     this.checks = new PortalChecks();
+    this.clips = new TubeClips();
     this.insideBore = {};
     // What the thread has been sent (each thing once).
     this.sent = { lon: NaN, lat: NaN, source: null, tunnelVersion: -1, runs: new Map(), deckEpoch: -1, deckOn: null, decks: new Map(), track: null,
@@ -107,13 +110,15 @@ export class TunnelView {
   }
 
   /**
-   * The portals checked against the ground as drawn (portal-checks.js); what is found goes to the thread.
-   * @param ground  { groundAt, shapedGround, shapedAt, epoch } (portal-checks.js run)
+   * The portals checked against the ground as drawn (portal-checks.js; what is found goes to the thread), and what of
+   * each tube near them stands over it (clips.js: each tube's `clips`, which the pass hands to the shader).
+   * @param ground  { groundAt, shapedAt } (portal-checks.js run) and { drawnGround, drawnEntry, wantDrawn } (clips.js run)
    */
   checkPortals(ground) {
     if (!this.enabled || !this.query.tubes.length) return;
     const corrections = this.checks.run(this.query.tubes, ground);
     if (corrections.length) this.thread.send('checks', { corrections });
+    this.clips.run(this.query.tubes, ground);
   }
 
   /* ---- the bodies ------------------------------------------------------------------------------------------------ */
@@ -177,8 +182,9 @@ export class TunnelView {
 
   /**
    * The tunnels for the probe: the thread's report of its tubes (tunnels.js report), with what only this thread
-   * knows: each tube's portal checks (trimSeen), whether the camera is in its mesh; the portals; the bore the camera
-   * is in.
+   * knows: whether the camera is in its mesh, what of it near each portal stands over the ground as drawn (clips.js:
+   * the grid's rows, columns and reach, whether it is the fit's coarse one, how many of its places stand under the
+   * vault); the portals; the bore the camera is in.
    * @param camera    { lon, lat, height }
    */
   async report(camera) {
@@ -189,15 +195,17 @@ export class TunnelView {
     const drawn = new Map(this.meshes.map((m) => [m.tube.key, m]));
     for (const t of base.tubes) {
       const m = drawn.get(t.key);
-      t.trimSeen = m?.tube.trimSeen ?? null;
       if (t.mesh) t.mesh.inside = Boolean(m?.inside);
+      t.clips = m ? (m.tube.clips ?? [null, null]).map((g, e) => g && {
+        rows: g.rows, cols: g.cols, from: r2(g.d0), to: r2(g.d0 + (g.rows - 1) * g.step), coarse: Boolean(g.coarse),
+        open: g.values.reduce((n, v) => n + (v < (m.tube.fit[e]?.crown ?? 0) ? 1 : 0), 0) }) : null;
     }
     const b = this.boreAt(camera.lon, camera.lat, camera.height - 1.7, {});
     return {
       ...base, enabled: this.enabled, bytes: this.bytes,
-      portals: this.portals.map((q) => ({ lon: q.lon, lat: q.lat, h: q.h, half: q.mouth ?? q.half, wall: q.wall, rise: q.rise,
+      portals: this.portals.map((q) => ({ lon: q.lon, lat: q.lat, h: q.h, half: q.mouth ?? q.half, rise: q.rise, collar: q.collar,
         // The terrain's opening there (5.17d's way, in 5.17i): its outline's half-width, how deep and how it bends.
-        start: q.start, open: { half: q.half, spring: q.spring, before: q.before, depth: q.depth, bend: q.bend } })),
+        open: { half: q.half, spring: q.spring, before: q.before, depth: q.depth, bend: q.bend } })),
       // The bore the camera is in, if any (as the controllers ask: feet an eye under it).
       boreHere: b ? { key: b.record.key, s: Math.round(b.s), floor: r2(b.floor), top: r2(b.top), across: r2(b.across) } : null,
     };

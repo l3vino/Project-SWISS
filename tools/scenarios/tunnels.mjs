@@ -111,7 +111,7 @@ export async function run(page, { shot } = {}) {
   check('tubes from their portals, under the ground', tube?.fit && !shifted.length && tube.dipped > 1,
     `${fits.length} tubes fitted, ${shifted.length} not starting at their portals; the tunnel's floor dipped ${(tube?.dipped ?? 0).toFixed(2)} m ` +
     `under the line between its portals, ${(tube?.out ?? 0).toFixed(0)} m of it out of the ground within reach of its portals at its grade; ` +
-    `its portals: ${(tube?.fit ?? []).map((f) => f && `face ${f.face} m, collar ${f.collar.toFixed(1)} m, concrete ${f.shell.toFixed(1)} m, the tube from ${(f.start ?? 0).toFixed(1)} m in (5.17f: where the ground covers it)`).join('; ')}`);
+    `its portals: ${(tube?.fit ?? []).map((f) => f && `face ${f.face} m, run on ${f.collar.toFixed(1)} m out of it (5.18u: to where its floor meets the ground)`).join('; ')}`);
 
   /* 2. The opening from outside: the tunnel, not the hillside. Since 5.17f the tube starts where the ground covers
    * it, the railway running on to there in an open cutting (on the stand-in's egg-crate, where the ground leaves its

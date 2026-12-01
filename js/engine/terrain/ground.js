@@ -218,8 +218,28 @@ export class Ground {
    * the finest indexed.
    */
   drawnSample(lon, lat, out) {
-    const leaf = this.terrain.leafAt(lon, lat), e = leaf ? this.entries.get(leaf.key) : null;
+    const e = this.drawnEntry(lon, lat);
     return e ? sampleEntry(e, lon, lat, out) : this.sample(lon, lat, out);
+  }
+
+  /** The index of the tile drawn at a point, or null where that tile is not indexed. */
+  drawnEntry(lon, lat) {
+    const leaf = this.terrain.leafAt(lon, lat);
+    return leaf ? this.entries.get(leaf.key) ?? null : null;
+  }
+
+  /** The ground's height as drawn at a point, from the tile drawn there only (tunnels/clips.js: what of a tube stands
+   *  over it, 5.18u), or null where that tile is not indexed. */
+  drawnHeight(lon, lat) {
+    const e = this.drawnEntry(lon, lat), s = this.drawnScratch ??= {};
+    return e && sampleEntry(e, lon, lat, s) ? s.height : null;
+  }
+
+  /** The tile drawn at a point asked to be indexed (tunnels/clips.js), where it is accurate and within `keep` of the
+   *  camera (farther, its index would be dropped again at once). */
+  wantDrawn(lon, lat) {
+    const leaf = this.terrain.leafAt(lon, lat), n = this.near;
+    if (leaf && rectDistance(leaf.rect, n.lon, n.lat, n.mLon, n.mLat) <= this.keep) this.#want(leaf);
   }
 
   /**

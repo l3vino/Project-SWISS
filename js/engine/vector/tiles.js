@@ -638,9 +638,9 @@ export class VectorTiles {
   /* ---- tunnels' portals --------------------------------------------------- */
 
   /**
-   * The tunnels' portal floors now ([{ lon, lat, height, rise, half, outX, outY }], tunnels.js): the detail tiles with
-   * tunnels pin their portals' roads to them, widen their cuts and lay their aprons on the next frames (portals.js,
-   * #refreshPortals).
+   * The tunnels' portal floors now ([{ lon, lat, height, half, collar, over, side, fill }], tunnels.js): the detail
+   * tiles with tunnels leave their roads' metres inside a tube out of their level cuts, hold the ways crossing over a
+   * tube over it and lay the ground filled in over a short tube on the next frames (portals.js, #refreshPortals).
    */
   setPortalFloors(floors) {
     // Only the tiles near a floor that came, went or moved look at their pins again (5.19a: up to 5.18b every
@@ -673,13 +673,12 @@ export class VectorTiles {
       const was = t.portalStamp ?? 0;
       const b = t.cpu.block, head = new Uint32Array(b.buffer, b.byteOffset, BLOCK.HEADER_BYTES / 4);
       const mpu = new Float32Array(b.buffer, b.byteOffset, BLOCK.HEADER_BYTES / 4)[BLOCK.metresPerUnit];
-      const { pins, widen, aprons, inside, sig } = portalPinsFor(t.tunnels, this.portalFloors,
+      const { pins, fills, inside, sig } = portalPinsFor(t.tunnels, this.portalFloors,
         { z: t.z, x: t.x, y: t.y, extent: head[BLOCK.extent], mpu });
       t.portalPins = pins;
       t.portalStamp = sig;
       t.cpu.pins = joinPins(t.deckPins ?? null, pins);
-      t.cpu.widen = widen;
-      t.cpu.aprons = aprons;
+      t.cpu.fills = fills;
       t.cpu.inside = inside;   // (the roads' first metres inside a tube that runs on out of its portal: 5.18n)
       if (sig !== was && this.#restamp(t)) this.version++;
     }
@@ -828,7 +827,7 @@ export class VectorTiles {
       // With the distances along its lines and its runs of bridge, which the
       // decode thread worked out (formats/vector-tile.js segmentArcs, bridges.js).
       t.cpu = { block: block.slice(0, size), z: t.z, x: t.x, y: t.y, id: 0, owners: 0, pins: null, gaps: null, decks: null,
-        widen: null, aprons: null, profiles: null, arcs: result.arcs ?? undefined };
+        fills: null, inside: null, profiles: null, arcs: result.arcs ?? undefined };
       this.cpuBytes += size + (result.arcs?.byteLength ?? 0);
       t.widths = 0;
       t.stamp = t.widthStamp = t.deckStamp = t.portalStamp = t.profileStamp = 0;

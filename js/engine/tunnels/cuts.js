@@ -166,12 +166,12 @@ export const APRON_TOP = 0.6;
 
 
 /**
- * The open approaches in front of a tube (5.17n): from a portal as mapped to its collar the tube is not built (fit.js:
- * the ground over it is too thin) and the road or railway runs on in an open cutting, where the photo shows the
- * hillside over the real portal (his words on 5.17m: "there is still terrain on the track"; by Giubiasco 13.9 m of the
- * hillside's green across the tracks in front of the Ceneri base tunnel's tube). Their floors, as wide as the bore's
- * between its walkways, are drawn as the tube's (terrain.wgsl: the tunnel's own roads and tracks on them), pieces of
- * the terrain's slot marked by a negative kerb. Kept on the cut (`aprons`), its sphere grown round them.
+ * The approaches in front of a tube drawn as its floor (5.17n; since 5.18u only a railway's, tunnels.js APRON_OUT: up
+ * to 5.18t also the open cutting in front of a short tube, from its portal as mapped to where it started): where the
+ * ground lies near the floor there, the photo shows the real portal's shadow and walls (his words on 5.17m: "there is
+ * still terrain on the track"). Their floors, as wide as the bore's between its walkways, are drawn as the tube's
+ * (terrain.wgsl: the tunnel's own roads and tracks on them), pieces of the terrain's slot marked by a negative kerb;
+ * nothing is cut there. Kept on the cut (`aprons`), its sphere grown round them.
  * @param cut     boreCut's answer
  * @param aprons  meshPoints' answers, one an approach (their floors as the approach runs)
  * @param sec     the tube's section

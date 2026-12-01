@@ -570,7 +570,7 @@ const tunnel = (high) => (lon, lat, feet) => {
     points.forEach(([e, n, s], k) => { p[k * 5] = LON + e / mLon; p[k * 5 + 1] = LAT + n / M_LAT; p[k * 5 + 2] = s; });
     const pad = 30 / M_LAT;
     return new PlacedTube({
-      key: `t${length}`, family: 1, length, points: p, sig: '', collarWidth: 0, cuttings: null, portals: [null, null],
+      key: `t${length}`, family: 1, length, points: p, sig: '', collarWidth: 0, portals: [null, null],
       ends: ends.map(([e, n, dx, dy]) => ({ type: 1, lon: LON + e / mLon, lat: LAT + n / M_LAT, dirX: dx, dirY: dy })),
       box: [Math.min(...xs) - pad, Math.min(...ys) - pad, Math.max(...xs) + pad, Math.max(...ys) + pad],
       fit: [null, null], floor: Float32Array.of(GROUND, GROUND), floorStep: length,

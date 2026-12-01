@@ -589,10 +589,11 @@ function step(dt) {
   profiler.lap('vector');
   tunnels.update(camera);
   profiler.lap('tunnels');
-  // The portals' floors against the roads in front of them as drawn (the ground cut with the roads as they are now),
-  // and where their tubes start against it (portal-checks.js; what they find goes to the tunnels' thread). Not while
-  // the road tiles still owe pins for floors that came (5.18o: until they make them the ground looks cut with the roads
-  // as they are, and by the Ceneri north portal a floor followed the old ground 2 m up).
+  // The portals' floors against the roads in front of them as drawn (the ground cut with the roads as they are now:
+  // portal-checks.js, what they find goes to the tunnels' thread), and what of the tubes stands over the ground as
+  // drawn (clips.js, 5.18u). Not while the road tiles still owe pins for portals that came (5.18o: until they make them
+  // the ground looks cut with the roads as they are, and by the Ceneri north portal a floor followed the old ground 2 m
+  // up).
   if (++streamFrames % LIFT_EVERY === 0 && !vector.portalsPending) tunnels.checkPortals(portalGround);
   profiler.lap('tunnel checks');
   // Every layer has chosen what it wants: hand out the decode threads.
@@ -600,12 +601,13 @@ function step(dt) {
   profiler.lap('requests');
 }
 
-/* The ground the portals are checked against (portal-checks.js run). */
+/* The ground the portals are checked against (portal-checks.js run) and the tubes clipped by (clips.js run). */
 const portalGround = {
   groundAt: (lon, lat) => exactGround(lon, lat),
-  shapedGround: (lon, lat) => shapedGround(lon, lat),
   shapedAt: (lon, lat) => shapedAt(lon, lat),
-  entryAt: (lon, lat) => ground.entryAt(lon, lat),
+  drawnGround: (lon, lat) => ground.drawnHeight(lon, lat),
+  drawnEntry: (lon, lat) => ground.drawnEntry(lon, lat),
+  wantDrawn: (lon, lat) => ground.wantDrawn(lon, lat),
 };
 
 /* A stand-in for the tunnels' thread where it could not start: no tunnels. */
@@ -778,8 +780,8 @@ const lastBore = { record: null, floor: 0, lon: 0, lat: 0 }, boreScratch = {};
  * place inside its bore, as high over its floor as it was. Up to 5.17v it was left outside the bore under the
  * hillside, and the controllers set it on the hillside's surface (5.17w's runs: 650 m over the Ceneri base tunnel,
  * 1.5 km in). Only where it is in no bore now, was in one after the last step and has not moved off since (a jump
- * of the camera itself is not one of the tunnel's); out of a portal, or up out of its cutting, there is no bore's own
- * stretch near and nothing moves. */
+ * of the camera itself is not one of the tunnel's); out of a portal, or up out of its open mouth, there is no bore's
+ * own stretch near and nothing moves. */
 function holdInBore() {
   if (!lastBore.record || !tunnels?.enabled) return;
   const feet = camera.height - walkerEye();
@@ -842,12 +844,6 @@ function groundEstimate(lon, lat, out) {
 /* Accurate ground at a point, or null: a flight's backstop. */
 function exactGround(lon, lat) {
   return ground.sample(lon, lat, floorSample) && floorSample.accurate ? floorSample.height : null;
-}
-
-/* The ground as drawn at a point from a tile the roads are cut into (null: none indexed there; a coarser tile's
- * is the ground as measured). */
-function shapedGround(lon, lat) {
-  return ground.sample(lon, lat, floorSample) && floorSample.accurate && floorSample.level >= terrain.shapeLevel ? floorSample.height : null;
 }
 
 /* Whether the ground at a point is cut with the roads as they are there now (terrain.js). */

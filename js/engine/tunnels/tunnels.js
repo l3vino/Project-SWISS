@@ -19,18 +19,19 @@
  *      ('terrain-ground'), sampled along its open approach, the first metres
  *      out taken back to the portal (#portalFloor); where a bridge's deck
  *      meets the portal, the deck's. The floor runs linear between the
- *      portals, with the table's culmination (sections.js). Each portal's
- *      floor is told to the road tiles, which pin the road running into it
- *      there (vector/portals.js): its cut is carved down to the floor.
+ *      portals, with the table's culmination (sections.js). Nothing is dug
+ *      into the hillside for a portal (5.18u); each portal is told to the
+ *      road tiles, which leave a road's metres inside its tube out of their
+ *      level cuts (vector/portals.js).
  *   4. Fitted to the ground (fit.js, 5.17c; 5.17e): the ground along the
  *      whole tube and its portals' axes against its floor gives a short
  *      tube's section (a box under an embankment) or no tube at all where
  *      there is no room for one (the terrain stays whole), its floor kept
  *      under the ground between its portals (5.17d's floor ran level or
  *      straight under any ground: by Locarno tubes stood up to 18 m out of
- *      it), and each portal's concrete over the vault where the ground is
- *      lower than it. The tube starts at the mapped portal, where the road
- *      does.
+ *      it). The tube starts at the mapped portal, where the road does, or
+ *      runs on out of it to where its floor meets the ground (5.18u); what
+ *      of it would stand in the open is not drawn (clips.js).
  *   5. The mesh: the tube's cross-section swept along it ('tunnel-mesh',
  *      mesh.js and wasm/src/tunnel.c), uploaded in the frame's upload slice;
  *      and the room it takes, cut out of the terrain and of what is built
@@ -49,7 +50,7 @@ import { GroundPoints } from '../terrain/ground-points.js';
 import { TUBE_END, TUBE_POINT, LINE_FLOATS, LINE_MOST } from './groups.js';
 import { placeOn } from './trace.js';
 import { sectionFor, tableEntry, floorProfile, clearanceFor, outlineAt, wallRound, lookFor, vaultUp, LOOK, MATERIAL } from './sections.js';
-import { meshPoints, spineOf, middleAt, boreWide, MESH_END, POINT_DOUBLES } from './mesh.js';
+import { meshPoints, spineOf, boreWide, MESH_END, POINT_DOUBLES } from './mesh.js';
 import { fitPoints, fitTube, SHORT, COLLAR_WIDTH } from './fit.js';
 import { boreCut, addAprons, boreMeets } from './cuts.js';
 import { placedCopy } from './placed.js';
@@ -116,9 +117,6 @@ const JOIN_CROSS = 60;
  * (#joinFacing, 5.18m: a branch leaving a junction cavern's end wall 3–6° off; one opening in from the side keeps its
  * own). */
 const FACE_MOST = 0.44;
-/* Metres a railway's ground as shaped must stand over the bare ground at one of a tube's fit points for the tube to
- * count as passing under its embankment, starting at its portals as mapped (#underRails, fit.js underRails; 5.18n). */
-const RAIL_OVER = 0.5;
 /* Metres a near tube's JOIN end and its whole tunnel's may lie apart and be the same (5.17t: by Giubiasco 23 m), and
  * its portal and a whole tunnel's end that is not one (at Vezia 74 m). */
 const JOIN_MATCH = 60, PORTAL_MATCH = 100;
@@ -136,9 +134,6 @@ const MESH_ZOOM = 20;
 const TRACK_BED = 0.30;
 /* Metres round a portal the terrain's tiles are drawn from both sides at least (5.17b's reach). */
 const PORTAL_REACH = 60;
-/* Metres of open approach between a portal and its tube's collar from which on it is drawn as the tube's floor
- * (cuts.js addAprons). */
-const APRON_LEAST = 0.5;
 
 
 /* A portal's run ends looked for in cells of this many degrees (#approachOf: the runs' approach ends indexed). */
@@ -171,7 +166,6 @@ export class TunnelSet {
     this.cutVersion = 0;
     this.meets = [];               // per cut, the other bores reaching into it (cuts.js boreMeets: tubes running into each other)
     this.floorSig = '';            // the portal floors last told to the road tiles
-    this.starts = new Map();       // portal key → metres in its tube starts at most, from the ground as cut (trimStarts)
     this.lifts = new Map();        // portal key → metres its floor follows the road in front as drawn (alignPortals)
     this.liftTries = new Map();    // portal key → how often it has
     this.seenVersion = -1;
@@ -259,30 +253,19 @@ export class TunnelSet {
 
   /**
    * What the render thread's checks of the portals against the ground as drawn found (portal-checks.js): a portal's
-   * floor to follow the road in front of it as drawn ({ lift, tries }), or its tube to start nearer it ({ start }).
-   * Each is taken only where its tube is still placed as the copy checked was (its signature; a lift's tries: the
-   * same finding again from that copy is not taken twice), and places the tube again (a refit, a new mesh).
+   * floor to follow the road in front of it as drawn ({ lift, tries }). Each is taken only where its tube is still
+   * placed as the copy checked was (its signature; its tries: the same finding again from that copy is not taken
+   * twice), and places the tube again (a refit, a new mesh).
    */
   applyChecks(corrections) {
     for (const c of corrections) {
       const r = this.records.get(c.key);
       if (!r || r.sig !== c.sig || !r.mesh || r.meshBusy || r.meshWanted || r.skipped) continue;
-      if (c.lift !== undefined) {
-        if ((this.liftTries.get(c.portal) ?? 0) !== c.tries) continue;
-        this.lifts.set(c.portal, c.lift);
-        this.liftTries.set(c.portal, c.tries + 1);
-      } else {
-        const was = this.starts.get(c.portal);
-        if (was !== undefined && was <= c.start + 0.01) continue;
-        this.starts.set(c.portal, c.start);
-      }
+      if ((this.liftTries.get(c.portal) ?? 0) !== c.tries) continue;
+      this.lifts.set(c.portal, c.lift);
+      this.liftTries.set(c.portal, c.tries + 1);
       r.settled = false;
     }
-  }
-
-  /** Metres in a portal's tube starts at most from the ground as cut (portal-checks.js trim), or null, for the probe. */
-  trimAt(end, family) {
-    return this.starts.get(portalKey(end, family)) ?? null;
   }
 
   /** How a portal's floor was found (#portalFloor: the ground right in front, the approach's line, the height and the
@@ -570,13 +553,11 @@ export class TunnelSet {
       : floorProfile(length, heights[0], heights[1], r.entry, pa[1], pa[pb + 1]);
     if (!floor) { r.unplaced = true; r.settled = !open.length || r.traced; return; }
     r.unplaced = false;
-    // (And where the ground as cut has its tubes start at most: trimStarts.)
-    const starts = near.ends.map((n) => (n.type === TUBE_END.PORTAL ? this.starts.get(portalKey(n, near.family)) : undefined));
     // (A road or path under a railway: fitted under the railway's ground as shaped, whose profiles near it are in its
     // signature: it is fitted again as they come.)
     const form = near.family !== 2 && this.formation ? this.formation.madeNear(r.lonlatBox ??= lineBox(near.points)) : '';
     if (near.family !== 2 && this.formation) r.formKey = form;
-    const sig = `${heights[0].toFixed(2)}|${heights[1].toFixed(2)}|${r.entry?.name ?? ''}|${starts.map((v) => v?.toFixed(2) ?? '').join(',')}|${this.trackBed}|${r.railSig ?? ''}|${form}|${overKey}`;
+    const sig = `${heights[0].toFixed(2)}|${heights[1].toFixed(2)}|${r.entry?.name ?? ''}|${this.trackBed}|${r.railSig ?? ''}|${form}|${overKey}`;
     if (sig === r.sig) return;
     // (One whose mesh is still being made is placed again once that is in: #mesh leaves it unsettled. 5.18h: the
     // Ceneri west tube's stations came while its first mesh was made, and it kept its level floor.)
@@ -588,13 +569,10 @@ export class TunnelSet {
     r.baseAt = (s) => floor(at.s0 + at.sign * s);
     // 4. Fitted to the ground: its section where it is shallow, its portals' faces, its floor kept under the ground;
     // or no room for it at all.
-    const rails = fg.state === 'done' && form ? this.#underRails(fg.heights, fg.pts) : null;
-    const known = fg.state === 'done' ? rails?.heights ?? fg.heights : null;
+    const known = fg.state === 'done' ? (form ? this.#underRails(fg.heights, fg.pts) : fg.heights) : null;
     r.fit = fitTube({
       tube: near, floorAt: r.baseAt, section: r.rule, clearance: clearanceFor(near, r.kind), kind: r.kind, short, slopes,
-      pts: fg.pts, heights: known, bare: fg.state === 'done' ? fg.heights : null, starts, spine: known ? spineOf(near, r.rule.half) : null,
-      // (Not an implied one, 5.18p: its ends lie past the ground over it, where it starts as the ground covers it.)
-      underRails: rails?.raised > 0 && !near.implied,
+      pts: fg.pts, heights: known, bare: fg.state === 'done' ? fg.heights : null, spine: known ? spineOf(near, r.rule.half) : null,
     });
     r.floorAt = r.fit.floorAt ?? r.baseAt;
     if (!r.fit.section) {
@@ -760,19 +738,15 @@ export class TunnelSet {
   /* The ground at a tube's fit points (fit.js fitPoints) with the railways over them as the terrain is shaped along
    * them (5.18n, rail-profiles.js formationAt): the bare ground has a railway's bridge over a road or path left out,
    * and the road's tunnel under it saw no room (by the Ceneri north portal 0.34 m of ground over a 40 m road tunnel
-   * under three tracks, their embankment 5.8 m over the road). A copy (the ground's own heights are shared), and how
-   * many of them were raised: { heights, raised }. */
+   * under three tracks, their embankment 5.8 m over the road). A copy (the ground's own heights are shared). */
   #underRails(heights, pts) {
     const out = Float64Array.from(heights), ll = pts.lonlat;
-    let raised = 0;
     for (let i = 0; i < out.length; i++) {
       if (!Number.isFinite(out[i])) continue;
       const f = this.formation.formationAt(ll[2 * i], ll[2 * i + 1]);
-      if (!(f > out[i])) continue;
-      if (f > out[i] + RAIL_OVER) raised++;
-      out[i] = f;
+      if (f > out[i]) out[i] = f;
     }
-    return { heights: out, raised };
+    return out;
   }
 
   /* The way (as tube r runs) its end e faces where it opens into another (mesh.js meshPoints `facing`, 5.18m): along
@@ -1159,19 +1133,20 @@ export class TunnelSet {
     const sig = r.sig, zoom = MESH_ZOOM, sec = r.section, near = r.tube;
     const t0 = performance.now();
     try {
-      // From where the ground covers it at each portal (5.17f: short of it the road runs on in an open cutting;
-      // 5.17e started it at the portal as mapped, its roof and concrete out of the ground for its first metres).
+      // From portal to portal (5.18u: every tube starts at its portal; up to 5.18t a short one started where the ground
+      // covered it, the road running on in an open cutting short of it), run on out of each to its mouth (its collar,
+      // tunnel.c collarDepth).
       const f = r.fit.ends;
-      const from = f[0]?.start ?? 0, to = near.length - (f[1]?.start ?? 0);
       // (An end opening into another along that one: #joinFacing.)
       const facing = [this.#joinFacing(r, 0), this.#joinFacing(r, 1)];
-      const mp = meshPoints(near, r.floorAt, sec.half, zoom, from, to, sec.low?.half ?? 0, facing);
+      const mp = meshPoints(near, r.floorAt, sec.half, zoom, 0, near.length, sec.low?.half ?? 0, facing);
       const o = mp.origin, origin = geodeticToEcef(o.lon, o.lat, o.h);
       const ends = near.ends.map(meshEnd);
       // No walls at a portal (5.18t, his words: "don't ever do ANY walls, NEVER. just put the hole in"; "A tunnel is just
       // essentially air that goes through a mountain"): no face round its opening, no outer side over its vault, no
-      // cutting, no wing walls (tunnel.c builds none with no collar); the terrain opened along its outline is the hole,
-      // the road in front on the ground (shape.c, pinned at the portal).
+      // cutting, no wing walls (tunnel.c builds none with no collar); the terrain opened along its outline is the hole
+      // (cuts.js), what of the tube would stand in the open is not drawn (clips.js, 5.18u), and the road in front keeps
+      // its own level.
       // How it looks inside by what it is for (5.17n, sections.js lookFor): its lamps, walls and fittings.
       const look = lookFor(near, r.kind, sec, r.entry, (r.whole ?? near).length);
       const spec = { origin: [origin[0], origin[1], origin[2]], ends, spring: sec.spring, ringStep: 25, collar: 0,
@@ -1193,24 +1168,17 @@ export class TunnelSet {
       // The room it takes, cut out of the terrain and of what is built (cuts.js): from its points before they go to
       // the decode thread; where the ground is far over its vault, nothing can reach into it.
       const coverAt = r.fit.floor ? coverAlong(r.fit.floor) : null;
-      const cut = boreCut(mp, sec, near.ends.map((e, i) => ({ type: ends[i], dirX: e.dirX, dirY: e.dirY, collar: f[i]?.collar ?? 0, rise: f[i]?.rise ?? 0,
-        open: Math.max(0, (f[i]?.start ?? 0) - (f[i]?.collar ?? 0)) })), coverAt);
-      // Its open approaches (5.17n, cuts.js addAprons): from each portal as mapped to its collar, the floor running
-      // on as the approach does (as the mesh's run out of the portal does).
+      const cut = boreCut(mp, sec, near.ends.map((e, i) => ({ type: ends[i], dirX: e.dirX, dirY: e.dirY, collar: f[i]?.collar ?? 0, rise: f[i]?.rise ?? 0 })), coverAt);
+      // APRON_OUT out of a railway's portal as mapped (5.17r, cuts.js addAprons): the ground near its floor there is
+      // the tracks' bed, drawn as the floor is (the photo showed the real portal's shadow and walls there, a dark pit in
+      // front of the Ceneri tube by Giubiasco over level ground, his "terrain messing things up"); nothing is cut.
+      // (A railway's only, 5.17t: out of a road tunnel the photo shows the road and its markings up to the portal,
+      // and 5.17s's apron there was 20 m of plain asphalt.)
       const aprons = [];
       for (let e = 0; e < 2; e++) {
-        const fe = f[e], collar = fe?.collar ?? 0;
-        if (!fe || near.ends[e].type !== TUBE_END.PORTAL) continue;
-        const sTube = e === 0 ? from : to, rise = fe.rise ?? 0, h = r.floorAt(sTube);
-        if ((fe.start ?? 0) - collar >= APRON_LEAST) {
-          aprons.push(meshPoints(near, (s) => h + rise * Math.abs(s - sTube), sec.half, zoom, e === 0 ? 0 : to + collar, e === 0 ? from - collar : near.length, sec.low?.half ?? 0));
-        }
-        // And APRON_OUT on out of the portal as mapped (5.17r): the ground there is the tracks' bed, drawn as the
-        // floor is (the photo showed the real portal's shadow and walls there, a dark pit in front of the Ceneri tube
-        // by Giubiasco over level ground, his "terrain messing things up").
-        const end = near.ends[e], m = 111320 * Math.cos((end.lat * Math.PI) / 180), h0 = h + rise * Math.abs((e === 0 ? 0 : near.length) - sTube);
-        // (A railway's only, 5.17t: out of a road tunnel the photo shows the road and its markings up to the portal,
-        // and 5.17s's apron there was 20 m of plain asphalt.)
+        const fe = f[e], end = near.ends[e];
+        if (!fe || end.type !== TUBE_END.PORTAL) continue;
+        const rise = fe.rise ?? 0, h0 = r.floorAt(e ? near.length : 0), m = 111320 * Math.cos((end.lat * Math.PI) / 180);
         if (near.family === 2 && Number.isFinite(end.dirX) && Number.isFinite(end.dirY)) {
           // (As wide as the bore is at its end, about its middle there: the Ceneri tube's portal is 22 m wide.)
           const pts = new Float64Array(2 * POINT_DOUBLES), q = (e === 0 ? 0 : mp.count - 1) * POINT_DOUBLES;
@@ -1227,7 +1195,7 @@ export class TunnelSet {
       // The box round it (the bodies' questions start with it) and the copy of the tube as placed that the render
       // thread keeps for them (placed.js), made with the floor the mesh is made with.
       const box = meshBox(near.points);
-      const copy = placedCopy(r, box, null, this.#portalState(r));
+      const copy = placedCopy(r, box, this.#portalState(r));
       const points = mp.points, profile = Float32Array.from(sec.points);
       const m = await this.client.run('tunnel-mesh', { spec, points, profile }, { cls: VIEW, cost: 1, transfer: [points.buffer, profile.buffer] });
       if (this.records.get(near.key) !== r || r.sig !== sig) return;
@@ -1245,7 +1213,7 @@ export class TunnelSet {
         // ventilation ceiling's height (its exhaust openings).
         inner: sec.low?.inner ?? sec.half, kerb: sec.kerb > 0 && sec.walkway > 0 ? sec.kerb : 0, ceiling: sec.ceiling ?? 0,
         // The daylight falls in at each mouth.
-        portals: [f[0] ? from : -1e9, f[1] ? to : 1e9],
+        portals: [f[0] ? 0 : -1e9, f[1] ? near.length : 1e9],
         inside: false,
         cut,
       };
@@ -1295,13 +1263,12 @@ export class TunnelSet {
   }
 
   /* Per end of a record's tube, what the portals' checks need (portal-checks.js): the portal's key, how far its floor
-   * follows the road in front and how often it has, where the ground as cut has its tube start; null where not a
-   * portal. */
+   * follows the road in front and how often it has; null where not a portal. */
   #portalState(r) {
     return r.tube.ends.map((e) => {
       if (e.type !== TUBE_END.PORTAL) return null;
       const key = portalKey(e, r.tube.family);
-      return { key, lift: this.lifts.get(key) ?? 0, tries: this.liftTries.get(key) ?? 0, start: this.starts.get(key) ?? null };
+      return { key, lift: this.lifts.get(key) ?? 0, tries: this.liftTries.get(key) ?? 0 };
     });
   }
 
@@ -1340,8 +1307,8 @@ export class TunnelSet {
         if (end.type !== TUBE_END.PORTAL || !f) continue;
         const o = e ? p.length - TUBE_POINT : 0, s = p[o + 2], inward = e ? -1 : 1;
         const floor = r.floorAt(s), grade = (r.floorAt(s + inward * 10) - floor) / 10;
-        // The terrain's opening (fit.js `opening`, passes/terrain.js: 5.17d's portal openings), from where the tube
-        // starts in (its `before`: metres out of the portal it begins, negative inside).
+        // The terrain's opening (fit.js `opening`, passes/terrain.js: 5.17d's portal openings), from the tube's mouth in
+        // (its `before`: metres out of the portal it begins).
         const q = f.opening, w = q.outline, mouth = f.outline.half + Math.abs(f.offset);
         const reachOpen = q.depth + w.half + Math.abs(q.offset) + 0.5 * Math.abs(q.bend) * q.depth * q.depth + 2;
         this.portals.push({
@@ -1354,24 +1321,18 @@ export class TunnelSet {
           offset: q.offset, bend: q.bend,
           half: w.half, spring: w.top, crown: w.crown, archY: w.archY, archA: w.archA, archH: w.archH,
           before: -q.from, depth: q.depth,
-          // The tube's half-width at its mouth (the road in front: vector/portals.js; no walls round it, 5.18t).
+          // The tube's half-width at its mouth (to its walls from the line its roads run out of it on).
           mouth,
           // How far round it the opening reaches (the tiles it opens), and the tiles drawn from both sides (seen from
           // inside the tunnel, the ground round the way out is met from beneath: terrain.wgsl fsPortal).
           open: reachOpen,
           reach: Math.max(PORTAL_REACH + mouth, reachOpen),
           ecef: geodeticToEcef(end.lon, end.lat, floor),
-          // Where the tube starts, metres in (fit.js: where the ground covers it), and the open cutting up to there.
-          start: f.start ?? 0,
-          cutting: cuttingOf(r, e),
-          // Whether its way goes on as a bridge (#portalFloor: its floor on the deck, 5.17x).
-          bridge: this.ground.lists.get(`a|${near.family}|${end.lon.toFixed(5)}|${end.lat.toFixed(5)}`)?.bridge === true,
-          // Metres its tube runs on out of it under a way crossing over its mouth, and those ways to hold over its top
-          // (fit.js crossingsOver, 5.18n).
+          // Metres its tube runs on out of it (to where its floor meets the ground, 5.18u, or under a way crossing over
+          // its mouth, 5.18n), and those ways to hold over its top (fit.js crossingsOver).
           collar: f.collar ?? 0, over: f.over ?? null,
-          // The bore's middle at the mouth and its half-width there (the level cut in front of it as wide as it, where it
-          // is), and a short tube's ground filled in over it (fit.js fillOver; 5.18o).
-          mid: [end.lon - (end.dirY * f.offset) / (111320 * Math.cos((end.lat * Math.PI) / 180)), end.lat + (end.dirX * f.offset) / 111132],
+          // Its walls' half-width about the bore's middle, and a short tube's ground filled in over it (fit.js fillOver;
+          // 5.18o).
           side: f.outline.half, fill: f.fill ?? null,
         });
       }
@@ -1388,16 +1349,12 @@ export class TunnelSet {
     this.meets = boreMeets(this.cuts);
     for (const m of this.meshes) { m.cutIndex = m.cut ? this.cuts.indexOf(m.cut) : -1; m.meet = null; }
     this.stats.meets = this.meets.reduce((n, list) => n + list.length, 0) / 2;
-    // Each portal's floor, for the road running into it (vector/portals.js): told to the road tiles when it changes.
-    // (And the tunnel's half-width there: the road's level cut in front of it is as wide as the tunnel, else a line of
-    // sight out through the mouth's lower corners runs on under its banks.)
-    // (And the open cutting from the portal to where the tube starts: 5.17f.)
-    // (And whether its way goes on as a bridge: no level cut or apron of its own under the deck, 5.17x.)
-    // (And how far its tube runs on out of it, and the ways crossing over it to hold over its top: 5.18n.)
-    // (And the bore's middle and half-width at its mouth, and the ground filled in over a short tube: 5.18o.)
+    // Each portal, for the roads running into it (vector/portals.js): told to the road tiles when it changes. Its place
+    // and half-width (which roads run out of it), how far its tube runs on out of it (their metres in it), the ways
+    // crossing over it to hold over its top (5.18n), its walls' half-width and the ground filled in over a short tube
+    // (5.18o).
     const floors = this.portals.map((q) => ({
-      lon: q.lon, lat: q.lat, height: q.h, rise: q.rise, half: q.mouth, outX: -q.dirX, outY: -q.dirY, cutting: q.cutting,
-      bridge: q.bridge, collar: q.collar, over: q.over, midLon: q.mid[0], midLat: q.mid[1], side: q.side, fill: q.fill,
+      lon: q.lon, lat: q.lat, half: q.mouth, collar: q.collar, over: q.over, side: q.side, fill: q.fill,
     }));
     const sig = floors.map(floorKey).join('|');
     const changed = sig !== this.floorSig;
@@ -1454,13 +1411,12 @@ export class TunnelSet {
       traced: r.traced, unplaced: Boolean(r.unplaced), entry: r.entry?.name ?? null,
       joinSeen: r.tube.ends.map((e, i) => (e.type === TUBE_END.JOIN ? this.joinSeen(r, i) : null)),
       section: r.section ? { half: r.section.half, spring: r.section.spring, height: r.section.height, points: r.section.count, box: !r.section.arch } : null,
-      // How it meets the ground (fit.js): no room for it, its cover, per portal its face, collar and concrete, and how
-      // its floor was kept under the ground (how far it dipped under the line between its portals, and how much of it
-      // still stands out of the ground past its mouths).
+      // How it meets the ground (fit.js): no room for it, its cover, per portal its face and how far it runs on out of
+      // the portal (its collar), and how its floor was kept under the ground (how far it dipped under the line between
+      // its portals, and how much of it still stands out of the ground past its mouths).
       skipped: r.skipped, cover: Number.isFinite(r.fit?.cover) ? r.fit.cover : null,
-      fit: r.fit?.ends.map((f) => f && { face: f.face, collar: f.collar, shell: f.shell, start: f.start, over: f.over,
+      fit: r.fit?.ends.map((f) => f && { face: f.face, collar: f.collar, over: f.over,
         fill: f.fill?.map((l) => ({ points: l.points.length / 5, from: l.points[3], to: l.points[l.points.length - 2], height: l.points[2], mouth: l.mouth })) ?? null }) ?? null,
-      trims: r.tube.ends.map((e) => this.trimAt(e, r.tube.family)),
       key: r.tube.key, layer: r.tube.layer, implied: Boolean(r.tube.implied),
       // Where it dips under a tube it crosses (#crossings): with which, where along it, how deep.
       dips: r.dips ? [...r.dips.entries()].map(([k, d]) => ({ with: k, s: Math.round(d.s), depth: r2(d.depth) })) : [],
@@ -1637,11 +1593,6 @@ function meshSphere(mp, sec, collar) {
   return { center, radius: radius + reach };
 }
 
-/* The open cutting from portal e of a tube to where the tube starts (fit.js `start`, 5.17f): points every CUTTING_STEP
- * metres along the bore's middle to its headwall (the cutting ends square there: shape.c), each [lon, lat, floor,
- * metres in, the floor's rise a metre further in] (vector/portals.js pins the cutting's ground to them), or null where
- * the tube starts at the portal. */
-const CUTTING_STEP = 2, CUTTING_PAST = 0;
 /* A tube line's box: [west, south, east, north]. */
 function lineBox(p) {
   let w = Infinity, so = Infinity, e = -Infinity, no = -Infinity;
@@ -1694,23 +1645,6 @@ function crossingOf(pa, pb) {
     }
   }
   return null;
-}
-
-/* A portal's open cutting, from the portal as mapped to where its tube starts (5.17f; vector/portals.js pins the road
- * in front along it): [lon, lat, floor, metres out, grade] every CUTTING_STEP metres, or null where it starts at the
- * portal. */
-function cuttingOf(r, e) {
-  const f = r.fit?.ends[e], start = f?.start ?? 0;
-  if (!(start > 0.25)) return null;
-  const sec = r.section ?? r.fit.section, tube = r.tube, L = tube.length, p = spineOf(tube, sec.half), n = p.length / TUBE_POINT;
-  const reach = Math.min(L, start + CUTTING_PAST), out = [];
-  const at = (d) => Math.min(L, Math.max(0, e ? L - d : d));
-  for (let d = 0; ; d = Math.min(reach, d + CUTTING_STEP)) {
-    const s = at(d), q = middleAt(p, n, s);
-    out.push(q[0], q[1], r.floorAt(s), d, (r.floorAt(at(d + 1)) - r.floorAt(at(d - 1))) / 2);
-    if (d >= reach) break;
-  }
-  return Float64Array.from(out);
 }
 
 

@@ -14,20 +14,29 @@
  * tubes side by side becoming one; tunnels.js `meets`), each mesh has a slot of
  * the other bores' pieces reaching into it (bore.wgsl CutSlot, in its own frame)
  * at a second dynamic offset, and is drawn by fsMeet: what of it lies inside
- * another's bore is left out, and the two are one room. The rest bind an empty
- * slot and are drawn by fs, which discards nothing (a discard in a pipeline
- * costs all its pixels their early depth test).
+ * another's bore is left out, and the two are one room. A mesh with a
+ * portal's grid of the ground as drawn (5.18u: tunnels/clips.js, in a storage
+ * buffer of CLIP_SLOTS grids, each kept in its slot while it is drawn) is drawn
+ * by fsClip, which leaves out what of it stands over the ground (fsMeet does
+ * too). The rest bind an empty slot and are drawn by fs, which discards
+ * nothing (a discard in a pipeline costs all its pixels their early depth
+ * test).
  */
 
 import { DEPTH_FORMAT } from '../gpu.js';
 import { loadShader } from '../shaders.js';
 import { EYE } from '../tunnels/view.js';
 import { nearestFirst, cutsReach, CUT_FLOATS, CUT_MOST, CUT_HEADER, CUT_SLOT_FLOATS, CUT_SLOT_BYTES } from '../tunnels/cuts.js';
+import { CLIP_FLOATS } from '../tunnels/clips.js';
 
 const MAX_TUBES = 128;
 const SLOT_STRIDE = 256;
 const SLOT_FLOATS = SLOT_STRIDE / 4;
-const SLOT_BYTES = 112;
+const SLOT_BYTES = 176;
+/* Portals' grids of the ground kept on the GPU at once (two a mesh drawn near enough to have them), and the slot
+ * fields' first float (tunnel.wgsl Tube clipA, clipB). */
+const CLIP_SLOTS = 48;
+const CLIP_AT = 28;
 /* Slots for the meshes another bore reaches into (5.17m), in one uniform buffer made once; slot 0 is empty, for all
  * the others. A mesh's pieces are put nearest the camera first again once it has moved MEET_RESORT metres (where
  * more than CUT_MOST reach into it). */
@@ -58,6 +67,8 @@ export class TunnelsPass {
         // The other bores' pieces reaching into it (5.17m: MEET_SLOTS above).
         { binding: 1, visibility: GPUShaderStage.FRAGMENT,
           buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: CUT_SLOT_BYTES } },
+        // The portals' grids of the ground as drawn (5.18u: CLIP_SLOTS above).
+        { binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
       ],
     });
     const layout = device.createPipelineLayout({ bindGroupLayouts: [frame.layout, slotLayout, imagery.layout, vector.layout] });
@@ -68,19 +79,21 @@ export class TunnelsPass {
       primitive: { topology: 'triangle-list', cullMode: 'back', frontFace: 'ccw' },
       depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: true, depthCompare: 'greater' },
     });
-    const [pipeline, meetPipeline] = await Promise.all([
+    const [pipeline, clipPipeline, meetPipeline] = await Promise.all([
       device.createRenderPipelineAsync(describe('tunnels', 'fs')),
+      device.createRenderPipelineAsync(describe('tunnels-clip', 'fsClip')),
       device.createRenderPipelineAsync(describe('tunnels-meet', 'fsMeet')),
     ]);
     // Diagnostics → Show tunnel joins (5.18e): fsMeet drawing what it leaves out, made the first time it is asked for.
     const showDescriptor = describe('tunnels-meet-show', 'fsMeet');
     showDescriptor.fragment.constants = { MEET_SHOW: 1 };
-    return new TunnelsPass(device, { pipeline, meetPipeline, showDescriptor, slotLayout, timer, tunnels, view, imagery, vector, frame });
+    return new TunnelsPass(device, { pipeline, clipPipeline, meetPipeline, showDescriptor, slotLayout, timer, tunnels, view, imagery, vector, frame });
   }
 
-  constructor(device, { pipeline, meetPipeline, showDescriptor, slotLayout, timer, tunnels, view, imagery, vector, frame }) {
+  constructor(device, { pipeline, clipPipeline, meetPipeline, showDescriptor, slotLayout, timer, tunnels, view, imagery, vector, frame }) {
     this.device = device;
     this.pipeline = pipeline;
+    this.clipPipeline = clipPipeline;
     this.meetPipeline = meetPipeline;
     this.cutPipeline = meetPipeline;  // the one drawing the meshes others reach into: it, or showPipeline
     this.showDescriptor = showDescriptor;
@@ -110,11 +123,22 @@ export class TunnelsPass {
     this.meetSlots = new Uint8Array(MAX_TUBES);
     this.meetList = [];
     this.meetSig = '';
+    // The portals' grids (5.18u): which slot each holds, the frame each slot was last drawn in, the free ones.
+    this.clipBuffer = device.createBuffer({
+      label: 'tunnel-clips', size: CLIP_SLOTS * CLIP_FLOATS * 4,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    this.clipSlotOf = new Map();
+    this.clipUsed = new Float64Array(CLIP_SLOTS).fill(-1);
+    this.clipFree = Array.from({ length: CLIP_SLOTS }, (_, k) => CLIP_SLOTS - 1 - k);
+    this.clipFrame = 0;
+    this.clipped = new Uint8Array(MAX_TUBES);
     this.slots = device.createBindGroup({
       label: 'tunnel-slots', layout: slotLayout,
       entries: [
         { binding: 0, resource: { buffer: this.buffer, size: SLOT_BYTES } },
         { binding: 1, resource: { buffer: this.meetBuffer, size: CUT_SLOT_BYTES } },
+        { binding: 2, resource: { buffer: this.clipBuffer } },
       ],
     });
     this.offsets = [0, 0];
@@ -143,6 +167,7 @@ export class TunnelsPass {
     this.triangles = 0;
     if (!camera || !this.tunnels.enabled) return;
     const p = camera.position, d = this.data, w = this.words, imagery = this.imagery, anchor = imagery.anchor;
+    this.clipFrame++;
     for (const m of this.tunnels.meshes) {
       if (this.draws.length >= MAX_TUBES) break;
       if (!this.view.sphereVisible(m.center, m.radius)) continue;
@@ -175,11 +200,42 @@ export class TunnelsPass {
       d[o + 24] = m.ceiling;
       w[o + 25] = m.flags;
       w[o + 26] = m.ways;
+      // Its portals' grids of the ground as drawn (5.18u, tunnel.wgsl tOverGround): per end clipA, then per end clipB.
+      let clipped = false;
+      for (let e = 0; e < 2; e++) {
+        const g = m.tube?.clips?.[e], slot = g ? this.#clipSlot(g) : -1, a = o + CLIP_AT + 4 * e, b = o + CLIP_AT + 8 + 4 * e;
+        if (slot < 0) { d.fill(0, a, a + 4); d.fill(0, b, b + 4); continue; }
+        d[a] = g.d0; d[a + 1] = g.step; d[a + 2] = g.c0; d[a + 3] = g.cStep;
+        d[b] = g.rows; d[b + 1] = g.cols; d[b + 2] = slot * CLIP_FLOATS; d[b + 3] = 1;
+        clipped = true;
+      }
+      this.clipped[this.draws.length] = clipped ? 1 : 0;
       this.draws.push(m);
       this.triangles += m.indexCount / 3;
     }
     if (this.draws.length) this.device.queue.writeBuffer(this.buffer, 0, d, 0, this.draws.length * SLOT_FLOATS);
     this.#meetSlots(p);
+  }
+
+  /* The slot a portal's grid is in on the GPU (written there when it came), or -1 where none is free (each grid
+   * drawn this frame keeps its own; the one drawn longest ago gives its up). */
+  #clipSlot(g) {
+    let slot = this.clipSlotOf.get(g);
+    if (slot === undefined) {
+      if (!this.clipFree.length) {
+        let oldest = null, at = Infinity;
+        for (const [h, k] of this.clipSlotOf) if (this.clipUsed[k] < at && this.clipUsed[k] !== this.clipFrame) { at = this.clipUsed[k]; oldest = h; }
+        if (!oldest) return -1;
+        this.clipFree.push(this.clipSlotOf.get(oldest));
+        this.clipSlotOf.delete(oldest);
+      }
+      slot = this.clipFree.pop();
+      this.clipSlotOf.set(g, slot);
+      this.device.queue.writeBuffer(this.clipBuffer, slot * CLIP_FLOATS * 4, g.values.buffer, g.values.byteOffset, g.values.byteLength);
+      this.device.journal?.note('written', 'tunnel clip grid', g.values.byteLength);
+    }
+    this.clipUsed[slot] = this.clipFrame;
+    return slot;
   }
 
   /* The slots of the drawn meshes other bores reach into (5.17m), filled and written when what they hold has changed
@@ -249,13 +305,14 @@ export class TunnelsPass {
     pass.setBindGroup(0, this.frame.bindGroup);
     pass.setBindGroup(2, this.imagery.bindGroup);
     pass.setBindGroup(3, this.vector.bindGroup);
-    // Those nothing reaches into first (fs), then those with others' pieces (fsMeet).
+    // Those nothing reaches into and with no portal's grid first (fs), then those with one (fsClip), then those with
+    // others' pieces (fsMeet).
     const offsets = this.offsets;
-    for (const meet of [false, true]) {
+    for (const kind of [0, 1, 2]) {
       let set = false;
       for (let i = 0; i < this.draws.length; i++) {
-        if ((this.meetSlots[i] !== 0) !== meet) continue;
-        if (!set) { pass.setPipeline(meet ? this.cutPipeline : this.pipeline); set = true; }
+        if ((this.meetSlots[i] !== 0 ? 2 : this.clipped[i]) !== kind) continue;
+        if (!set) { pass.setPipeline(kind === 2 ? this.cutPipeline : kind === 1 ? this.clipPipeline : this.pipeline); set = true; }
         const m = this.draws[i];
         offsets[0] = i * SLOT_STRIDE;
         offsets[1] = this.meetSlots[i] * CUT_SLOT_BYTES;

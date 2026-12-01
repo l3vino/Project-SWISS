@@ -2,7 +2,7 @@
  *
  * The tunnels are worked out on their own thread (workers/tunnels.js runs engine/tunnels/tunnels.js). Each tube
  * placed comes back with its mesh and a compact copy of what touching it needs (placedCopy, made there): its line,
- * its ends, its section, its portals' cuttings and its floor sampled every FLOOR_STEP metres. Physics asks about it
+ * its ends, its section and its floor sampled every FLOOR_STEP metres. Physics asks about it
  * every step (TubeQuery: inside a tunnel the floor is the tube's, its walls and vault hold the body in; controllers/),
  * and the portals' checks against the ground as drawn look at it every few frames (portal-checks.js); neither waits on
  * the tunnels' thread, and nothing here makes garbage per question.
@@ -19,20 +19,14 @@ export const FLOOR_STEP = 1;
 const FLOOR_MOST = 65536;
 /* Metres inside a bore's walls the nearest place inside it is (boreNear). */
 const BORE_HOLD_IN = 0.8;
-/* Metres over a cutting's floor its room is open to (boreAt: no vault). */
-export const CUT_OPEN = 200;
-/* A cutting's wing walls (5.17t): splayed 30° out over their first WING_LEN metres (tunnel.c wing_off). */
-export const WING_SPLAY = Math.tan((30 * Math.PI) / 180), WING_LEN = 6;
-const WGS84_A = 6378137, DEG = Math.PI / 180;
 
 /**
  * The copy of a placed tube sent with its mesh (plain data and typed arrays, cloned once).
  * @param r         the tube's record (tunnels.js): its tube, signature, fit, section and floor
  * @param box       the box round its mesh, degrees [west, south, east, north]
- * @param cuttings  its portals' cuttings (tunnels.js #cuttings: [end 0, end 1], each null or one)
- * @param portals   per end, what the portals' checks need: { key, lift, tries, start } or null (not a portal)
+ * @param portals   per end, what the portals' checks need: { key, lift, tries } or null (not a portal)
  */
-export function placedCopy(r, box, cuttings, portals) {
+export function placedCopy(r, box, portals) {
   const t = r.tube, L = t.length, count = Math.min(FLOOR_MOST, Math.max(2, Math.ceil(L / FLOOR_STEP) + 1));
   const step = L / (count - 1), floor = new Float32Array(count);
   for (let i = 0; i < count; i++) floor[i] = r.floorAt(Math.min(L, i * step));
@@ -41,13 +35,17 @@ export function placedCopy(r, box, cuttings, portals) {
     key: t.key, family: t.family, length: L, sig: r.sig, box,
     points: Float64Array.from(t.points),
     ends: t.ends.map((e) => ({ type: e.type, lon: e.lon, lat: e.lat, dirX: e.dirX, dirY: e.dirY })),
+    // Per portal: metres its tube runs on out of it, the floor's rise out there, its outline at the mouth (the walls'
+    // half-width, the widest, the crown), whether a way crosses over its mouth (fit.js crossingsOver), the ground over
+    // the floor along its axis as the fit found it (clips.js, till the ground as drawn is known there).
     fit: (r.fit?.ends ?? [null, null]).map((f) => f && {
-      start: f.start ?? 0, collar: f.collar ?? 0, rise: f.rise ?? 0, half: f.outline?.half ?? 0, crown: f.outline?.crown ?? 0 }),
+      collar: f.collar ?? 0, rise: f.rise ?? 0, half: f.outline?.half ?? 0, crown: f.outline?.crown ?? 0,
+      side: f.outline ? (f.outline.lowR > 0 ? f.outline.archA : f.outline.half) : 0, crossed: Boolean(f.over?.length),
+      axis: f.axis ?? null }),
     collarWidth: r.fit?.collarWidth ?? 0,
     section: { half: s.half, spring: s.spring, ceiling: s.ceiling ?? 0, kerb: s.kerb ?? 0, walkway: s.walkway ?? 0,
       low: { top: s.low.top, half: s.low.half }, arch: s.arch ? { r: s.arch.r, y: s.arch.y } : null },
     floor, floorStep: step,
-    cuttings,
     portals,
   };
 }
@@ -81,7 +79,6 @@ export class TubeQuery {
     this.bore = emptyBore();
     this.room = emptyBore();
     this.near = {};
-    this.cutting = {};
   }
 
   /**
@@ -117,20 +114,10 @@ export class TubeQuery {
         t.lastK = at.k;
         s = at.s; across = at.across; middle = at.middle; extra = at.extra; rightX = at.dirY; rightY = -at.dirX;
       }
-      // Only where the tube is (from where the ground covers it at a portal: short of it, the open cutting's ground).
+      // Only where the tube is (from its mouth, its collar out of a portal).
       const f = t.fit;
-      const lo = f[0] ? f[0].start - f[0].collar - past : 0, hi = f[1] ? L - f[1].start + f[1].collar + past : L;
-      if (s < lo || s > hi) {
-        // In a portal's cutting (5.17t): its floor to stand on, open to the sky, its walls either side.
-        const c = t.cuttings ? cuttingAt(t.cuttings, lon, lat, feet, this.cutting) : null;
-        if (c && c.inside > best) {
-          best = c.inside;
-          out.record = t; out.s = s; out.floor = c.floor; out.top = c.floor + CUT_OPEN; out.across = c.a; out.half = c.half;
-          out.ground = c.floor; out.wallHalf = c.half; out.wallTop = CUT_OPEN; out.archY = 0; out.archA = 0; out.archH = 0;
-          out.rightX = c.rx; out.rightY = c.ry;
-        }
-        continue;
-      }
+      const lo = f[0] ? -f[0].collar - past : 0, hi = f[1] ? L + f[1].collar + past : L;
+      if (s < lo || s > hi) continue;
       const sec = t.section, half = sec.half + extra, a = across - middle;
       if (Math.abs(a) > half + 0.5) continue;
       // Out of a portal (its collar's stretch) the floor runs on as the approach does.
@@ -172,9 +159,7 @@ export class TubeQuery {
       const b = t.box, sec = t.section;
       if (!b || lon < b[0] || lon > b[2] || lat < b[1] || lat > b[3]) continue;
       const at = placeOn(t, lon, lat, -1, this.near);
-      const f = t.fit;
-      const lo = f[0] ? f[0].start : 0, hi = f[1] ? t.length - f[1].start : t.length;
-      if (!(at.s > lo && at.s < hi)) continue;
+      if (!(at.s > 0 && at.s < t.length)) continue;
       const half = Math.max(0, sec.half + at.extra - BORE_HOLD_IN), a = at.across - at.middle;
       const to = Math.max(-half, Math.min(half, a)), move = Math.abs(to - a);
       if (!(move <= least)) continue;
@@ -195,25 +180,4 @@ export class TubeQuery {
     const b = this.boreAt(lon, lat, feet, this.room, CUT_PAST);
     return b !== null && Math.abs(b.across) <= b.half && feet >= b.floor - 0.6 && feet <= b.top;
   }
-}
-
-/* A cutting's walls' inner faces `d` metres out of its collar: metres from its middle (tunnel.c wing_off). */
-export function wingOff(half, d, splay = WING_SPLAY, wing = WING_LEN) {
-  return half + Math.min(Math.max(d, 0), wing) * splay;
-}
-
-/* Where a point lies in one of a mesh's cuttings (boreAt): its floor, metres across from the middle, its half-width,
- * how far inside its walls, the way right (into `out`); null if in none. */
-export function cuttingAt(cuts, lon, lat, feet, out = {}) {
-  for (const c of cuts) {
-    if (!c) continue;
-    const x = (lon - c.lon) * WGS84_A * Math.cos(c.lat * DEG) * DEG, y = (lat - c.lat) * WGS84_A * DEG;
-    const d = (x * c.te + y * c.tn) * c.dir, a = x * c.tn - y * c.te - c.off, half = wingOff(c.half, d, c.splay ?? 0, c.wing ?? 0);
-    if (d < -0.5 || d > c.len || Math.abs(a) > half + 0.3) continue;
-    const floor = c.h + c.rise * Math.max(0, d);
-    if (feet < floor - 2 || feet > floor + CUT_OPEN) continue;
-    out.floor = floor; out.a = a; out.half = half; out.inside = half - Math.abs(a); out.rx = c.tn; out.ry = -c.te;
-    return out;
-  }
-  return null;
 }
