@@ -36,7 +36,7 @@ struct Portal {
   archA  : f32,
   archH  : f32,
   rise   : f32,     // out of the portal the floor rises as its approach does: this a metre out
-  _p1    : f32,
+  clear  : f32,     // the headroom its tube needs, metres (roofOver; 0: none given)
 };
 
 struct Tile {
@@ -192,16 +192,34 @@ fn fsMasked(in : VSOut, @builtin(front_facing) front : bool) -> @location(0) vec
   return shade(seen, dmx, dmy, !front, facet, false);
 }
 
+// The ground over a tunnel's tube that stays as its roof (5.18u: a tube is the air through the hill, his words on
+// 5.18t: "A tunnel is just essentially air that goes through a mountain"): where it lies the headroom the tube needs
+// (`clear`, its kind's clearance) and ROOF_UNDER more over the floor and lies gently (its triangle tilted under
+// ROOF_STEEP's angle: not a face the tube comes out of), nothing of the ground is left out, and what of the tube stands
+// over it is not drawn (tunnel.wgsl tOverGround): the hole is what of the bore lies lower, or behind a face. (5.18u's
+// first build opened all of the ground inside the bore: over the Ceneri base tunnel's north portal the flat ground 9 m
+// over the floor, its 22 m wide vault 15 m high, stood open, a pit onto its tracks.) `gentle`: the pixel's triangle
+// faces up within ROOF_STEEP (roofOf).
+const ROOF_UNDER : f32 = 0.5;
+const ROOF_STEEP : f32 = 0.57;   // cos 55°
+fn roofOver(h : f32, clear : f32, gentle : bool) -> bool {
+  return gentle && clear > 0.0 && h >= clear + ROOF_UNDER;
+}
+fn roofOf(facet : vec3f, world : vec3f) -> bool {
+  return abs(dot(normalize(facet), localUp(world))) >= ROOF_STEEP;
+}
+
 // Whether a point (camera-relative) is inside a portal's opening: its
 // outline exactly (a couple of centimetres more, so no sliver of ground is
-// left on the tunnel's walls; any more would open the ground beside them).
-fn inPortal(p : Portal, world : vec3f) -> bool {
+// left on the tunnel's walls; any more would open the ground beside them);
+// not where it is the tube's roof (roofOver).
+fn inPortal(p : Portal, world : vec3f, gentle : bool) -> bool {
   let d = world - p.origin;
   let along = dot(d, p.inward);
   if (along < -p.before || along > p.depth) { return false; }
   let a = dot(d, p.right) - p.offset - 0.5 * p.bend * along * along;
   let h = dot(d, p.up) - select(p.grade * along, -p.rise * along, along < 0.0);
-  if (h < 0.02) { return false; }
+  if (h < 0.02 || roofOver(h, p.clear, gentle)) { return false; }
   if (h <= p.spring) { return abs(a) <= p.half + 0.02; }
   if (p.archA <= 0.0) { return false; }
   let x = a / (p.archA + 0.02);
@@ -225,10 +243,11 @@ fn fsPortal(in : VSOut, @builtin(front_facing) front : bool) -> @location(0) vec
   let dmx = dpdx(in.merc);
   let dmy = dpdy(in.merc);
   let facet = facetOf(in.world);
+  let gentle = roofOf(facet, in.world);
   let quarter = select(0u, 1u, in.uv.x >= 0.5) | select(0u, 2u, in.uv.y >= 0.5);
   if (((in.mask >> quarter) & 1u) != 0u) { discard; }
-  if (((in.mask >> 8u) & 1u) != 0u && inPortal(tile.portals[0], in.world)) { discard; }
-  if (((in.mask >> 9u) & 1u) != 0u && inPortal(tile.portals[1], in.world)) { discard; }
+  if (((in.mask >> 8u) & 1u) != 0u && inPortal(tile.portals[0], in.world, gentle)) { discard; }
+  if (((in.mask >> 9u) & 1u) != 0u && inPortal(tile.portals[1], in.world, gentle)) { discard; }
   var seen = in;
   if (!front) { seen.normal = -in.normal; }
   return shade(seen, dmx, dmy, !front, facet, false);
@@ -241,11 +260,12 @@ fn fsPortal(in : VSOut, @builtin(front_facing) front : bool) -> @location(0) vec
 // under the floor at the portal, is outside the bore and stays). 1 inside one (left out); 2 on the floor of an open
 // approach in front of a tube (5.17n, cuts.js addAprons: a piece with a negative kerb), within APRON_TOP of it; else 0.
 // (5.17o dug the ground over the floor out of each portal away here too: holes, the ground being a surface with
-// nothing under it; the excavation is now the terrain's own, vector/portals.js APRON.)
+// nothing under it.) Not the ground that is the tube's roof (roofOver: the terrain's pieces carry the headroom their
+// tube needs where the others carry its walkways' height, cuts.js cutsInFrame).
 const FLOOR_UNDER : f32 = 0.3;
 const APRON_TOP : f32 = 0.6;
 const APRON_RGB : vec3f = vec3f(0.16, 0.15, 0.13);   // ballast, a road's shoulder
-fn inBore(rel : vec3f) -> u32 {
+fn inBore(rel : vec3f, gentle : bool) -> u32 {
   let q = slotPoint(rel);
   if (q.w == 0.0) { return 0u; }
   let last = min(cutSlot.count, CUT_MOST);
@@ -253,13 +273,14 @@ fn inBore(rel : vec3f) -> u32 {
   for (var i = 0u; i < last; i++) {
     var c = cutSlot.list[i];
     let apron = c.low.z < 0.0;
+    let clear = max(c.low.z, 0.0);
     // (From under the floor all across, under the walkways too, not from under their tops beside it: 5.18m, by a
     // tube's mouth with no cutting round it any more the ground showed in slivers along the walkways' kerbs.)
     if (!apron) { c.low.z = 0.0; }
     let r = cutAt(c, q.xyz, select(0.02, 0.0, apron), 1.0, true);
     // (No early way out of the loop: one count of steps for every pixel.)
     let inside = r.y > 0.0;
-    if (inside && !apron && r.x >= -FLOOR_UNDER) { found = 1u; }
+    if (inside && !apron && r.x >= -FLOOR_UNDER && !roofOver(r.x, clear, gentle)) { found = 1u; }
     if (inside && apron && r.x >= -APRON_TOP && found == 0u) { found = 2u; }
   }
   return found;
@@ -273,9 +294,10 @@ fn fsCut(in : VSOut, @builtin(front_facing) front : bool) -> @location(0) vec4f 
   let dmx = dpdx(in.merc);
   let dmy = dpdy(in.merc);
   let facet = facetOf(in.world);
+  let gentle = roofOf(facet, in.world);
   let quarter = select(0u, 1u, in.uv.x >= 0.5) | select(0u, 2u, in.uv.y >= 0.5);
   if (((in.mask >> quarter) & 1u) != 0u) { discard; }
-  let bore = inBore(in.rel);
+  let bore = inBore(in.rel, gentle);
   if (bore == 1u) { discard; }
   var seen = in;
   if (!front) { seen.normal = -in.normal; }

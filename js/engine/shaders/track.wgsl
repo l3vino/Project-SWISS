@@ -109,8 +109,9 @@ fn fsTrack(in : TrackOut) -> @location(0) vec4f {
   if (in.kind != TRACK_BED) { gone = max(gone, smoothstep(trackInfo.railNear, trackInfo.railFar, d)); }
   if (((tile.mask >> quarter) & 1u) != 0u || gone > trackDither(in.clip.xy)) { discard; }
   // Inside a tunnel's bore, where the ground is left out too, the tunnel's own track runs (5.18c: tunnel.c rails, on
-  // a bed as high as this one), so the two meet where the bore begins instead of lying one over the other.
-  if ((tile.mask & TRACK_MASK_BORES) != 0u && inBore(in.rel) == 1u) { discard; }
+  // a bed as high as this one), so the two meet where the bore begins instead of lying one over the other. (All of the
+  // bore: no track is the tube's roof, terrain.wgsl roofOver.)
+  if ((tile.mask & TRACK_MASK_BORES) != 0u && inBore(in.rel, false) == 1u) { discard; }
 
   let up = localUp(in.world);
   // The face's own normal, turned to the eye (back faces are culled: what shows faces it).

@@ -290,8 +290,10 @@ export function cutsInFrame(cuts, frame, lo, size, terrain, out = []) {
       if (Math.min(a[0], b[0]) - side > lo[0] + size[0] || Math.max(a[0], b[0]) + side < lo[0]) continue;
       if (Math.min(a[1], b[1]) - side > lo[1] + size[1] || Math.max(a[1], b[1]) + side < lo[1]) continue;
       if (Math.min(a[2], b[2]) - MARGIN > lo[2] + size[2] || Math.max(a[2], b[2]) + top < lo[2]) continue;
-      // The terrain's bore ends exactly at its first and last points.
-      pushPiece(out, cut, pa, pb, a, b, terrain && i - 1 === first, terrain && i === last);
+      // The terrain's bore ends exactly at its first and last points; its pieces carry the headroom the tube needs
+      // where the others carry its walkways' height (terrain.wgsl inBore: ground lying gently over the tube that high
+      // stays as its roof, 5.18u).
+      pushPiece(out, cut, pa, pb, a, b, terrain && i - 1 === first, terrain && i === last, false, terrain ? cut.clear ?? 0 : cut.kerb);
     }
     // Its open approaches' floors (the terrain's only).
     for (const ap of terrain ? cut.aprons ?? [] : []) {
@@ -316,12 +318,12 @@ export function cutsInFrame(cuts, frame, lo, size, terrain, out = []) {
 const MARGIN = 0.5;
 
 /* A piece (bore.wgsl Cut) from point pa to point pb of a cut's points, its ends a and b already in the frame: their
- * outlines; endA, endB: the bore ends there (a negative top). */
-function pushPiece(out, cut, pa, pb, a, b, endA, endB, main = false) {
+ * outlines; endA, endB: the bore ends there (a negative top); `kerb` its kerb field (the terrain's: the headroom). */
+function pushPiece(out, cut, pa, pb, a, b, endA, endB, main = false, kerb = cut.kerb) {
   const p = cut.points;
   out.push(a[0], a[1], a[2], p[pa + 3], b[0], b[1], b[2], p[pb + 3],
     (endA ? -1 : 1) * p[pa + 4], p[pa + 5], p[pa + 6], p[pa + 7], (endB ? -1 : 1) * p[pb + 4], p[pb + 5], p[pb + 6], p[pb + 7],
-    p[pa + 8], p[pb + 8], cut.kerb, main ? -1 - cut.lowR : cut.lowR);
+    p[pa + 8], p[pb + 8], kerb, main ? -1 - cut.lowR : cut.lowR);
 }
 
 /* Whether bore A opens into bore B: one of A's JOIN ends lies within B's reach (its pieces' half-width and a metre of

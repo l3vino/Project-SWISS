@@ -1169,6 +1169,8 @@ export class TunnelSet {
       // the decode thread; where the ground is far over its vault, nothing can reach into it.
       const coverAt = r.fit.floor ? coverAlong(r.fit.floor) : null;
       const cut = boreCut(mp, sec, near.ends.map((e, i) => ({ type: ends[i], dirX: e.dirX, dirY: e.dirY, collar: f[i]?.collar ?? 0, rise: f[i]?.rise ?? 0 })), coverAt);
+      // (The headroom it needs: ground lying gently over it that high over its floor stays as its roof, terrain.wgsl.)
+      cut.clear = clearanceFor(near, r.kind);
       // APRON_OUT out of a railway's portal as mapped (5.17r, cuts.js addAprons): the ground near its floor there is
       // the tracks' bed, drawn as the floor is (the photo showed the real portal's shadow and walls there, a dark pit in
       // front of the Ceneri tube by Giubiasco over level ground, his "terrain messing things up"); nothing is cut.
@@ -1321,6 +1323,9 @@ export class TunnelSet {
           offset: q.offset, bend: q.bend,
           half: w.half, spring: w.top, crown: w.crown, archY: w.archY, archA: w.archA, archH: w.archH,
           before: -q.from, depth: q.depth,
+          // The headroom its tube needs (5.18u: ground lying gently over the opening that high over the floor stays as
+          // the tube's roof, terrain.wgsl inPortal).
+          clear: clearanceFor(near, r.kind),
           // The tube's half-width at its mouth (to its walls from the line its roads run out of it on).
           mouth,
           // How far round it the opening reaches (the tiles it opens), and the tiles drawn from both sides (seen from

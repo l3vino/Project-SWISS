@@ -390,7 +390,7 @@ export class TerrainPass {
       d[w + 8] = q.right[0]; d[w + 9] = q.right[1]; d[w + 10] = q.right[2]; d[w + 11] = q.spring;
       d[w + 12] = q.up[0]; d[w + 13] = q.up[1]; d[w + 14] = q.up[2]; d[w + 15] = q.bend ?? 0;
       d[w + 16] = q.offset; d[w + 17] = q.before; d[w + 18] = q.depth;
-      d[w + 19] = q.archY ?? 0; d[w + 20] = q.archA ?? 0; d[w + 21] = q.archH ?? 0; d[w + 22] = q.rise ?? 0; d[w + 23] = 0;
+      d[w + 19] = q.archY ?? 0; d[w + 20] = q.archA ?? 0; d[w + 21] = q.archH ?? 0; d[w + 22] = q.rise ?? 0; d[w + 23] = q.clear ?? 0;
       bits |= 1 << (8 + used);
       used++;
     }
