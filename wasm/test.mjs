@@ -2751,7 +2751,9 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
     const [lastOut, lastUp] = north(c.count - 1), [terrainOut, terrainUp] = north(c.count - 2), [mouthOut] = north(c.count - 3);
     // (5.18v) The terrain's piece past the mouth (from the tube's end, a point of its own, to the bore's) cuts the ground
     // only from 0.3 m over the floor up (cuts.js STRIP_FROM: the ground the way runs on stays, and the open track runs
-    // over it), the one before from under the floor; the terrain's pieces carry the tube's headroom.
+    // over it), the one before from under the floor, ending exactly at the mouth (5.18v's fix: running on a quarter
+    // metre into the piece past it, it cut a slot there across the open track); the terrain's pieces carry the tube's
+    // headroom.
     const { cutsInFrame, STRIP_FROM } = await import('../js/engine/tunnels/cuts.js');
     const { enuBasis: enu, geodeticToEcef: g2e } = await import('../js/core/math.js');
     const fe = new Float64Array(3), fn = new Float64Array(3), fu = new Float64Array(3);
@@ -2760,9 +2762,11 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
     const tp = cutsInFrame([c], { origin: g2e(LON, LAT + 40 / my, 500), east: fe, north: fn, up: fu }, [-100, -100, -50], [200, 200, 100], true, []);
     const np = tp.length / CUT_FLOATS, lastPiece = tp.slice((np - 1) * CUT_FLOATS), beforeLast = tp.slice((np - 2) * CUT_FLOATS, (np - 1) * CUT_FLOATS);
     collarLine = `a tube running on 3 m out of its portal: the terrain's bore to ${terrainOut.toFixed(2)} m out (${terrainUp.toFixed(2)} m up), what is built to ${lastOut.toFixed(2)} m; ` +
-      `the mouth ${mouthOut.toFixed(2)} m out, the piece past it cutting from ${lastPiece[16]} m over the floor (the one before from ${beforeLast[16]}), the headroom ${lastPiece[18]} m`;
+      `the mouth ${mouthOut.toFixed(2)} m out, the piece past it cutting from ${lastPiece[16]} m over the floor (the one before from ${beforeLast[16]}, ` +
+      `${beforeLast[12] < 0 ? 'ending at the mouth' : 'running on past the mouth'}), the headroom ${lastPiece[18]} m`;
     if (!(c.flags[c.count - 1] & 2) || c.flags[c.count - 2] & 2 || Math.abs(terrainOut - 3.4) > 0.01 || Math.abs(terrainUp - 0.068) > 0.005 || Math.abs(lastOut - 4) > 0.01 ||
-        Math.abs(mouthOut - 3) > 0.01 || Math.abs(lastPiece[16] - STRIP_FROM) > 1e-6 || Math.abs(lastPiece[17] - STRIP_FROM) > 1e-6 || beforeLast[16] !== 0 || lastPiece[18] !== 4) problems.push(collarLine);
+        Math.abs(mouthOut - 3) > 0.01 || Math.abs(lastPiece[16] - STRIP_FROM) > 1e-6 || Math.abs(lastPiece[17] - STRIP_FROM) > 1e-6 || beforeLast[16] !== 0 || !(beforeLast[12] < 0) ||
+        lastPiece[18] !== 4) problems.push(collarLine);
   }
   console.log(`tubes meeting: ${pairs.join(', ')} (opening into: ${meetMains}); pieces main ${sMain.length / CUT_FLOATS}, branch ${sBranch.length / CUT_FLOATS}, side by side ${sA.length / CUT_FLOATS}/${sB.length / CUT_FLOATS}; ${joinLine}; ${clipLine}; ${endLine}; ${faceLine}; ${collarLine} — ${problems.length ? `WRONG: ${problems.join('; ')}` : 'as built'}`);
   if (problems.length) process.exitCode = 1;

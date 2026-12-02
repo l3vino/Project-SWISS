@@ -285,6 +285,8 @@ export function cutsInFrame(cuts, frame, lo, size, terrain, out = []) {
       while (first < last && f[first] & FLAG_BEYOND) first++;
       while (last > first && f[last] & FLAG_BEYOND) last--;
     }
+    // (The piece past a mouth, the terrain's: see below.)
+    const stripAt = (i) => i > first && i <= last && ((f[i - 1] | f[i]) & FLAG_MOUTH) !== 0;
     for (let i = first + 1; i <= last; i++) {
       const pa = (i - 1) * CUT_DOUBLES, pb = i * CUT_DOUBLES;
       if (f[i - 1] & f[i] & FLAG_DEEP) continue;
@@ -300,8 +302,13 @@ export function cutsInFrame(cuts, frame, lo, size, terrain, out = []) {
       // where the others carry its walkways' height (terrain.wgsl inBore: ground lying gently over the tube that high
       // stays as its roof, 5.18u), and where the floor's half-width between the walkways goes (unused there), the
       // height they cut the ground from: STRIP_FROM for the piece past a mouth (5.18v), else 0 (from under the floor).
-      const strip = terrain ? ((f[i - 1] | f[i]) & FLAG_MOUTH ? STRIP_FROM : 0) : null;
-      pushPiece(out, cut, pa, pb, a, b, terrain && i - 1 === first, terrain && i === last, false, terrain ? cut.clear ?? 0 : cut.kerb, strip);
+      // The tube's own piece next to it ends exactly at the mouth, as at the bore's ends: running on a quarter metre
+      // into it, as pieces do into the next (bore.wgsl cutAt), it cut the ground there from under the floor and left
+      // out the open track, a slot 0.25 m wide across every track at the Ceneri north portal (5.18v's fix).
+      const strip = terrain ? (stripAt(i) ? STRIP_FROM : 0) : null;
+      const endA = terrain && (i - 1 === first || (!stripAt(i) && stripAt(i - 1)));
+      const endB = terrain && (i === last || (!stripAt(i) && stripAt(i + 1)));
+      pushPiece(out, cut, pa, pb, a, b, endA, endB, false, terrain ? cut.clear ?? 0 : cut.kerb, strip);
     }
     // Its open approaches' floors (the terrain's only).
     for (const ap of terrain ? cut.aprons ?? [] : []) {
