@@ -45,9 +45,16 @@ const CLIP_SLACK = 0.1;
 /* The lining's end (5.18v): metres it stands out of the ground (up from it, and out of a face along the tube: a row of
  * the grid); its thickness, the tube's roof's (fit.js collarWidth) within these; rows along its outer side. Where the
  * ground over the tube is its roof (it lies the tube's headroom and ROOF_UNDER over the floor and under ROOF_SLOPE:
- * terrain.wgsl roofOver, ROOF_STEEP), no lining stands out of it. */
+ * terrain.wgsl roofOver, ROOF_STEEP), no lining stands out of it. (5.18v's fix, his words: "tunnel's rings have
+ * artifacts") Its points lie RING_STEP apart at most round the outline, each where the tube is cut: at the profile's
+ * own points only (1.25 to 2.3 m apart round the Ceneri base tunnel's north portal) it ran straight between them while
+ * the cut lining curved, a blade standing out beside the mouth, slits into the tube behind it, flat facets. Its outer
+ * side runs on in until the ground is RING_BURY over it (the terrain's own triangles lie under the grid's here and
+ * there). And it is closed underneath: its foot runs on down RING_FOOT under the floor below each wall, and so does the
+ * end of the floor and the walkways (the ground before the Ceneri west wall lies 7 to 12 cm under the floor: a slot
+ * under the ring and under the walkway, nothing beneath it). */
 export const RING_OUT = 0.5;
-const RING_LEAST = 0.3, RING_MOST = 0.8, RING_STEPS = 4;
+const RING_LEAST = 0.3, RING_MOST = 0.8, RING_STEPS = 4, RING_STEP = 0.25, RING_BURY = 0.3, RING_FOOT = 0.5;
 const ROOF_UNDER = 0.5, ROOF_SLOPE = Math.tan((20 * Math.PI) / 180);
 /* Bytes a vertex (passes/tunnels.js TUNNEL_VERTEX_LAYOUT, tunnel.c put_vertex). */
 const STRIDE = 52;
@@ -135,7 +142,8 @@ export function axisGrid(t, e) {
 }
 
 /* The bore's middle at s along a spine (TUBE_POINT doubles a point) and the way right of it there: [lon, lat, metres a
- * degree of longitude, right east, right north] (as mesh.js middleAt). `at.k`: the piece last found, moved from. */
+ * degree of longitude, right east, right north, the middle's metres right of the spine, the bore's extra half-width]
+ * (as mesh.js middleAt). `at.k`: the piece last found, moved from. */
 function frameOf(p, n, s, at) {
   let k = Math.max(0, Math.min(at.k, n - 2));
   while (k + 2 < n && p[(k + 1) * TUBE_POINT + 2] < s) k++;
@@ -146,7 +154,7 @@ function frameOf(p, n, s, at) {
   const lon = p[a] + (p[b] - p[a]) * u, lat = p[a + 1] + (p[b + 1] - p[a + 1]) * u, off = p[a + 3] + (p[b + 3] - p[a + 3]) * u;
   const m = 111320 * Math.cos((lat * Math.PI) / 180), dx = (p[b] - p[a]) * m, dy = (p[b + 1] - p[a + 1]) * 111132, l = Math.hypot(dx, dy) || 1;
   const rX = dy / l, rY = -dx / l;
-  return [lon + (off * rX) / m, lat + (off * rY) / 111132, m, rX, rY];
+  return [lon + (off * rX) / m, lat + (off * rY) / 111132, m, rX, rY, off, p[a + 4] + (p[b + 4] - p[a + 4]) * u];
 }
 
 /* A grid's value at row r (whole) and `c` metres right of the bore's middle (linear across, as the shader). */
@@ -168,79 +176,116 @@ function reachOf(vals, g, c, y, slack) {
   return { d: g.d0 + g.step * (g.rows - 1), r: g.rows - 1 };
 }
 
-/* The cross-section's run round the walls and vault, from the right wall's foot over to the left's (the profile's
- * points whose edge on is a wall's, the vault's or a box's roof, and the point that edge ends at): [a, h, …]. */
-function ringRun(prof) {
+/* The cross-section's run round its walls and vault, from the right wall's foot over to the left's (the profile's points
+ * whose edge on is a wall's, the vault's or a box's roof, and the point that edge ends at), each foot run on straight
+ * down to RING_FOOT under the floor; and its bottom, from the left wall's foot round over the walkways and the floor to
+ * the right one's: { run: [[a, h], …], bottom: [[a, h], …] } in the section's own terms, or null. */
+function ringOutline(prof) {
   const n = prof.length / 4, ringy = (k) => { const m = prof[((k + n) % n) * 4 + 2]; return m === MATERIAL.WALL || m === MATERIAL.VAULT || m === MATERIAL.CEILING; };
+  const point = (k) => [prof[(k % n) * 4], prof[(k % n) * 4 + 1]];
   let k0 = -1;
   for (let k = 0; k < n; k++) if (ringy(k) && !ringy(k - 1)) { k0 = k; break; }
   if (k0 < 0) return null;
-  const out = [];
-  for (let i = 0; i <= n; i++) {
-    const k = (k0 + i) % n;
-    out.push(prof[k * 4], prof[k * 4 + 1]);
-    if (!ringy(k)) break;
+  const run = [];
+  let k = k0;
+  for (; k <= k0 + n; k++) { run.push(point(k)); if (!ringy(k)) break; }
+  if (run.length < 2) return null;
+  const bottom = [];
+  for (let j = k; j <= k0 + n; j++) bottom.push(point(j));
+  run.unshift([run[0][0], -RING_FOOT]);
+  run.push([run[run.length - 1][0], -RING_FOOT]);
+  return { run, bottom };
+}
+
+/* A point of the cross-section as the mesh draws it for a bore `w` times the section's width (tunnel.c placed): across
+ * stretched, above the springline up by vaultUp: [metres right of the bore's middle, over the floor]. */
+function drawnPoint(sec, a, h, w) {
+  return [a * w, h > sec.spring ? sec.spring + (h - sec.spring) * vaultUp(w) : h];
+}
+
+/* The run's points as drawn for a bore `w` times as wide, RING_STEP apart at most (each of its edges cut evenly, its own
+ * points kept): [{ k (its edge), t (how far along it), n: its outward normal there as drawn ([right, up]: its edge's,
+ * the mean of the two at a point of the run's own) }]. */
+function ringPoints(run, sec, w) {
+  const D = run.map(([a, h]) => drawnPoint(sec, a, h, w)), K = D.length, edgeN = [], out = [];
+  for (let k = 0; k + 1 < K; k++) {
+    const dx = D[k + 1][0] - D[k][0], dy = D[k + 1][1] - D[k][1], l = Math.hypot(dx, dy) || 1;
+    edgeN.push([dy / l, -dx / l]);
   }
-  return out.length >= 4 ? out : null;
+  for (let k = 0; k + 1 < K; k++) {
+    const m = Math.max(1, Math.ceil(Math.hypot(D[k + 1][0] - D[k][0], D[k + 1][1] - D[k][1]) / RING_STEP));
+    for (let i = 0; i < m; i++) {
+      let n = edgeN[k];
+      if (i === 0 && k > 0) {
+        const x = edgeN[k - 1][0] + n[0], y = edgeN[k - 1][1] + n[1], l = Math.hypot(x, y);
+        if (l > 0.3) n = [x / l, y / l];
+      }
+      out.push({ k, t: i / m, n });
+    }
+  }
+  out.push({ k: K - 2, t: 1, n: edgeN[K - 2] });
+  return out;
+}
+
+/* Where ringPoints' point `p` lies as drawn for a bore `w` times as wide: [right, up]. */
+function ringPointAt(run, sec, p, w) {
+  const A = drawnPoint(sec, run[p.k][0], run[p.k][1], w), B = drawnPoint(sec, run[p.k + 1][0], run[p.k + 1][1], w);
+  return [A[0] + (B[0] - A[0]) * p.t, A[1] + (B[1] - A[1]) * p.t];
 }
 
 /**
  * The lining's end standing out of the ground round portal e of a placed tube (5.18v, see the top), from its grid:
  * its end face along where the tube is drawn up to (the grid's pushed ground) and its outer side from there in to where
- * the ground covers that, round the cross-section's walls and vault as the mesh stretches them for the bore there
- * (tunnel.c placed), as thick as its roof; none where the ground there is the tube's roof. { vertices: ArrayBuffer
- * (STRIDE each, positions from the mesh's origin), indices: Uint32Array }, or null.
+ * the ground is RING_BURY over that, round the cross-section's walls and vault as the mesh stretches them for the bore
+ * where each point ends (tunnel.c placed), as thick as its roof, its corners shared and shaded smooth; none where the
+ * ground there is the tube's roof (closed where it stops), and under it the end of the floor and the walkways.
+ * { vertices: ArrayBuffer (STRIDE each, positions from the mesh's origin), indices: Uint32Array }, or null.
  * @param origin  the tube's mesh's origin (earth-centred, metres)
  */
 export function ringMesh(t, e, g, origin) {
   if (!g || g.coarse || !g.ground || !t.section?.points) return null;
-  const run = ringRun(t.section.points);
-  if (!run) return null;
-  const end = t.ends[e], f = t.fit[e], L = t.length, sec = t.section;
+  const outline = ringOutline(t.section.points);
+  if (!outline) return null;
+  const { run, bottom } = outline;
+  const end = t.ends[e], f = t.fit[e], L = t.length, sec = t.section, lowHalf = sec.low?.half ?? 0;
   const spine = t.spine ??= spineOf(t, sec.half), n = spine.length / TUBE_POINT, o = e ? (n - 1) * TUBE_POINT : 0;
-  const wide = boreWide(sec.half, spine[o + 4], sec.low?.half ?? 0), up = vaultUp(wide), off = spine[o + 3];
-  const T = Math.min(RING_MOST, Math.max(RING_LEAST, t.collarWidth || RING_MOST));
-  // Its points as drawn (across from the bore's middle, up from the floor) and their outward normals (the loop runs
-  // counter-clockwise seen along the tube: outward is to the right of the way round it).
-  const K = run.length / 2, P = [];
-  for (let k = 0; k < K; k++) {
-    const a = run[2 * k], h = run[2 * k + 1];
-    P.push([a * wide, h > sec.spring ? sec.spring + (h - sec.spring) * up : h]);
-  }
-  const N = P.map((_, k) => {
-    const a = P[Math.max(0, k - 1)], b = P[Math.min(K - 1, k + 1)], dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy) || 1;
-    return [dy / l, -dx / l];
-  });
-  // Each point's end (where the tube is drawn up to its height) and how far in its outer side stands out of the ground.
-  const collar = Math.max(0, f.collar ?? 0);
-  const ends = P.map(([c, y], k) => {
-    const r = reachOf(g.values, g, c, y, CLIP_SLACK);
-    // (None where the ground is the tube's roof before the point's end: the lining goes on under it, and the vault
-    // over a roof met by the hill behind it is no mouth.)
-    const j = Math.min(g.cols - 1, Math.max(0, Math.round((c - g.c0) / g.cStep)));
-    if (g.roof) for (let i = 0; i <= r.r; i++) if (g.roof[i * g.cols + j]) return null;
-    const d = Math.max(-collar, r.d), cq = c + T * N[k][0], yq = y + T * N[k][1];
-    const u = reachOf(g.ground, g, cq, yq, 0);
-    return { d, under: Math.max(d, u.d), cq, yq };
-  });
-  // Places in the world: d metres in from the portal, c right of the bore's middle, y over the floor.
+  const T = Math.min(RING_MOST, Math.max(RING_LEAST, t.collarWidth || RING_MOST)), collar = Math.max(0, f.collar ?? 0);
+  // Places in the world: d metres in from the portal, c right of the bore's middle, y over the floor; with the bore's
+  // middle right of the spine there and its extra half-width (out of the portal its end's).
   const sEnd = e ? L : 0, at = { k: e ? n - 2 : 0 }, mouth = frameOf(spine, n, sEnd, { k: at.k }), floorEnd = t.floorAt(sEnd);
   const rX = e ? end.dirY : -end.dirY, rY = e ? -end.dirX : end.dirX;
+  const frame = (d) => (d < 0 ? [mouth[0] - (end.dirX * d) / mouth[2], mouth[1] - (end.dirY * d) / 111132, mouth[2], rX, rY, spine[o + 3], spine[o + 4]]
+    : frameOf(spine, n, Math.min(L, Math.max(0, e ? L - d : d)), at));
+  const wideAt = (d) => boreWide(sec.half, frame(d)[6], lowHalf), W = wideAt(-1);
   const E = new Float64Array(3), Nn = new Float64Array(3), U = new Float64Array(3), q3 = new Float64Array(3);
   const place = (d, c, y) => {
-    const s = e ? L - d : d;
-    const q = d < 0 ? [mouth[0] - (end.dirX * d) / mouth[2], mouth[1] - (end.dirY * d) / 111132, mouth[2], rX, rY] : frameOf(spine, n, Math.min(L, Math.max(0, s)), at);
+    const s = e ? L - d : d, q = frame(d);
     const lon = q[0] + (q[3] * c) / q[2], lat = q[1] + (q[4] * c) / 111132;
     const floor = d < 0 ? floorEnd - f.rise * d : t.floorAt(s);
     geodeticToEcef(lon, lat, floor + y, q3);
     enuBasis(lon, lat, E, Nn, U);
     const right = [E[0] * q[3] + Nn[0] * q[4], E[1] * q[3] + Nn[1] * q[4], E[2] * q[3] + Nn[2] * q[4]];
-    return { p: [q3[0] - origin[0], q3[1] - origin[1], q3[2] - origin[2]], right, up: [U[0], U[1], U[2]], s,
-      out: [E[0] * end.dirX + Nn[0] * end.dirY, E[1] * end.dirX + Nn[1] * end.dirY, E[2] * end.dirX + Nn[2] * end.dirY] };
+    return { p: [q3[0] - origin[0], q3[1] - origin[1], q3[2] - origin[2]], right, up: [U[0], U[1], U[2]], s, off: q[5],
+      wide: boreWide(sec.half, q[6], lowHalf), out: [E[0] * end.dirX + Nn[0] * end.dirY, E[1] * end.dirX + Nn[1] * end.dirY, E[2] * end.dirX + Nn[2] * end.dirY] };
   };
+  // Each point's end (where the tube is drawn up to its height, the bore as wide as it is there) and how far in its
+  // outer side stands out of the ground (the loop runs counter-clockwise seen along the tube: outward is to the right of
+  // the way round it).
+  const pts = ringPoints(run, sec, W), K = pts.length;
+  const ends = pts.map((p) => {
+    let [c, y] = ringPointAt(run, sec, p, W), r = reachOf(g.values, g, c, y, CLIP_SLACK);
+    const w = wideAt(Math.max(-collar, r.d));
+    if (Math.abs(w - W) > 1e-4) { [c, y] = ringPointAt(run, sec, p, w); r = reachOf(g.values, g, c, y, CLIP_SLACK); }
+    // (None where the ground is the tube's roof before the point's end: the lining goes on under it, and the vault
+    // over a roof met by the hill behind it is no mouth.)
+    const j = Math.min(g.cols - 1, Math.max(0, Math.round((c - g.c0) / g.cStep)));
+    if (g.roof && y >= 0) for (let i = 0; i <= r.r; i++) if (g.roof[i * g.cols + j]) return null;
+    const d = Math.max(-collar, r.d), cq = c + T * p.n[0], yq = y + T * p.n[1];
+    return { d, under: Math.max(d, reachOf(g.ground, g, cq, yq + RING_BURY, 0).d), c, y, cq, yq };
+  });
   const verts = [], idx = [];
   const along = (pl) => (e ? pl.out : [-pl.out[0], -pl.out[1], -pl.out[2]]);
-  const vertex = (pl, nrm, c, y) => { verts.push({ p: pl.p, n: nrm, s: pl.s, a: c + off, h: y, way: along(pl) }); return verts.length - 1; };
+  const vertex = (pl, nrm, c, y) => { verts.push({ p: pl.p, n: nrm, s: pl.s, a: c + pl.off, h: y, way: along(pl), off: pl.off, wide: pl.wide }); return verts.length - 1; };
   // A quad facing `nrm` (its corners round it either way: turned to face it, as tunnel.c quad); its triangles of no
   // area left out (where an outer side has no length at one of its points).
   const turn = (A, B, C) => cross(sub(verts[B].p, verts[A].p), sub(verts[C].p, verts[A].p));
@@ -251,28 +296,64 @@ export function ringMesh(t, e, g, origin) {
     if (area(A, B, C) > 1e-9) idx.push(A, B, C);
     if (area(A, C, D) > 1e-9) idx.push(A, C, D);
   };
+  // Its end face: from the inner side to the outer one at each point's end, each piece facing out of the tube (and up),
+  // a point's corners shared by the pieces either side, shaded by the mean of the two.
+  const A = ends.map((r) => r && place(r.d, r.c, r.y)), B = ends.map((r) => r && place(r.d, r.cq, r.yq)), faceN = [];
   for (let k = 0; k + 1 < K; k++) {
-    const r0 = ends[k], r1 = ends[k + 1];
-    if (!r0 || !r1) continue;
-    const [c0, y0] = P[k], [c1, y1] = P[k + 1];
-    // Its end face: from the inner side to the outer one at each point's end, facing out of the tube (and up).
-    const a0 = place(r0.d, c0, y0), b0 = place(r0.d, r0.cq, r0.yq), a1 = place(r1.d, c1, y1), b1 = place(r1.d, r1.cq, r1.yq);
-    const fc = cross(sub(b0.p, a0.p), sub(a1.p, a0.p));
-    if (Math.hypot(fc[0], fc[1], fc[2]) > 1e-6) {
-      const fn = unit(fc), want = add(a0.out, a0.up);
-      const nf = dot(fn, want) < 0 ? [-fn[0], -fn[1], -fn[2]] : fn;
-      quad(vertex(a0, nf, c0, y0), vertex(b0, nf, r0.cq, r0.yq), vertex(b1, nf, r1.cq, r1.yq), vertex(a1, nf, c1, y1), nf);
+    let fn = null;
+    if (ends[k] && ends[k + 1]) {
+      const fc = cross(sub(B[k + 1].p, A[k].p), sub(A[k + 1].p, B[k].p)), l = Math.hypot(fc[0], fc[1], fc[2]);
+      if (l > 1e-9) { fn = scale(fc, 1 / l); if (dot(fn, add(A[k].out, A[k].up)) < 0) fn = scale(fn, -1); }
     }
-    // Its outer side, from there in to where the ground covers it.
-    if (r0.under - r0.d < 0.01 && r1.under - r1.d < 0.01) continue;
-    let prev = null;
+    faceN.push(fn);
+  }
+  const ai = [], bi = [];
+  for (let k = 0; k < K; k++) {
+    const n0 = k > 0 ? faceN[k - 1] : null, n1 = k + 1 < K ? faceN[k] : null;
+    if (!n0 && !n1) { ai.push(-1); bi.push(-1); continue; }
+    const sum = add(n0 ?? [0, 0, 0], n1 ?? [0, 0, 0]), m = Math.hypot(sum[0], sum[1], sum[2]) > 0.3 ? unit(sum) : n1 ?? n0;
+    ai.push(vertex(A[k], m, ends[k].c, ends[k].y));
+    bi.push(vertex(B[k], m, ends[k].cq, ends[k].yq));
+  }
+  for (let k = 0; k + 1 < K; k++) if (faceN[k]) quad(ai[k], bi[k], bi[k + 1], ai[k + 1], faceN[k]);
+  // Its outer side: from the end face in to where the ground is RING_BURY over it, RING_STEPS rows of corners a point,
+  // each facing out as the point does.
+  const length = (k) => (k >= 0 && k < K && ends[k] ? ends[k].under - ends[k].d : -1);
+  const rows = ends.map((r, k) => {
+    if (!r || !(length(k) >= 0.01 || length(k - 1) >= 0.01 || length(k + 1) >= 0.01)) return null;
+    const row = [];
     for (let i = 0; i <= RING_STEPS; i++) {
-      const tt = i / RING_STEPS, p0 = place(r0.d + tt * (r0.under - r0.d), r0.cq, r0.yq), p1 = place(r1.d + tt * (r1.under - r1.d), r1.cq, r1.yq);
-      const n0 = unit(add(scale(p0.right, N[k][0]), scale(p0.up, N[k][1]))), n1 = unit(add(scale(p1.right, N[k + 1][0]), scale(p1.up, N[k + 1][1])));
-      const row = [vertex(p0, n0, r0.cq, r0.yq), vertex(p1, n1, r1.cq, r1.yq)];
-      if (prev) quad(prev[0], row[0], row[1], prev[1], unit(add(n0, n1)));
-      prev = row;
+      const pl = place(r.d + (i / RING_STEPS) * (r.under - r.d), r.cq, r.yq);
+      row.push(vertex(pl, unit(add(scale(pl.right, pts[k].n[0]), scale(pl.up, pts[k].n[1]))), r.cq, r.yq));
     }
+    return row;
+  });
+  for (let k = 0; k + 1 < K; k++) {
+    const r0 = rows[k], r1 = rows[k + 1];
+    if (!r0 || !r1 || !(length(k) >= 0.01 || length(k + 1) >= 0.01)) continue;
+    for (let i = 0; i < RING_STEPS; i++) quad(r0[i], r0[i + 1], r1[i + 1], r1[i], unit(add(verts[r0[i]].n, verts[r1[i]].n)));
+  }
+  // Closed where it stops (the ground the tube's roof beside a point, or the run's end): from the inner side to the
+  // outer one, from its end in to where its outer side ends, facing on round the run.
+  for (let k = 0; k < K; k++) {
+    const r = ends[k];
+    if (!r || length(k) < 0.01) continue;
+    for (const side of [-1, 1]) {
+      if (k + side >= 0 && k + side < K && ends[k + side]) continue;
+      const a1 = place(r.under, r.c, r.y), b1 = place(r.under, r.cq, r.yq);
+      const nrm = unit(add(scale(A[k].right, -pts[k].n[1] * side), scale(A[k].up, pts[k].n[0] * side)));
+      quad(vertex(A[k], nrm, r.c, r.y), vertex(B[k], nrm, r.cq, r.yq), vertex(b1, nrm, r.cq, r.yq), vertex(a1, nrm, r.c, r.y), nrm);
+    }
+  }
+  // Under it, the end of the floor and the walkways where the way runs out to (the mouth), down RING_FOOT under the
+  // floor as its foot reaches, facing out of the tube.
+  const wm = wideAt(-collar);
+  for (let i = 0; i + 1 < bottom.length; i++) {
+    const [c0, y0] = drawnPoint(sec, bottom[i][0], bottom[i][1], wm), [c1, y1] = drawnPoint(sec, bottom[i + 1][0], bottom[i + 1][1], wm);
+    if (Math.abs(c1 - c0) < 1e-3) continue;
+    const p0 = place(-collar, c0, y0), nrm = p0.out;
+    quad(vertex(p0, nrm, c0, y0), vertex(place(-collar, c1, y1), nrm, c1, y1), vertex(place(-collar, c1, -RING_FOOT), nrm, c1, -RING_FOOT),
+      vertex(place(-collar, c0, -RING_FOOT), nrm, c0, -RING_FOOT), nrm);
   }
   if (!idx.length) return null;
   // Into the vertex layout (tunnel.c put_vertex: the material in the normal's w, the bore's middle and width).
@@ -286,7 +367,7 @@ export function ringMesh(t, e, g, origin) {
     dv.setFloat32(b + 32, 0, true); dv.setFloat32(b + 36, 0, true);
     dv.setInt16(b + 40, snorm(v.way[0]), true); dv.setInt16(b + 42, snorm(v.way[1]), true); dv.setInt16(b + 44, snorm(v.way[2]), true);
     dv.setInt16(b + 46, 0, true);
-    dv.setInt16(b + 48, snorm(off / 64), true); dv.setInt16(b + 50, snorm((wide - 1) / 16), true);
+    dv.setInt16(b + 48, snorm(v.off / 64), true); dv.setInt16(b + 50, snorm((v.wide - 1) / 16), true);
   });
   return { vertices: buf, indices: Uint32Array.from(idx) };
 }

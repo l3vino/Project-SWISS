@@ -27,6 +27,12 @@
  * midway between the two, at the higher of their tops there, with a lip on under the other's: one bed, where the two
  * overlapping showed each other's slopes through their tops.
  *
+ * (5.18v's fix, his words: "rails don't actually really really connect") Where a piece ends at a pin of its line (the
+ * ground pinned at a tunnel's mouth, PIN_BELOW under the tube's floor, or at a deck's end: pieces.js), its bed's top
+ * there is BED_TOP over the pin, as the tube's bed (tunnels.js TRACK_BED) and a deck's track are, easing back onto the
+ * ground's over END_EASE or more: by the Ceneri base tunnel's north portal the bed's last section stood on the hillside
+ * under one shoulder, its rails 8.6 cm over the tube's.
+ *
  *   offset  0   position  float32x3  metres from the tile origin (qm.c's)
  *   offset 12   uv        unorm16x2  where it lies on the tile (terrain.wgsl's quarters)
  *   offset 16   along     float32    metres along its line (the sleepers)
@@ -75,6 +81,13 @@
 #define CROSS_STEEP 0.3     /* the shallowest crossing's sine counted (a long flush stretch at most 1 / this wide) */
 #define CROSS_SIDE 0.1      /* under this sine a road runs alongside, not across */
 #define CROSS_MOST 96u      /* level crossings a tile keeps at most */
+#define PIN_AT 0.5          /* metres along its line a pin may lie from a piece's end and be that end's */
+#define PIN_AT_XY 2.0       /* and metres from it on the map */
+#define PIN_FLOOR_SIDE 3.5  /* a pin's side beyond this is a floor over a tube (shape.c FLOOR_SIDE), no end's */
+#define END_EASE 4.0        /* metres a pinned end's height eases back onto the ground's over at least, */
+#define END_GRADE 0.05      /* changing the grade by this at most, */
+#define END_EASE_MOST 20.0  /* over this at most; */
+#define END_MOST 1.0        /* a pin this far off the ground's height there (shape.c did not meet it) is left alone */
 
 enum { TRACK_BED = 0, TRACK_RAIL = 1, TRACK_RACK = 2 };
 #define SECTION_MOST 16u    /* vertices a section has at most: the bed's 4, two rails' 8, a rack's 4 */
@@ -94,6 +107,8 @@ typedef struct {
   u8 near[2];               /* another track's middle or end is near it (a switch) */
   int partner[2];           /* the piece going on from each end, -1 none */
   double rx[2], ry[2];      /* the right of the way at each end, metres east and north, as long as the mitre makes it */
+  double endTop[2];         /* the bed's top at each end from its pin (see the top), NaN none */
+  double endRamp[2];        /* metres it eases back onto the ground's over */
 } Piece;
 
 typedef struct { double x, y, half; } Crossing;   /* metres east and north of the tile's corner; flush that far either way */
@@ -207,12 +222,58 @@ static void under_at(const Ground *gr, double gauge, double u, double v, double 
   w->hi = hi; w->lo = lo;
 }
 
+/* Piece p's bed's top `s` metres along it on the ground, from `own` (BED_TOP over the ground under it): its pinned
+ * ends' instead near them (see the top), eased back onto `own` (smoothstep). */
+static double pinned_top(const Piece *p, double s, double own) {
+  double top = own;
+  for (int e = 0; e < 2; e++) {
+    const double pt = p->endTop[e], d = e ? p->len - s : s;
+    if (pt != pt || d >= p->endRamp[e]) continue;
+    const double t = d < 0.0 ? 0.0 : d / p->endRamp[e], w = 1.0 - t * t * (3.0 - 2.0 * t);
+    top += (pt - top) * w;
+  }
+  return top;
+}
+
 /* Piece p's bed's top (as away from a level crossing) a fraction f along it. */
 static double full_top(const Piece *p, const Ground *gr, double f, double mu, double mv) {
   if (p->deck) return p->h0 + (p->h1 - p->h0) * f - DECK_BELOW + BED_TOP + bias_of(p->line);
   Under w;
   under_at(gr, p->gauge, p->u0 + p->du * f, p->v0 + p->dv * f, p->ey / mu, -p->ex / mv, &w);
-  return w.hi + BED_TOP + bias_of(p->line);
+  return pinned_top(p, f * p->len, w.hi + BED_TOP + bias_of(p->line));
+}
+
+/* Each piece's ends pinned (see the top): the pin of its line nearest along within PIN_AT (and PIN_AT_XY on the map) of
+ * an end on the ground, its height there BED_TOP over the pin's (going on at its grade), and how far it eases back:
+ * as shape.c eases a pin, by END_GRADE at most; not where it lies more than END_MOST off the ground's top there. */
+static void pin_ends(Piece *P, u32 n, const RoadPiece *roads, u32 roadCount, const Ground *gr, double mu, double mv) {
+  for (u32 i = 0; i < n; i++) {
+    Piece *p = &P[i];
+    p->endTop[0] = p->endTop[1] = __builtin_nan("");
+    p->endRamp[0] = p->endRamp[1] = END_EASE;
+    if (p->deck) continue;
+    for (int e = 0; e < 2; e++) {
+      const double a = e ? p->a1 : p->a0, x = (p->u0 + (e ? p->du : 0.0)) * mu, y = (p->v0 + (e ? p->dv : 0.0)) * mv;
+      double best = PIN_AT, z = __builtin_nan("");
+      for (u32 r = 0; r < roadCount; r++) {
+        const RoadPiece *rp = &roads[r];
+        if (!(rp->priority < 0) || m_abs(rp->half) > PIN_FLOOR_SIDE || (u32)rp->line != p->line) continue;
+        const double along = m_abs(a - rp->s0), dx = rp->u0 * mu - x, dy = rp->v0 * mv - y;
+        if (along > best || dx * dx + dy * dy > PIN_AT_XY * PIN_AT_XY) continue;
+        best = along;
+        z = rp->s1 + rp->grade * (a - rp->s0);
+      }
+      if (z != z) continue;
+      Under w;
+      const double f = e ? 1.0 : 0.0;
+      under_at(gr, p->gauge, p->u0 + p->du * f, p->v0 + p->dv * f, p->ey / mu, -p->ex / mv, &w);
+      const double off = m_abs(w.hi - z);
+      if (off > END_MOST) continue;
+      const double ramp = off / END_GRADE;
+      p->endTop[e] = z + BED_TOP;
+      p->endRamp[e] = ramp < END_EASE ? END_EASE : ramp > END_EASE_MOST ? END_EASE_MOST : ramp;
+    }
+  }
 }
 
 /* The nearest track beside piece i at (x, y) (metres from the tile's corner), on its right (side > 0) or left:
@@ -404,6 +465,7 @@ u32 track_build(const QmMesh *m, const QmGround *G, const TrackPiece *tp, u32 co
     n++;
   }
   if (!n) return QM_OK;
+  pin_ends(P, n, roads, roadCount, &gr, mu, mv);
 
   /* ---- joints: ends that go on into another piece, and ends at a switch ---- */
   for (u32 i = 0; i < n; i++) {
@@ -550,8 +612,8 @@ u32 track_build(const QmMesh *m, const QmGround *G, const TrackPiece *tp, u32 co
     /* The ground under each (across the end's own right at a joint): its middle, the rails, the bed's shoulders and
      * toes. The bed's top stands BED_TOP over the highest of the first three, so where the bench is not quite level
      * (beside a tile's edge, a crossing road's own level) it is never buried; at a level crossing it sinks BED_SINK
-     * under the lowest, and each rail's head lies FLUSH_HIGH over the ground under it. Over a deck, the deck's top
-     * instead, and its toes in the deck. */
+     * under the lowest, and each rail's head lies FLUSH_HIGH over the ground under it. Near a pinned end, the pin's
+     * height instead (pinned_top). Over a deck, the deck's top instead, and its toes in the deck. */
     for (u32 k = 0; k < ns; k++) {
       const double f = Ss[k] / p->len;
       const double u = p->u0 + p->du * f, v = p->v0 + p->dv * f;
@@ -567,7 +629,7 @@ u32 track_build(const QmMesh *m, const QmGround *G, const TrackPiece *tp, u32 co
         Under w;
         under_at(&gr, g, u, v, qu, qv, &w);
         fl = ncr ? flush_at(p, mu, mv, cr, ncr, Ss[k]) : 0.0;
-        const double full = w.hi + BED_TOP + bias;
+        const double full = pinned_top(p, Ss[k], w.hi + BED_TOP + bias);
         top = full * (1.0 - fl) + (w.lo - BED_SINK + bias) * fl;
         Hl[k] = (full + RAIL_HIGH) * (1.0 - fl) + (w.rl + FLUSH_HIGH) * fl;
         Hr[k] = (full + RAIL_HIGH) * (1.0 - fl) + (w.rr + FLUSH_HIGH) * fl;

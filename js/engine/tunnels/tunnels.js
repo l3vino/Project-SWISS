@@ -56,6 +56,7 @@ import { boreCut, addAprons, boreMeets } from './cuts.js';
 import { placedCopy } from './placed.js';
 import { railFloors, stationFloor, gradeLimit, steepest } from './junctions.js';
 import { floorKey } from '../vector/portals.js';
+import { PIN_BELOW } from '../vector/bridges.js';
 import { impliedKey, impliedPoints, impliedHolds } from './runs.js';
 
 const GATHER_MS = 400;
@@ -129,9 +130,12 @@ const JOIN_ENTRY = 25;
 const GROUNDS_MOST = 256;
 /* The Web Mercator zoom a mesh's positions on the map are in (the pass scales them to the photos'). */
 const MESH_ZOOM = 20;
-/* Metres a railway tube's ballast bed stands over its floor with the open track in 3D: the open bed's (track.c
- * BED_TOP), whose ground is pinned to the floor at the portal (5.18c). */
-const TRACK_BED = 0.30;
+/* Metres a railway tube's ballast bed stands over its floor with the open track in 3D: as high as the open track's
+ * where it meets it at the mouth, OPEN_BED (track.c BED_TOP) over the ground pinned PIN_BELOW under the floor there
+ * (portals.js; 5.18v's fix: the tube's stood 0.295 over it, its rails 4.4 cm over the open track's at the Ceneri north
+ * portal, and track.c ends the open track at the pin's height). */
+const OPEN_BED = 0.30;
+const TRACK_BED = OPEN_BED - PIN_BELOW;
 /* Metres round a portal the terrain's tiles are drawn from both sides at least (5.17b's reach). */
 const PORTAL_REACH = 60;
 

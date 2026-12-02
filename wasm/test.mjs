@@ -1444,6 +1444,35 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
     if (d.st !== 0 || !n || d.outside || d.crossings) problems.push(`deck track: status ${d.st}, ${n} sections, ${d.outside} indices outside, ${d.crossings} crossings`);
     if (!(worstTop < 0.002 && worstRail < 0.002 && worstToe < 0.002)) problems.push(`deck track: top ${worstTop.toFixed(4)}, rails ${worstRail.toFixed(4)}, toes ${worstToe.toFixed(4)} m off`);
   }
+  // (a7b) A track ending at a pin of its line (5.18v's fix: a tunnel's mouth, the ground pinned 5 cm under the tube's
+  // floor; portals.js): on a bench 1 m either side of the road's line, so its shoulders 1.7 m out stand on the hillside
+  // rising 1 in 3.3 across it (as one did by the Ceneri base tunnel's north portal, its rails 8.6 cm over the tube's), a
+  // pin 0.4 m under the road's own height at the tile's middle (the bench cut down to it there) and the track from a
+  // fifth of the way across to it: the bed's top at its end 0.30 m over the pin exactly (where the tube's bed meets it),
+  // and 20 m back (past the easing) 0.30 m over the ground under its higher shoulder again.
+  {
+    const narrow = Float32Array.from(road);
+    narrow[6] = 1.0;
+    const vAt = (u) => road[1] + (road[3] - road[1]) * ((u - road[0]) / (road[2] - road[0]));
+    const sAt = (u) => road[4] + (road[5] - road[4]) * ((u - road[0]) / (road[2] - road[0]));
+    const u0 = 0.2 * Qm, u1 = 0.5 * Qm, own = shapeOf(hillBytes.slice(), hrect, narrow);
+    const zPin = heightAt(own, u1, vAt(u1)) - 0.4;
+    const pieces = new Float32Array([...narrow, u1, vAt(u1), u1, vAt(u1), sAt(u1), zPin, 1, 0, -1, 0]);
+    const pinnedGround = shapeOf(hillBytes.slice(), hrect, pieces);
+    const p = trackOver(pieces, new Float32Array([u0, vAt(u0), u1, vAt(u1), sAt(u0), sAt(u1), 0.7175, 0, 0, NaN, NaN]));
+    const under = (g) => heightAt(pinnedGround, ((g.lon - hrect.west) / size) * Qm, ((g.lat - hrect.south) / size) * Qm);
+    let endTop = NaN, endAlong = -Infinity, farOver = NaN, farAlong = -Infinity;
+    for (let k = 0; k + 12 <= p.nv; k += 12) {
+      const a = p.V.getFloat32(k * 28 + 16, true), left = p.at(k + 1), right = p.at(k + 2);
+      if (a > endAlong) { endAlong = a; endTop = left.height; }
+      if (a <= sAt(u1) - 20.5 && a > farAlong) { farAlong = a; farOver = left.height - Math.max(under(left), under(right)); }
+    }
+    trackLine += `; ending at a pin 0.4 m down with its shoulders on the hillside: its bed's top there ${((endTop - zPin) * 1000).toFixed(1)} mm over the pin, ` +
+      `${(farOver * 1000).toFixed(1)} mm over its higher shoulder's ground ${(sAt(u1) - farAlong).toFixed(1)} m back`;
+    if (p.st !== 0 || p.outside || !(Math.abs(endTop - zPin - 0.30) < 0.001 && farOver > 0.299 && farOver < 0.304)) {
+      problems.push(`track at a pin: status ${p.st}, the end's top ${(endTop - zPin).toFixed(4)} m over the pin, ${farOver.toFixed(4)} m over the ground 20 m back`);
+    }
+  }
   // (a8) A railway's profile from readings along it (5.18d: wasm/src/profile.c rail_profile): 400 m of readings every
   // 2 m on a 3% grade with ±0.1 m of noise and one reading 4 m off (a wall): a few tens of points, within 0.12 m of the
   // grade everywhere, the spike gone; on the Uetlibergbahn's 7.9% the same, its grade kept (no cap).
@@ -2019,10 +2048,12 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
         nearOf(pair) !== '-2.1: -9.0/4.2, 2.1: -4.2/9.0' || nearOf(one) !== '0.0: -9.0/9.0' || nearOf(turnout) !== '0.0: -9.0/1.0, 1.0: -1.0/9.0') {
       problems.push(`tracks: 4.2 m apart rails ${pair.rails} (one ${one.rails}), beds ${pair.beds} (${one.beds}) to ${pair.bedHi} m, ${one.bedUp} m up, nearest ${nearOf(pair)} (${nearOf(one)}; ${nearOf(turnout)}); 19.9 m off kept within ${parting.far} m`);
     }
-    // (5.18c) On a raised bed (TunnelSpec.bedTop 0.30, with the open track built in 3D): each track's rails stand on
-    // its top, 5 mm under the open track's (heads 0.467 m over the floor, at the portals too: the open track runs in at
-    // that height), its sides 1 in 1.5 down to the floor (toes 2.14 m out); two lines 4.2 m apart share one bed, the
-    // side of each towards the other level out to the line midway, no toe on the floor between them.
+    // (5.18c) On a raised bed (TunnelSpec.bedTop 0.25 with the open track built in 3D, tunnels.js TRACK_BED: the open
+    // track's 0.30 over the ground pinned 5 cm under the floor at a mouth): each track's rails stand right on its top
+    // (heads 0.422 m over the floor, at the portals too: the open track runs in at that height), its sides 1 in 1.5
+    // down to the floor (toes 2.07 m out); two lines 4.2 m apart share one bed, as the open track's do (their toes would
+    // meet 0.1 m under the floor, where the open track's reach), the side of each towards the other level out to the
+    // line midway, no toe on the floor between them.
     const raised = (offs) => {
       const mp2 = meshPoints(t0, floor, railSec.half, 20);
       for (let k = 0; k < mp2.count; k++) {
@@ -2030,7 +2061,7 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
         for (let i = 0; i < 6; i++) mp2.points[k * 16 + 10 + i] = offs[i] ?? 0;
       }
       const q = buildTunnelMesh(core, { origin: [...origin], ends: [MESH_END.PORTAL, MESH_END.PORTAL], spring: railSec.spring, ringStep: 25, collar: 0.8,
-        collarDepth: 2, gauge: railLook.gauge, bedTop: 0.30 }, mp2.points, railSec.points);
+        collarDepth: 2, gauge: railLook.gauge, bedTop: 0.25 }, mp2.points, railSec.points);
       const f = new Float32Array(q.vertices.buffer, q.vertices.byteOffset, q.vertices.byteLength / 4);
       const s = new Int16Array(q.vertices.buffer, q.vertices.byteOffset, q.vertices.byteLength / 2);
       let headLo = Infinity, headHi = -Infinity, foot = Infinity, top = -Infinity, toe = 0, between = 0;
@@ -2046,8 +2077,8 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
     const lone = raised([0]), shared = raised([-2.1, 2.1]);
     railLine += `; on a raised bed the rails' heads ${lone.headLo.toFixed(3)}..${lone.headHi.toFixed(3)} m up (their feet ${lone.foot.toFixed(3)}), its top ` +
       `${lone.top.toFixed(3)} m, its toes ${lone.toe.toFixed(2)} m out; for 2 lines 4.2 m apart ${shared.toe.toFixed(2)} m out, ${shared.between} on the floor between them`;
-    if (!(Math.abs(lone.headLo - 0.467) < 1e-3 && Math.abs(lone.headHi - 0.467) < 1e-3 && Math.abs(lone.foot - 0.295) < 1e-3 && Math.abs(lone.top - 0.295) < 1e-3 &&
-          Math.abs(lone.toe - 2.14) < 0.01 && Math.abs(shared.toe - 4.24) < 0.01 && shared.between === 0)) {
+    if (!(Math.abs(lone.headLo - 0.422) < 1e-3 && Math.abs(lone.headHi - 0.422) < 1e-3 && Math.abs(lone.foot - 0.25) < 1e-3 && Math.abs(lone.top - 0.25) < 1e-3 &&
+          Math.abs(lone.toe - 2.07) < 0.01 && Math.abs(shared.toe - 4.17) < 0.01 && shared.between === 0)) {
       problems.push(`raised bed: heads ${lone.headLo}..${lone.headHi}, feet ${lone.foot}, top ${lone.top}, toes ${lone.toe} (2 lines: ${shared.toe}, ${shared.between} between)`);
     }
     // (5.18m) A bored tube two lines wide, its walkways given way (sections.js circle, tunnel.c walkway_at): its walls'
@@ -2578,29 +2609,42 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   const boxTube = boxCopy(), grid = clipGrid(boxTube, 0, hillside);
   const lastIn = grid ? grid.d0 + (grid.rows - 1) * grid.step : NaN;
   const clipAt = grid ? [overGround(grid, 4, 0, 2.5), overGround(grid, 4, 0, 2.7), overGround(grid, 4, 2, 3.1), overGround(grid, 4, 2, 3.3), overGround(grid, 20, 0, 6)] : [];
-  // (5.18v) Its lining's end (ringMesh): round its walls and roof (4 points: the right foot, the roof's corners, the left
-  // foot), its end face where the tube is drawn up to (the roof's east corner 9 m in, its west one 12.6 m in, its feet
-  // at the mouth), its outer side in to where the ground covers that (0.4 m out: the east corner's 10.6 m in); every
-  // face turned towards its normal, out of the tube (and up).
+  // (5.18v) Its lining's end (ringMesh): round its walls and roof, its end face where the tube is drawn up to (the
+  // roof's east corner 9 m in, its west one 12.6 m in, its east foot at the mouth), its outer side in to where the ground
+  // is 0.3 m over that (0.4 m out: the east corner's 11.2 m in); every face turned towards its normal, out of the tube
+  // (and up). (5.18v's fix) Its points 25 cm apart round its 19 m (walls, roof and feet: at the profile's own 4 points it
+  // ran straight between them while the cut curved), each inner one on the cut, within 2 cm; its feet run on down to
+  // 0.5 m under the floor, and the floor's end goes down as far across the mouth.
   const { geodeticToEcef: toEcef } = await import('../js/core/math.js');
   const boxOrigin = toEcef(LON, LAT, 500), ring = ringMesh(boxTube, 0, grid, boxOrigin);
-  let ringTris = 0, ringMat = true, ringFacing = 0, cornerE = NaN, cornerW = NaN, outerE = -Infinity;
+  let ringTris = 0, ringMat = true, ringFacing = 0, cornerE = NaN, cornerW = NaN, outerE = -Infinity, inner = 0, offCut = 0, footE = Infinity, footW = Infinity, floorEnd = false;
   if (ring) {
     const dv = new DataView(ring.vertices), I = ring.indices, V = (i) => [dv.getFloat32(i * 52, true), dv.getFloat32(i * 52 + 4, true), dv.getFloat32(i * 52 + 8, true)];
     const nrm = (i) => [dv.getInt16(i * 52 + 12, true) / 32767, dv.getInt16(i * 52 + 14, true) / 32767, dv.getInt16(i * 52 + 16, true) / 32767];
+    const ah = (i) => [dv.getFloat32(i * 52 + 24, true), dv.getFloat32(i * 52 + 28, true)];
     ringTris = I.length / 3;
     for (let i = 0; i < ring.vertices.byteLength / 52; i++) {
       if (dv.getInt16(i * 52 + 18, true) !== 5) ringMat = false;
-      const s = dv.getFloat32(i * 52 + 20, true), a = dv.getFloat32(i * 52 + 24, true), h = dv.getFloat32(i * 52 + 28, true);
+      const s = dv.getFloat32(i * 52 + 20, true), [a, h] = ah(i);
       if (Math.abs(a - 3) < 1e-3 && Math.abs(h - 6) < 1e-3) cornerE = s;
       if (Math.abs(a + 3) < 1e-3 && Math.abs(h - 6) < 1e-3) cornerW = s;
       if (a > 3.2 && h > 6.2) outerE = Math.max(outerE, s);
+      if (Math.abs(a - 3) < 1e-3) footE = Math.min(footE, h);
+      if (Math.abs(a + 3) < 1e-3) footW = Math.min(footW, h);
+      // An inner corner of its end face past the mouth: where the tube is drawn up to, the cut.
+      const onWall = Math.abs(Math.abs(a) - 3) < 1e-3 && h > -1e-3 && h < 6 + 1e-3, onRoof = Math.abs(h - 6) < 1e-3 && Math.abs(a) < 3 + 1e-3;
+      if ((onWall || onRoof) && s > 0.05) {
+        inner++;
+        if (overGround(grid, s, a, h - 0.02) || !overGround(grid, s, a, h + 0.02)) offCut++;
+      }
     }
     for (let k = 0; k < I.length; k += 3) {
       const [a, b, c] = [V(I[k]), V(I[k + 1]), V(I[k + 2])], n = nrm(I[k]);
       const ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
       const cr = [ab[1] * ac[2] - ab[2] * ac[1], ab[2] * ac[0] - ab[0] * ac[2], ab[0] * ac[1] - ab[1] * ac[0]];
       if (cr[0] * n[0] + cr[1] * n[1] + cr[2] * n[2] > 0) ringFacing++;
+      const across = [I[k], I[k + 1], I[k + 2]].map(ah);
+      if (across.some(([x]) => Math.abs(x + 3) < 1e-3) && across.some(([x]) => Math.abs(x - 3) < 1e-3) && across.every(([, y]) => y < 1e-3)) floorEnd = true;
     }
   }
   // (5.18v) Over flat ground 9 m over the floor past a face 2 m long (as over the Ceneri north portal, a tube needing
@@ -2628,12 +2672,14 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
     `${grid.cols} columns ${grid.cStep.toFixed(2)} m apart` : 'none'}; 4 m in over its middle 2.5 m up ${clipAt[0] ? 'left out' : 'drawn'}, 2.7 m ${clipAt[1] ? 'left out' : 'drawn'}, ` +
     `2 m east 3.1 m ${clipAt[2] ? 'left out' : 'drawn'}, 3.3 m ${clipAt[3] ? 'left out' : 'drawn'}, 20 m in ${clipAt[4] ? 'left out' : 'drawn'}; ` +
     `its lining's end ${ringTris} triangles${ringMat ? '' : ' (not all concrete)'}, ${ringFacing} facing their normals, the roof's corners ${cornerE.toFixed(2)} and ${cornerW.toFixed(2)} m in, ` +
-    `the east one's outer side to ${outerE.toFixed(2)} m; flat ground 9 m up past a 2 m face: roof ${roofAt(2.5)} there (pushed ${pushAt(2.5).toFixed(2)} m), ${roofAt(0.5)} on the face (pushed ${pushAt(0.5).toFixed(2)} m); ` +
+    `the east one's outer side to ${outerE.toFixed(2)} m, ${inner} inner corners past the mouth (${offCut} off the cut), its feet down to ${footE.toFixed(2)} and ${footW.toFixed(2)} m, ` +
+    `${floorEnd ? 'the floor\'s end under the mouth' : 'no floor\'s end'}; flat ground 9 m up past a 2 m face: roof ${roofAt(2.5)} there (pushed ${pushAt(2.5).toFixed(2)} m), ${roofAt(0.5)} on the face (pushed ${pushAt(0.5).toFixed(2)} m); ` +
     `ground not known 8 m in: ${unknown ? 'a grid' : 'none'} (${missed.length} tile asked for); from its axis till then ${axisOnly ? `${axisOnly.rows} rows` : 'none'}; ` +
     `run: ${first ? 'made' : 'none'}, ${kept ? 'kept' : 'made again'} with the same ground, ${again ? 'made again' : 'kept'} once it changed`;
   if (!(grid && grid.rows === 37 && grid.d0 === -0.5 && Math.abs(lastIn - 17.5) < 1e-9 && grid.cols === 11 && Math.abs(grid.cStep - 0.7) < 1e-9 &&
         Math.abs(grid.ground[0] - (-0.25 - 0.3 * 3.5)) < 0.01 && Math.abs(grid.values[0] - (-0.25 - 0.3 * 3.5 + 0.5)) < 0.01 && clipAt.join() === 'false,true,false,true,false' &&
-        ringTris > 0 && ringMat && ringFacing === ringTris && Math.abs(cornerE - 9) < 0.05 && Math.abs(cornerW - 12.6) < 0.05 && Math.abs(outerE - 10.6) < 0.1 &&
+        ringTris > 0 && ringMat && ringFacing === ringTris && Math.abs(cornerE - 9) < 0.05 && Math.abs(cornerW - 12.6) < 0.05 && Math.abs(outerE - 11.2) < 0.1 &&
+        inner >= 60 && offCut === 0 && Math.abs(footE + 0.5) < 1e-3 && Math.abs(footW + 0.5) < 1e-3 && floorEnd &&
         roofAt(2.5) === 1 && Math.abs(pushAt(2.5)) < 1e-6 && roofAt(0.5) === 0 && pushAt(0.5) >= 0.5 - 1e-6 &&
         unknown === null && missed.length === 1 && axisOnly?.rows === 25 && axisOnly.cols === 2 && axisOnly.coarse && ringMesh(boxTube, 0, axisOnly, boxOrigin) === null &&
         first && !first.coarse && kept && again && !wanted.length)) problems.push(clipLine);

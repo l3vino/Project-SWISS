@@ -151,7 +151,6 @@ const T_NICHE    : vec3f = vec3f(0.06, 0.06, 0.06);
 const T_ORANGE   : vec3f = vec3f(0.80, 0.20, 0.03);    // an SOS niche's door
 const T_DOOR     : vec3f = vec3f(0.22, 0.24, 0.23);
 const T_GREEN    : vec3f = vec3f(0.03, 0.30, 0.10);    // an exit's painted surround
-const T_STEEL    : vec3f = vec3f(0.42, 0.43, 0.45);
 const T_PLASTER  : vec3f = vec3f(0.72, 0.72, 0.70);
 const T_BAND     : vec3f = vec3f(0.10, 0.16, 0.24);
 const T_GROUT    : vec3f = vec3f(0.30, 0.30, 0.29);
@@ -494,7 +493,7 @@ fn tTrack(px : RoadPixel, g : RoadGroup, colour : vec3f, gauge : f32, fw : f32, 
   let clip = max(vtBand(q.x, 0.025, fw), max(vtBand(q.y, 0.025, fw), vtBand(q.z, 0.025, fw))) * vtBand(u, 0.05, fs);
   c = mix(c, vec3f(0.03), clip);
   c = mix(c, c * 0.35, max(vtBand(r.x, 0.075, fw), max(vtBand(r.y, 0.075, fw), vtBand(r.z, 0.075, fw))));
-  return mix(c, VT_STEEL_RGB * 1.6, max(vtBand(r.x, 0.036, fw), max(vtBand(r.y, 0.036, fw), vtBand(r.z, 0.036, fw))));
+  return mix(c, VT_RAIL_HEAD_RGB, max(vtBand(r.x, 0.036, fw), max(vtBand(r.y, 0.036, fw), vtBand(r.z, 0.036, fw))));
 }
 
 fn tFloor(in : VSOut, p : TPx, dmx : vec2f, dmy : vec2f, grain : f32) -> vec3f {
@@ -525,10 +524,10 @@ fn tFixture(n : vec3f, up : vec3f, grain : f32) -> TSurf {
   return o;
 }
 
-// A rail (5.17o): its head polished bright by the wheels, its sides rust brown; a drop arm's insulator, glazed.
+// A rail (5.17o): its head polished bright by the wheels, its sides rust brown, as the open track's (vector.wgsl).
 fn tRail(n : vec3f, up : vec3f, grain : f32) -> TSurf {
   let head = dot(n, up) > 0.7;
-  var o = tPlain(select(T_RUST * 0.9, T_STEEL * 1.35, head) * (1.0 + 0.15 * grain));
+  var o = tPlain(select(VT_RAIL_SIDE_RGB, VT_RAIL_HEAD_RGB, head) * (1.0 + 0.15 * grain));
   o.shine = select(8.0, 48.0, head);
   o.ks = select(0.05, 0.7, head);
   return o;

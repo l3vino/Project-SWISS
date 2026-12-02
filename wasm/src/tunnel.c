@@ -97,8 +97,9 @@ typedef struct {
                            * per end with a cutting, two a place (left, right, metres over the floor), then their
                            * feet the same way (under it, 5.17v), then HEAD_N across its headwall (from its left
                            * wall to its right, over the floor)) */
-  float bedTop;           /* metres a railway's ballast bed stands over the floor, as the open track's does (5.18c:
-                           * track.c BED_TOP), so the open track runs straight in; 0: its bed drawn on the floor */
+  float bedTop;           /* metres a railway's ballast bed stands over the floor, as high as the open track's where it
+                           * meets it at the mouth (5.18c; tunnels.js TRACK_BED), so the open track runs straight in;
+                           * 0: its bed drawn on the floor */
   float wallY;            /* metres up the middle of the circle its walls run on under its walkways (a bored tube's,
                            * sections.js wallRound), 0 upright walls: a walkway giving way slides down it (5.18m) */
 } TunnelSpec;             /* 160 bytes */
@@ -615,13 +616,18 @@ static u32 tracks_at(const Ring *R, double *at) {
 #define INSULATOR_HALF 0.05 /* a drop arm's insulator: 0.1 m across, INSULATOR_LONG long over the conductor rail */
 #define INSULATOR_LONG 0.32
 /* A raised bed (5.18c, TunnelSpec.bedTop): as the open track's (track.c), its sides one up in BED_SLOPE across down to
- * the floor, its top as wide as the sleepers (SLEEPER_OVER beyond the gauge line) and a SHOULDER either side; BED_UNDER
- * under the open track's, which runs on over the tube's first metres out of its portal, so the two never fight for
- * the same pixels. */
+ * the floor, its top as wide as the sleepers (SLEEPER_OVER beyond the gauge line) and a SHOULDER either side, the rails
+ * standing on it. The open track ends where the tube begins (5.18u: its metres in a tube are left out, and track.wgsl
+ * leaves out what of it is in a bore), at this height (track.c pin_top), so the two meet edge to edge; up to 5.18v this
+ * bed stood 5 mm under the open track's, which ran on over the tube's first metres. */
 #define BED_SLOPE 1.5
 #define SLEEPER_OVER 0.58
 #define SHOULDER 0.40
-#define BED_UNDER 0.005
+/* Metres under the floor the open track's bed reaches at a mouth (track.c BED_FOOT under the ground, which is pinned
+ * 5 cm under the floor): two beds whose toes would meet that low are one, as the open track's are (a bed 0.25 m high
+ * reaches 2.07 m out at the floor, the open one's 2.22 m at its toes: tracks 4.2 m apart were two beds in the tube and
+ * one out of it). */
+#define SHARE_UNDER 0.10
 
 /* Metres a railway's bed stands over the floor (TunnelSpec.bedTop), 0 drawn on it. */
 static double bedTop;
@@ -645,8 +651,9 @@ static void rails(Out *o, const Ring *rings, u32 nring, double gauge, u32 end0, 
   u8 had[TRACKS_MOST] = { 0 }, has[TRACKS_MOST];
   const int raised = bedTop > 0.0;
   const u32 bedVerts = raised ? 6u : 2u;     /* per track and ring: three faces of two, or one strip */
-  const double foot = raised ? bedTop - BED_UNDER : 0.0;   /* where the rails stand */
+  const double foot = raised ? bedTop : 0.0;   /* where the rails stand */
   const double topHalf = gauge + SLEEPER_OVER + SHOULDER, toeHalf = topHalf + BED_SLOPE * foot;
+  const double shareHalf = topHalf + BED_SLOPE * (foot + SHARE_UNDER);
   for (u32 r = 0; r < nring; r++) {
     const Ring *R = &rings[r];
     Frame F = frame_of(R);
@@ -680,8 +687,9 @@ static void rails(Out *o, const Ring *rings, u32 nring, double gauge, u32 end0, 
      * part at a switch their beds are one: the sleepers run on under both as long timbers and each draws the other's
      * rails, clips and shadows (5.17s: the bed on top cut the other's sleepers off at its edge, his "doesn't connect
      * and intercept correctly"). Drawn on the floor, a strip a hair over it; raised, its slope up from the floor, its
-     * top and its slope down again, and where the next track is near enough for the two beds' toes to meet the side
-     * towards it runs level to the line midway between them (one bed, as the open track's: track.c). */
+     * top and its slope down again, and where the next track is near enough for the two beds' toes to meet (as low as
+     * the open track's reach: SHARE_UNDER) the side towards it runs level to the line midway between them (one bed, as
+     * the open track's: track.c). */
     const V3 nLeft = add(scale(F.right, -1.0 / 1.803), scale(F.up, BED_SLOPE / 1.803));   /* |(1, 1.5)| = 1.803 */
     const V3 nRight = add(scale(F.right, 1.0 / 1.803), scale(F.up, BED_SLOPE / 1.803));
     for (u32 t = 0; t < n; t++) {
@@ -702,8 +710,8 @@ static void rails(Out *o, const Ring *rings, u32 nring, double gauge, u32 end0, 
         continue;
       }
       double wl = topHalf, xl = toeHalf, wr = topHalf, xr = toeHalf;
-      if (-dl < 2.0 * toeHalf) wl = xl = -dl * 0.5;
-      if (dr < 2.0 * toeHalf) wr = xr = dr * 0.5;
+      if (-dl < 2.0 * shareHalf) wl = xl = -dl * 0.5;
+      if (dr < 2.0 * shareHalf) wr = xr = dr * 0.5;
       const double h = foot + hair;
       bed_face(o, F, at[t], -xl, xl > wl ? 0.0 : h, -wl, h, nLeft, R->s, dl, dr);
       bed_face(o, F, at[t], -wl, h, wr, h, F.up, R->s, dl, dr);

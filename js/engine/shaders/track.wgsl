@@ -25,7 +25,6 @@ const TRACK_RACK : u32 = 2u;
 // The bed's top reaches this far past the gauge line (track.c: SLEEPER_OVER and SHOULDER).
 const TRACK_TOP_OVER : f32 = 0.98;
 const TRACK_BALLAST_RGB : vec3f = vec3f(0.205, 0.190, 0.170);
-const TRACK_RUST_RGB    : vec3f = vec3f(0.085, 0.052, 0.034);  // rust and brake dust on a rail's sides
 // A rail's web under its head (60E1: the head's lower edge 130 of its 172 mm up, the foot's top 12 mm): in the head's
 // shadow, lit by the sky alone, as far up the side as these.
 const TRACK_WEB_FROM : f32 = 0.10;
@@ -93,7 +92,7 @@ fn trackTop(colour : vec3f, along : f32, across : f32, gauge : f32, fw : f32, fs
   let clip = vtBand(abs(x - rail) - 0.085, 0.025, fw) * mix(vtBand(u, 0.05, fs), 0.1 / 0.6, smoothstep(0.05, 0.15, fs));
   c = mix(c, vec3f(0.03), clip);
   c = mix(c, c * 0.35, vtBand(x - rail, 0.075, fw));
-  return mix(c, VT_STEEL_RGB * 1.6, vtBand(x - rail, 0.036, fw));
+  return mix(c, VT_RAIL_HEAD_RGB, vtBand(x - rail, 0.036, fw));
 }
 
 @fragment
@@ -143,7 +142,7 @@ fn fsTrack(in : TrackOut) -> @location(0) vec4f {
     let head = dot(n, up) > 0.7;
     // A side: its head's edge and its foot rust brown, the web between in the head's shadow (sky light alone).
     let web = select(smoothstep(TRACK_WEB_FROM - 0.03, TRACK_WEB_FROM + 0.03, in.rise) * (1.0 - smoothstep(TRACK_WEB_TO - 0.03, TRACK_WEB_TO + 0.03, in.rise)), 0.0, head);
-    albedo = select(TRACK_RUST_RGB * (1.0 + 0.3 * grain) * (1.0 - 0.35 * web), VT_STEEL_RGB * 1.6, head) * sqrt(tint);
+    albedo = select(VT_RAIL_SIDE_RGB * (1.0 + 0.3 * grain) * (1.0 - 0.35 * web), VT_RAIL_HEAD_RGB, head) * sqrt(tint);
     sun = 1.0 - web;
     shine = select(0.05 * sun, 0.6, head);
     power = select(8.0, 60.0, head);

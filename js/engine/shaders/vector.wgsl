@@ -333,6 +333,11 @@ const VT_EARTH_RGB    : vec3f = vec3f(0.200, 0.155, 0.110);
 const VT_GRASS_RGB    : vec3f = vec3f(0.055, 0.085, 0.030);
 const VT_STONE_RGB    : vec3f = vec3f(0.270, 0.260, 0.240);
 const VT_STEEL_RGB    : vec3f = vec3f(0.250, 0.260, 0.280);   // a rail's head, polished by wheels
+// A railway rail in 3D and drawn on a bed, out in the open and in a tunnel the same (5.18v's fix: the tube's heads were
+// 40% brighter than the open track's, its sides 32%, where the two meet at a portal): its head and its sides, rust and
+// brake dust.
+const VT_RAIL_HEAD_RGB : vec3f = VT_STEEL_RGB * 1.6;
+const VT_RAIL_SIDE_RGB : vec3f = vec3f(0.085, 0.052, 0.034);
 const VT_LIP_RGB      : vec3f = vec3f(0.110, 0.110, 0.115);   // a grooved rail's guard lip
 const VT_SLEEPER_RGB  : vec3f = vec3f(0.300, 0.290, 0.270);   // a concrete sleeper
 const VT_BLOCK_RGB    : vec3f = vec3f(0.330, 0.320, 0.300);   // a slab track's sleeper block
@@ -485,7 +490,7 @@ fn vtTrack(px : RoadPixel, g : RoadGroup, colour : vec3f, gauge : f32, fw : f32)
   let clip = vtBand(abs(x - rail) - 0.085, 0.025, fw) * vtBand(u, 0.05, fs);
   c = mix(c, vec3f(0.03), clip);
   c = mix(c, c * 0.35, vtBand(x - rail, 0.075, fw));
-  return mix(c, VT_STEEL_RGB * 1.6, vtBand(x - rail, 0.036, fw));
+  return mix(c, VT_RAIL_HEAD_RGB, vtBand(x - rail, 0.036, fw));
 }
 
 // How much of the roads to draw at a pixel: x, the made surfaces (a screen
