@@ -660,13 +660,18 @@ fn fs(in : VSOut) -> @location(0) vec4f {
 
 // A tube is the air through the hill (5.18u, his words on 5.18t: "A tunnel is just essentially air that goes through a
 // mountain", "just put the whole in"): near its portals, what of it stands over the ground as drawn is left out
-// (tunnels/clips.js: a portal's grid of that ground over the floor), and the hole's own sides are all of it that shows
-// there. The nearer portal's grid, between its four nearest places; past its last row the ground stays over the vault.
+// (tunnels/clips.js: a portal's grid of that ground over the floor, pushed out by the lining's end standing out of it,
+// 5.18v), and its walls and vault end in that lining (the ring, clips.js ringMesh). The nearer portal's grid, between
+// its four nearest places; past its last row the ground stays over the vault. Never what the way runs on and the ring
+// (5.18v: the floor, the ballast and the rails, the walkways: up to then the ballast and rails over ground lying a
+// little over the floor in a mouth were left out, a gap of 1.5 m in all four tracks at the Ceneri north portal).
 // CLIP_SLACK: metres a pixel may stand over the ground as the grid has it and still be drawn (the grid misses the
 // terrain's own triangles by a little: a sliver of the tube at the hole's rim rather than a slit to under the ground).
 const CLIP_SLACK : f32 = 0.1;
 
 fn tOverGround(in : VSOut) -> bool {
+  let m = in.material;
+  if (m == T_FLOOR || m == T_BED || m == T_RAIL || m == T_WALKWAY || m == T_COLLAR) { return false; }
   let d0 = in.along - tube.portals.x;
   let d1 = tube.portals.y - in.along;
   let e = select(0u, 1u, d1 < d0);

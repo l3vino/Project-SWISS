@@ -11,7 +11,7 @@
 import { TUBE_POINT } from './groups.js';
 import { placeOn } from './trace.js';
 import { CUT_PAST } from './cuts.js';
-import { vaultUp } from './sections.js';
+import { vaultUp, clearanceFor } from './sections.js';
 
 /* Metres between the floor's samples (a long tube's at most FLOOR_MOST of them; linear between: a dip under a crossing
  * tube is tens of metres long, so the error is well under a millimetre). */
@@ -43,8 +43,11 @@ export function placedCopy(r, box, portals) {
       side: f.outline ? (f.outline.lowR > 0 ? f.outline.archA : f.outline.half) : 0, crossed: Boolean(f.over?.length),
       axis: f.axis ?? null }),
     collarWidth: r.fit?.collarWidth ?? 0,
+    // (The headroom its kind needs and its cross-section's points: its lining's end round its mouths, clips.js.)
+    clear: clearanceFor(t, r.kind),
     section: { half: s.half, spring: s.spring, ceiling: s.ceiling ?? 0, kerb: s.kerb ?? 0, walkway: s.walkway ?? 0,
-      low: { top: s.low.top, half: s.low.half }, arch: s.arch ? { r: s.arch.r, y: s.arch.y } : null },
+      low: { top: s.low.top, half: s.low.half }, arch: s.arch ? { r: s.arch.r, y: s.arch.y } : null,
+      points: s.points ? Float32Array.from(s.points) : null },
     floor, floorStep: step,
     portals,
   };

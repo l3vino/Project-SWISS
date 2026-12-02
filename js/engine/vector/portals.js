@@ -11,6 +11,13 @@
  * (tunnels/clips.js); the road in front keeps its own level.
  *
  * What is left here, per detail tile, from the portals' floors the tunnels placed:
+ *   - the road or railway out of a portal meets its floor at the tube's mouth (5.18v, his words: "make sure that rails
+ *     and everything connects as it should"; on 5.17c: "base of tunnel must be base of road in front of it"): a pin
+ *     there as a bridge's deck has one (its side ±1, the ground beyond it: eased onto the way's own height over a ramp,
+ *     not met where it lies more than PIN_MOST off it, shape.c). The mouth is where the floor meets the ground (fit.js,
+ *     5.18u), so it moves the way by the step there, a few decimetres (5.18u left 0.3 to 2.9 m at 6 of 14 portals by
+ *     the Ceneri north portal); up to 5.18t a portal's pin was always met, at the portal as mapped, with square ends,
+ *     and a portal mapped inside the hill had its road cut metres down to its floor;
  *   - a road's metres inside a tube (out of a portal to where its tube runs on to, and a road's stretch under another
  *     way built as a tunnel, runs.js `implied`): left out of its level cut (pieces.js `inside`), so the hillside over
  *     the tube stays as it is;
@@ -22,10 +29,12 @@
  *     tube was fitted under, of the least priority (every way over the tube keeps its own level).
  */
 
-import { PIN_FLOATS } from './bridges.js';
+import { PIN_FLOATS, PIN_BELOW } from './bridges.js';
 
 /* Metres a run's end may be from a portal the tunnels placed and be it (or from its tube's walls, where it is wide). */
 const SAME_PORTAL = 1;
+/* The rise a metre out of a portal its way is pinned to at most, either way. */
+const RISE_MOST = 0.3;
 /* Floats a piece of a line of ground filled in over a tube (pieces.js): its ends (the block's units), the metres along
  * its line at each, half-width, grade, priority, line; the steepest its profile may climb and its priority (under every
  * kind's). Floats a point of such a line (fit.js fillOver): lon, lat, height, metres in, its rise. Metres beyond its
@@ -52,9 +61,15 @@ export function floorNear(f, tile, metres = PORTAL_NEAR) {
 }
 export const PORTAL_NEAR = 200;
 
+/** The height the way out of a portal is pinned to `d` metres out of it: a hair under its floor, at its rise. */
+export function pinnedRoadAt(floor, rise, d) {
+  return floor - PIN_BELOW + Math.max(-RISE_MOST, Math.min(RISE_MOST, rise)) * d;
+}
+
 /** A portal's floor as a string, for telling which changed (every field the pins are made from). */
 export function floorKey(q) {
-  return `${q.lon.toFixed(6)},${q.lat.toFixed(6)},${q.half.toFixed(2)},${(q.collar ?? 0).toFixed(2)},` +
+  return `${q.lon.toFixed(6)},${q.lat.toFixed(6)},${(q.height ?? 0).toFixed(2)},${(q.rise ?? 0).toFixed(3)},${(q.outX ?? 0).toFixed(3)},` +
+    `${(q.outY ?? 0).toFixed(3)},${q.half.toFixed(2)},${(q.collar ?? 0).toFixed(2)},` +
     `${(q.over ?? []).map((c) => `${c.lon.toFixed(6)}/${c.lat.toFixed(6)}/${c.hold.toFixed(1)}/${c.z.toFixed(2)}`).join(';')},` +
     `${(q.side ?? 0).toFixed(2)},` +
     `${(q.fill ?? []).map((l) => `${l.points.length}:${l.points[2].toFixed(2)}:${l.points[l.points.length - 2].toFixed(1)}:${l.mouth ? 1 : 0}`).join(';')}`;
@@ -62,15 +77,17 @@ export function floorKey(q) {
 
 /**
  * What a detail tile's tunnel portals ask of the terrain, from the floors placed now (see the top): { pins:
- * Float32Array (PIN_FLOATS each: the floor pins and the fill lines' points) or null, fills: Float32Array (FILL_FLOATS
- * each: the fill lines' pieces) or null, inside: Float32Array (INSIDE_FLOATS each) or null, sig: a number that changes
- * when they do (0 none) }.
+ * Float32Array (PIN_FLOATS each: the mouths' pins, the floor pins and the fill lines' points) or null, fills:
+ * Float32Array (FILL_FLOATS each: the fill lines' pieces) or null, inside: Float32Array (INSIDE_FLOATS each) or null,
+ * sig: a number that changes when they do (0 none) }.
  * @param runs    the tile's tunnel runs (tunnels/runs.js), each end with its `pin` (where its line runs out of the
- *                portal: the line, the metres along it there, which way it runs out) and the ways `over` it
- * @param floors  [{ lon, lat, half, collar, over, side, fill }] (tunnels.js: each placed portal, the tunnel's
- *                half-width there to its walls' outer faces, metres its tube runs on out of it, the ways
- *                crossing over it to hold ([{ lon, lat, hold, z }], fit.js), its walls' half-width about the bore's
- *                middle, and the ground filled in over a short tube from it (fit.js fillOver))
+ *                portal: its place in the block's units, the line, the metres along it there, which way it runs out)
+ *                and the ways `over` it
+ * @param floors  [{ lon, lat, height, rise, outX, outY, half, collar, over, side, fill }] (tunnels.js: each placed
+ *                portal, its floor and that floor's rise a metre out, its way out east and north, the tunnel's
+ *                half-width there to its walls' outer faces, metres its tube runs on out of it, the ways crossing over
+ *                it to hold ([{ lon, lat, hold, z }], fit.js), its walls' half-width about the bore's middle, and the
+ *                ground filled in over a short tube from it (fit.js fillOver))
  * @param tile    the block's tile { z, x, y, extent, mpu (metres a unit) }: its units
  */
 export function portalPinsFor(runs, floors, tile = { z: 0, x: 0, y: 0, extent: 0, mpu: 1 }) {
@@ -135,6 +152,14 @@ export function portalPinsFor(runs, floors, tile = { z: 0, x: 0, y: 0, extent: 0
       // crossing over its mouth), the road's metres up to there are in the tube.
       const collar = Math.max(0, best.collar ?? 0);
       if (collar > 0) inTube(pin.line, pin.s, pin.s + pin.dir * collar);
+      // Its way meets the floor at the mouth (see the top): pinned there, the ground beyond it (a bridge's deck's side).
+      if (Number.isFinite(best.height)) {
+        const rise = Math.max(-RISE_MOST, Math.min(RISE_MOST, best.rise ?? 0)), z = pinnedRoadAt(best.height, rise, collar);
+        const px = pin.x + ((best.outX ?? 0) * collar) / mpu, py = pin.y - ((best.outY ?? 0) * collar) / mpu, ps = pin.s + pin.dir * collar;
+        out.push(px, py, ps, z, pin.dir * rise, pin.line, pin.dir);
+        h = Math.imul(h ^ (pin.line * 31 + Math.round(ps * 2)), 16777619);
+        h = Math.imul(h ^ Math.round(z * 10), 16777619);
+      }
       // (A road's stretch under another way with no tunnel in the data, built as one: in its tube, 5.18p.)
       if (run.implied && !inRuns.has(run)) {
         inRuns.add(run);

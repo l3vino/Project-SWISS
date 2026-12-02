@@ -18,9 +18,10 @@
  * portal's grid of the ground as drawn (5.18u: tunnels/clips.js, in a storage
  * buffer of CLIP_SLOTS grids, each kept in its slot while it is drawn) is drawn
  * by fsClip, which leaves out what of it stands over the ground (fsMeet does
- * too). The rest bind an empty slot and are drawn by fs, which discards
- * nothing (a discard in a pipeline costs all its pixels their early depth
- * test).
+ * too), and its lining's end round each mouth after the meshes (5.18v,
+ * clips.js ringMesh: small meshes of their own, with their tube's slot). The
+ * rest bind an empty slot and are drawn by fs, which discards nothing (a
+ * discard in a pipeline costs all its pixels their early depth test).
  */
 
 import { DEPTH_FORMAT } from '../gpu.js';
@@ -320,6 +321,22 @@ export class TunnelsPass {
         pass.setVertexBuffer(0, m.vbuf);
         pass.setIndexBuffer(m.ibuf, 'uint32');
         pass.drawIndexed(m.indexCount);
+      }
+    }
+    // Their linings' ends round their mouths (5.18v, view.js #ring: with their tube's slot; fs, nothing left out).
+    let ringsSet = false;
+    for (let i = 0; i < this.draws.length; i++) {
+      const rings = this.draws[i].tube?.rings;
+      if (!rings) continue;
+      for (const r of rings) {
+        if (!r) continue;
+        if (!ringsSet) { pass.setPipeline(this.pipeline); ringsSet = true; }
+        offsets[0] = i * SLOT_STRIDE;
+        offsets[1] = 0;
+        pass.setBindGroup(1, this.slots, offsets);
+        pass.setVertexBuffer(0, r.vbuf);
+        pass.setIndexBuffer(r.ibuf, 'uint32');
+        pass.drawIndexed(r.indexCount);
       }
     }
     pass.end();

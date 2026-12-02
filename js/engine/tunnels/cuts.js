@@ -56,8 +56,13 @@ const CUT_REACH = 0.5;
 /* Metres of ground over the vault from which on nothing reaches into the bore. */
 const DEEP = 30;
 /* Point flags: deep under the ground; beyond a portal (the collar and CUT_PAST out of it); the end of a portal's first
- * piece, kept (thin). */
-const FLAG_DEEP = 1, FLAG_BEYOND = 2, FLAG_END = 4;
+ * piece, kept (thin); where the terrain's bore runs on MOUTH_PAST past the tube's mouth (5.18v: that piece of it cuts
+ * the ground only from STRIP_FROM over the floor up, cutsInFrame). */
+const FLAG_DEEP = 1, FLAG_BEYOND = 2, FLAG_END = 4, FLAG_MOUTH = 8;
+/* Metres over the floor from which the bore's piece MOUTH_PAST past a tube's mouth cuts the ground (5.18v: it cut from
+ * under the floor, and between the tube's floor and the way out of it lay a slit 0.4 m long with nothing in it, the
+ * open track left out over it too; the step it is for, a line of ground ending square, stands over the floor). */
+export const STRIP_FROM = 0.3;
 /* Metres a portal's first piece runs in, the way the mesh's first ring there faces (along its line's first stretch,
  * tunnel.c): the terrain's bore ends on the portal's own plane (5.18m: the first piece ran 14 m in along the bore's
  * middle, which drifts right there, turned 0.78° against it; at the Ceneri base tunnel's north portal the cut began
@@ -94,14 +99,15 @@ export function boreCut(mp, sec, ends, coverAt = null) {
   // terrain's bore runs on to MOUTH_PAST past the collar, a point of its own, kept (5.18o: it stopped at the portal as
   // mapped, and where the tube runs on out of it under a way crossing over its mouth, fit.js, the ground stood in the
   // tube's last 4 m by the Ceneri north portal, seen through the mouth and walked through; 5.18p: and past the mouth,
-  // over the step the ground filled in over a short tube ends in). `first`: end 0's (the points run from it in).
+  // over the step the ground filled in over a short tube ends in), and one at the mouth itself, so that piece is its
+  // own (STRIP_FROM). `first`: end 0's (the points run from it in).
   const beyond = (k, end, first) => {
     if (end.type !== MESH_END.PORTAL) return;
     const o = k * POINT_DOUBLES, [lon, lat] = middle(k), collar = Math.max(0, end.collar ?? 0);
     const at = (d, flag) => put(lon + (end.dirX * d) / metresLon(lat), lat + (end.dirY * d) / M_LAT, p[o + 2] + (end.rise ?? 0) * d, p[o + 8], flag);
-    if (!first) at(collar + MOUTH_PAST, FLAG_END);
+    if (!first) { if (collar > 0.01) at(collar, FLAG_END); at(collar + MOUTH_PAST, FLAG_END | FLAG_MOUTH); }
     at(collar + CUT_PAST, FLAG_BEYOND);
-    if (first) at(collar + MOUTH_PAST, FLAG_END);
+    if (first) { at(collar + MOUTH_PAST, FLAG_END | FLAG_MOUTH); if (collar > 0.01) at(collar, FLAG_END); }
   };
   // A portal's first piece: END_PIECE in from its middle along its line's first stretch, its floor and width as the
   // mesh has them there.
@@ -292,8 +298,10 @@ export function cutsInFrame(cuts, frame, lo, size, terrain, out = []) {
       if (Math.min(a[2], b[2]) - MARGIN > lo[2] + size[2] || Math.max(a[2], b[2]) + top < lo[2]) continue;
       // The terrain's bore ends exactly at its first and last points; its pieces carry the headroom the tube needs
       // where the others carry its walkways' height (terrain.wgsl inBore: ground lying gently over the tube that high
-      // stays as its roof, 5.18u).
-      pushPiece(out, cut, pa, pb, a, b, terrain && i - 1 === first, terrain && i === last, false, terrain ? cut.clear ?? 0 : cut.kerb);
+      // stays as its roof, 5.18u), and where the floor's half-width between the walkways goes (unused there), the
+      // height they cut the ground from: STRIP_FROM for the piece past a mouth (5.18v), else 0 (from under the floor).
+      const strip = terrain ? ((f[i - 1] | f[i]) & FLAG_MOUTH ? STRIP_FROM : 0) : null;
+      pushPiece(out, cut, pa, pb, a, b, terrain && i - 1 === first, terrain && i === last, false, terrain ? cut.clear ?? 0 : cut.kerb, strip);
     }
     // Its open approaches' floors (the terrain's only).
     for (const ap of terrain ? cut.aprons ?? [] : []) {
@@ -318,12 +326,13 @@ export function cutsInFrame(cuts, frame, lo, size, terrain, out = []) {
 const MARGIN = 0.5;
 
 /* A piece (bore.wgsl Cut) from point pa to point pb of a cut's points, its ends a and b already in the frame: their
- * outlines; endA, endB: the bore ends there (a negative top); `kerb` its kerb field (the terrain's: the headroom). */
-function pushPiece(out, cut, pa, pb, a, b, endA, endB, main = false, kerb = cut.kerb) {
+ * outlines; endA, endB: the bore ends there (a negative top); `kerb` its kerb field (the terrain's: the headroom);
+ * `inner` in place of its floor's half-width at both ends where given (the terrain's: the height it cuts from). */
+function pushPiece(out, cut, pa, pb, a, b, endA, endB, main = false, kerb = cut.kerb, inner = null) {
   const p = cut.points;
   out.push(a[0], a[1], a[2], p[pa + 3], b[0], b[1], b[2], p[pb + 3],
     (endA ? -1 : 1) * p[pa + 4], p[pa + 5], p[pa + 6], p[pa + 7], (endB ? -1 : 1) * p[pb + 4], p[pb + 5], p[pb + 6], p[pb + 7],
-    p[pa + 8], p[pb + 8], kerb, main ? -1 - cut.lowR : cut.lowR);
+    inner ?? p[pa + 8], inner ?? p[pb + 8], kerb, main ? -1 - cut.lowR : cut.lowR);
 }
 
 /* Whether bore A opens into bore B: one of A's JOIN ends lies within B's reach (its pieces' half-width and a metre of

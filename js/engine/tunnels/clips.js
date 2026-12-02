@@ -1,13 +1,17 @@
 /* clips.js — what of a tube near its portals would stand in the open, from the ground as drawn (5.18u: on the render
- * thread, which has that ground; passes/tunnels.js hands it to tunnel.wgsl, tOverGround).
+ * thread, which has that ground; passes/tunnels.js hands it to tunnel.wgsl, tOverGround), and the lining's end standing
+ * out of the hillside round its mouth (5.18v: ringMesh).
  *
  * His words on 5.18t: "don't ever do ANY walls, NEVER. just put the whole in", "A tunnel is just essentially air that
  * goes through a mountain"; asked whether the hillside round a portal should stay as it is, with just the hole: "Yes,
  * no cut". So a tube is the hole: the terrain is opened along it (cuts.js), nothing is dug in front of it, and where
  * the hillside over its mouth is lower than its vault (a portal mapped where the slope is thin over it, a mouth run out
- * to where the floor meets the ground: fit.js), what of the tube stands over the ground is not drawn: the hole's own
- * sides, under the ground, are all of it that shows there. (5.18t took away the collar's concrete over such a vault and
- * left the vault itself standing in the open, a grey dome through which its inside showed.)
+ * to where the floor meets the ground: fit.js), what of the tube stands over the ground is not drawn. (5.18t took away
+ * the collar's concrete over such a vault and left the vault itself standing in the open, a grey dome through which
+ * its inside showed.) On 5.18u: "put kind of a tunnel wall that you can see when tunnel starts/ends", and asked how,
+ * "ring sticking out": the tube's lining ends RING_OUT out of the ground, cut along it (the ground pushed out by that
+ * here, pushGrid, which the tube is drawn up to), and its end and outer side are drawn there (ringMesh), round its walls
+ * and vault: no face round it, no wing walls.
  *
  * Per portal, the ground as drawn over the floor on a grid in the tube's own terms: rows CLIP_STEP metres apart along
  * it, from just past its mouth in until the ground stays over its vault (CLIP_CLEAR over its crown at every column for
@@ -20,12 +24,14 @@
  * again only once the ground drawn under it has changed (the tiles drawn at its corners and middle, as indexed: the
  * view's detail, a tile cut again) or its tube was placed again (a new copy). Where the ground drawn there is not all
  * indexed yet (or lies too far from the camera to be), its tiles are asked for, and the grid it had stays meanwhile:
- * at first one made from the bare ground along its axis as its fit found it (axisGrid).
+ * at first one made from the bare ground along its axis as its fit found it (axisGrid: no ring from that).
  */
 
+import { geodeticToEcef, enuBasis } from '../../core/math.js';
 import { TUBE_END, TUBE_POINT } from './groups.js';
-import { spineOf } from './mesh.js';
+import { spineOf, boreWide } from './mesh.js';
 import { AXIS_OUT } from './fit.js';
+import { vaultUp, MATERIAL } from './sections.js';
 
 /* Rows: metres apart, at most so many; metres out past the mouth the first lies. Columns: metres apart at most, at most
  * so many (odd: one over the middle), metres past the tube's widest the outer ones lie. The ground stays over the
@@ -34,12 +40,25 @@ export const CLIP_STEP = 0.5, CLIP_ROWS = 64, CLIP_COLS = 17, CLIP_FLOATS = CLIP
 const CLIP_OUT = 0.5, CLIP_ACROSS = 0.75, CLIP_PAST = 0.5, CLIP_CLEAR = 1, CLIP_RUN = 3;
 /* Milliseconds a run may take; metres in the places a grid is stamped by reach. */
 const CLIP_MS = 2, CLIP_STAMP_IN = 12;
+/* tunnel.wgsl CLIP_SLACK: metres a pixel may stand over the grid's ground and still be drawn. */
+const CLIP_SLACK = 0.1;
+/* The lining's end (5.18v): metres it stands out of the ground (up from it, and out of a face along the tube: a row of
+ * the grid); its thickness, the tube's roof's (fit.js collarWidth) within these; rows along its outer side. Where the
+ * ground over the tube is its roof (it lies the tube's headroom and ROOF_UNDER over the floor and under ROOF_SLOPE:
+ * terrain.wgsl roofOver, ROOF_STEEP), no lining stands out of it. */
+export const RING_OUT = 0.5;
+const RING_LEAST = 0.3, RING_MOST = 0.8, RING_STEPS = 4;
+const ROOF_UNDER = 0.5, ROOF_SLOPE = Math.tan((20 * Math.PI) / 180);
+/* Bytes a vertex (passes/tunnels.js TUNNEL_VERTEX_LAYOUT, tunnel.c put_vertex). */
+const STRIDE = 52;
 
 /**
  * Portal e's grid of the ground over the floor of a placed tube (placed.js PlacedTube): { d0 (metres in from the
  * portal of its first row: out of it negative), step, rows, c0 (metres right of the bore's middle of its first column),
- * cStep, cols, values: Float32Array (rows × cols, row by row: the ground less the floor, metres) }, or null where the
- * ground at one of its places is not known (that place handed to `missing`).
+ * cStep, cols, values: Float32Array (rows × cols, row by row: what the tube is drawn up to, metres over the floor: the
+ * ground pushed out by its lining's end, pushGrid), ground (the same of the ground itself), roof (Uint8Array: 1 where the
+ * ground is the tube's roof) }, or null where the ground at one of its places is not known (that place handed to
+ * `missing`).
  * @param groundAt  (lon, lat) => the ground as drawn there, or null
  * @param missing   (lon, lat) => told the first place whose ground is not known, or null
  */
@@ -52,7 +71,7 @@ export function clipGrid(t, e, groundAt, missing = null) {
   // Out of the portal: from the bore's middle at its end along its way out, the floor rising as its approach does.
   const sEnd = e ? L : 0, mouth = frameOf(spine, n, sEnd, { k: at.k }), floorEnd = t.floorAt(sEnd);
   const outX = end.dirX, outY = end.dirY, rX = e ? end.dirY : -end.dirY, rY = e ? -end.dirX : end.dirX;
-  const values = new Float32Array(most * cols), top = f.crown + CLIP_CLEAR;
+  const ground = new Float32Array(most * cols), top = f.crown + CLIP_CLEAR;
   let rows = 0, over = 0;
   for (let i = 0; i < most; i++) {
     const d = d0 + i * CLIP_STEP, s = e ? L - d : d;
@@ -64,7 +83,7 @@ export function clipGrid(t, e, groundAt, missing = null) {
       const c = c0 + j * cStep, lon = q[0] + (q[3] * c) / q[2], lat = q[1] + (q[4] * c) / 111132;
       const g = groundAt(lon, lat);
       if (g === null || !Number.isFinite(g)) { missing?.(lon, lat); return null; }
-      values[i * cols + j] = g - floor;
+      ground[i * cols + j] = g - floor;
       if (g - floor < top) all = false;
     }
     rows = i + 1;
@@ -72,20 +91,47 @@ export function clipGrid(t, e, groundAt, missing = null) {
     if (over >= CLIP_RUN && rows >= 2) break;
   }
   if (rows < 2) return null;
-  return { d0, step: CLIP_STEP, rows, c0, cStep, cols, values: rows < most ? values.slice(0, rows * cols) : values };
+  const g = rows < most ? ground.slice(0, rows * cols) : ground;
+  const { values, roof } = pushGrid(g, rows, cols, CLIP_STEP, cStep, t.clear ?? 0);
+  return { d0, step: CLIP_STEP, rows, c0, cStep, cols, values, ground: g, roof };
+}
+
+/* What the tube is drawn up to over a grid's ground (5.18v): the ground pushed out by the lining's end, RING_OUT over
+ * it and as high as the ground a row further in (a face's: the lining standing that far out of it); the ground itself
+ * where it is the tube's roof (see RING_OUT) and on in past that (the lining goes on under it: no end of it stands
+ * out of the hill behind, ringMesh). { values, roof } as clipGrid's. */
+function pushGrid(G, rows, cols, step, cStep, clear) {
+  const values = new Float32Array(G.length), roof = new Uint8Array(G.length);
+  for (let i = 0; i < rows; i++) {
+    const i0 = Math.max(0, i - 1), i1 = Math.min(rows - 1, i + 1);
+    for (let j = 0; j < cols; j++) {
+      const j0 = Math.max(0, j - 1), j1 = Math.min(cols - 1, j + 1), k = i * cols + j, g = G[k];
+      const gd = (G[i1 * cols + j] - G[i0 * cols + j]) / ((i1 - i0) * step), gc = (G[i * cols + j1] - G[i * cols + j0]) / ((j1 - j0) * cStep);
+      roof[k] = clear > 0 && g >= clear + ROOF_UNDER && Math.hypot(gd, gc) <= ROOF_SLOPE ? 1 : 0;
+    }
+  }
+  for (let j = 0; j < cols; j++) {
+    let roofed = false;
+    for (let i = 0; i < rows; i++) {
+      const k = i * cols + j, g = G[k];
+      roofed ||= roof[k] === 1;
+      values[k] = roofed ? g : Math.max(g + RING_OUT, i + 1 < rows ? G[k + cols] : g + RING_OUT);
+    }
+  }
+  return { values, roof };
 }
 
 /**
  * Portal e's grid from the ground along its axis as its fit found it (placed.js: the bare ground over its middle, a
  * metre apart from AXIS_OUT out; one column, the whole width), until the ground as drawn there is known; null where
- * it has none. Ground not known stands over everything.
+ * it has none. Ground not known stands over everything. No lining stands out from it (`coarse`).
  */
 export function axisGrid(t, e) {
   const f = t.fit[e], a = f?.axis;
   if (!a || a.length < 2) return null;
   const W = (f.side || f.half) + CLIP_PAST, rows = a.length, values = new Float32Array(rows * 2);
   for (let i = 0; i < rows; i++) values[2 * i] = values[2 * i + 1] = Number.isFinite(a[i]) ? a[i] : 1e4;
-  return { d0: -AXIS_OUT, step: 1, rows, c0: -W, cStep: 2 * W, cols: 2, values, coarse: true };
+  return { d0: -AXIS_OUT, step: 1, rows, c0: -W, cStep: 2 * W, cols: 2, values, ground: values, roof: null, coarse: true };
 }
 
 /* The bore's middle at s along a spine (TUBE_POINT doubles a point) and the way right of it there: [lon, lat, metres a
@@ -102,6 +148,156 @@ function frameOf(p, n, s, at) {
   const rX = dy / l, rY = -dx / l;
   return [lon + (off * rX) / m, lat + (off * rY) / 111132, m, rX, rY];
 }
+
+/* A grid's value at row r (whole) and `c` metres right of the bore's middle (linear across, as the shader). */
+function rowValue(vals, g, r, c) {
+  const cc = Math.min(Math.max((c - g.c0) / g.cStep, 0), g.cols - 1), j = Math.min(Math.floor(cc), g.cols - 2), o = r * g.cols + j;
+  return vals[o] + (vals[o + 1] - vals[o]) * (cc - j);
+}
+
+/* Metres in where a grid's `vals` (and `slack` over them) first reach `y` at `c` (between its rows), and its row there;
+ * at its last row where they do nowhere (past it the tube is drawn whole). */
+function reachOf(vals, g, c, y, slack) {
+  let before = rowValue(vals, g, 0, c) + slack;
+  if (before >= y) return { d: g.d0, r: 0 };
+  for (let r = 1; r < g.rows; r++) {
+    const v = rowValue(vals, g, r, c) + slack;
+    if (v >= y) return { d: g.d0 + g.step * (r - 1 + (y - before) / Math.max(v - before, 1e-6)), r };
+    before = v;
+  }
+  return { d: g.d0 + g.step * (g.rows - 1), r: g.rows - 1 };
+}
+
+/* The cross-section's run round the walls and vault, from the right wall's foot over to the left's (the profile's
+ * points whose edge on is a wall's, the vault's or a box's roof, and the point that edge ends at): [a, h, …]. */
+function ringRun(prof) {
+  const n = prof.length / 4, ringy = (k) => { const m = prof[((k + n) % n) * 4 + 2]; return m === MATERIAL.WALL || m === MATERIAL.VAULT || m === MATERIAL.CEILING; };
+  let k0 = -1;
+  for (let k = 0; k < n; k++) if (ringy(k) && !ringy(k - 1)) { k0 = k; break; }
+  if (k0 < 0) return null;
+  const out = [];
+  for (let i = 0; i <= n; i++) {
+    const k = (k0 + i) % n;
+    out.push(prof[k * 4], prof[k * 4 + 1]);
+    if (!ringy(k)) break;
+  }
+  return out.length >= 4 ? out : null;
+}
+
+/**
+ * The lining's end standing out of the ground round portal e of a placed tube (5.18v, see the top), from its grid:
+ * its end face along where the tube is drawn up to (the grid's pushed ground) and its outer side from there in to where
+ * the ground covers that, round the cross-section's walls and vault as the mesh stretches them for the bore there
+ * (tunnel.c placed), as thick as its roof; none where the ground there is the tube's roof. { vertices: ArrayBuffer
+ * (STRIDE each, positions from the mesh's origin), indices: Uint32Array }, or null.
+ * @param origin  the tube's mesh's origin (earth-centred, metres)
+ */
+export function ringMesh(t, e, g, origin) {
+  if (!g || g.coarse || !g.ground || !t.section?.points) return null;
+  const run = ringRun(t.section.points);
+  if (!run) return null;
+  const end = t.ends[e], f = t.fit[e], L = t.length, sec = t.section;
+  const spine = t.spine ??= spineOf(t, sec.half), n = spine.length / TUBE_POINT, o = e ? (n - 1) * TUBE_POINT : 0;
+  const wide = boreWide(sec.half, spine[o + 4], sec.low?.half ?? 0), up = vaultUp(wide), off = spine[o + 3];
+  const T = Math.min(RING_MOST, Math.max(RING_LEAST, t.collarWidth || RING_MOST));
+  // Its points as drawn (across from the bore's middle, up from the floor) and their outward normals (the loop runs
+  // counter-clockwise seen along the tube: outward is to the right of the way round it).
+  const K = run.length / 2, P = [];
+  for (let k = 0; k < K; k++) {
+    const a = run[2 * k], h = run[2 * k + 1];
+    P.push([a * wide, h > sec.spring ? sec.spring + (h - sec.spring) * up : h]);
+  }
+  const N = P.map((_, k) => {
+    const a = P[Math.max(0, k - 1)], b = P[Math.min(K - 1, k + 1)], dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy) || 1;
+    return [dy / l, -dx / l];
+  });
+  // Each point's end (where the tube is drawn up to its height) and how far in its outer side stands out of the ground.
+  const collar = Math.max(0, f.collar ?? 0);
+  const ends = P.map(([c, y], k) => {
+    const r = reachOf(g.values, g, c, y, CLIP_SLACK);
+    // (None where the ground is the tube's roof before the point's end: the lining goes on under it, and the vault
+    // over a roof met by the hill behind it is no mouth.)
+    const j = Math.min(g.cols - 1, Math.max(0, Math.round((c - g.c0) / g.cStep)));
+    if (g.roof) for (let i = 0; i <= r.r; i++) if (g.roof[i * g.cols + j]) return null;
+    const d = Math.max(-collar, r.d), cq = c + T * N[k][0], yq = y + T * N[k][1];
+    const u = reachOf(g.ground, g, cq, yq, 0);
+    return { d, under: Math.max(d, u.d), cq, yq };
+  });
+  // Places in the world: d metres in from the portal, c right of the bore's middle, y over the floor.
+  const sEnd = e ? L : 0, at = { k: e ? n - 2 : 0 }, mouth = frameOf(spine, n, sEnd, { k: at.k }), floorEnd = t.floorAt(sEnd);
+  const rX = e ? end.dirY : -end.dirY, rY = e ? -end.dirX : end.dirX;
+  const E = new Float64Array(3), Nn = new Float64Array(3), U = new Float64Array(3), q3 = new Float64Array(3);
+  const place = (d, c, y) => {
+    const s = e ? L - d : d;
+    const q = d < 0 ? [mouth[0] - (end.dirX * d) / mouth[2], mouth[1] - (end.dirY * d) / 111132, mouth[2], rX, rY] : frameOf(spine, n, Math.min(L, Math.max(0, s)), at);
+    const lon = q[0] + (q[3] * c) / q[2], lat = q[1] + (q[4] * c) / 111132;
+    const floor = d < 0 ? floorEnd - f.rise * d : t.floorAt(s);
+    geodeticToEcef(lon, lat, floor + y, q3);
+    enuBasis(lon, lat, E, Nn, U);
+    const right = [E[0] * q[3] + Nn[0] * q[4], E[1] * q[3] + Nn[1] * q[4], E[2] * q[3] + Nn[2] * q[4]];
+    return { p: [q3[0] - origin[0], q3[1] - origin[1], q3[2] - origin[2]], right, up: [U[0], U[1], U[2]], s,
+      out: [E[0] * end.dirX + Nn[0] * end.dirY, E[1] * end.dirX + Nn[1] * end.dirY, E[2] * end.dirX + Nn[2] * end.dirY] };
+  };
+  const verts = [], idx = [];
+  const along = (pl) => (e ? pl.out : [-pl.out[0], -pl.out[1], -pl.out[2]]);
+  const vertex = (pl, nrm, c, y) => { verts.push({ p: pl.p, n: nrm, s: pl.s, a: c + off, h: y, way: along(pl) }); return verts.length - 1; };
+  // A quad facing `nrm` (its corners round it either way: turned to face it, as tunnel.c quad); its triangles of no
+  // area left out (where an outer side has no length at one of its points).
+  const turn = (A, B, C) => cross(sub(verts[B].p, verts[A].p), sub(verts[C].p, verts[A].p));
+  const area = (A, B, C) => { const c = turn(A, B, C); return Math.hypot(c[0], c[1], c[2]); };
+  const quad = (A, B, C, D, nrm) => {
+    const way = area(A, B, C) > 1e-9 ? turn(A, B, C) : turn(A, C, D);
+    if (dot(way, nrm) < 0) { const x = B; B = D; D = x; }
+    if (area(A, B, C) > 1e-9) idx.push(A, B, C);
+    if (area(A, C, D) > 1e-9) idx.push(A, C, D);
+  };
+  for (let k = 0; k + 1 < K; k++) {
+    const r0 = ends[k], r1 = ends[k + 1];
+    if (!r0 || !r1) continue;
+    const [c0, y0] = P[k], [c1, y1] = P[k + 1];
+    // Its end face: from the inner side to the outer one at each point's end, facing out of the tube (and up).
+    const a0 = place(r0.d, c0, y0), b0 = place(r0.d, r0.cq, r0.yq), a1 = place(r1.d, c1, y1), b1 = place(r1.d, r1.cq, r1.yq);
+    const fc = cross(sub(b0.p, a0.p), sub(a1.p, a0.p));
+    if (Math.hypot(fc[0], fc[1], fc[2]) > 1e-6) {
+      const fn = unit(fc), want = add(a0.out, a0.up);
+      const nf = dot(fn, want) < 0 ? [-fn[0], -fn[1], -fn[2]] : fn;
+      quad(vertex(a0, nf, c0, y0), vertex(b0, nf, r0.cq, r0.yq), vertex(b1, nf, r1.cq, r1.yq), vertex(a1, nf, c1, y1), nf);
+    }
+    // Its outer side, from there in to where the ground covers it.
+    if (r0.under - r0.d < 0.01 && r1.under - r1.d < 0.01) continue;
+    let prev = null;
+    for (let i = 0; i <= RING_STEPS; i++) {
+      const tt = i / RING_STEPS, p0 = place(r0.d + tt * (r0.under - r0.d), r0.cq, r0.yq), p1 = place(r1.d + tt * (r1.under - r1.d), r1.cq, r1.yq);
+      const n0 = unit(add(scale(p0.right, N[k][0]), scale(p0.up, N[k][1]))), n1 = unit(add(scale(p1.right, N[k + 1][0]), scale(p1.up, N[k + 1][1])));
+      const row = [vertex(p0, n0, r0.cq, r0.yq), vertex(p1, n1, r1.cq, r1.yq)];
+      if (prev) quad(prev[0], row[0], row[1], prev[1], unit(add(n0, n1)));
+      prev = row;
+    }
+  }
+  if (!idx.length) return null;
+  // Into the vertex layout (tunnel.c put_vertex: the material in the normal's w, the bore's middle and width).
+  const buf = new ArrayBuffer(verts.length * STRIDE), dv = new DataView(buf);
+  verts.forEach((v, i) => {
+    const b = i * STRIDE;
+    dv.setFloat32(b, v.p[0], true); dv.setFloat32(b + 4, v.p[1], true); dv.setFloat32(b + 8, v.p[2], true);
+    dv.setInt16(b + 12, snorm(v.n[0]), true); dv.setInt16(b + 14, snorm(v.n[1]), true); dv.setInt16(b + 16, snorm(v.n[2]), true);
+    dv.setInt16(b + 18, MATERIAL.COLLAR, true);
+    dv.setFloat32(b + 20, v.s, true); dv.setFloat32(b + 24, v.a, true); dv.setFloat32(b + 28, v.h, true);
+    dv.setFloat32(b + 32, 0, true); dv.setFloat32(b + 36, 0, true);
+    dv.setInt16(b + 40, snorm(v.way[0]), true); dv.setInt16(b + 42, snorm(v.way[1]), true); dv.setInt16(b + 44, snorm(v.way[2]), true);
+    dv.setInt16(b + 46, 0, true);
+    dv.setInt16(b + 48, snorm(off / 64), true); dv.setInt16(b + 50, snorm((wide - 1) / 16), true);
+  });
+  return { vertices: buf, indices: Uint32Array.from(idx) };
+}
+
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+const scale = (a, k) => [a[0] * k, a[1] * k, a[2] * k];
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const unit = (a) => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+const snorm = (v) => Math.round(Math.max(-1, Math.min(1, v)) * 32767);
 
 /* The places a portal's grid is stamped by (the ground drawn there): its corners at the mouth and CLIP_STAMP_IN metres
  * in, and its middle half-way. */
@@ -122,8 +318,9 @@ export class TubeClips {
    * @param drawnGround  (lon, lat) => the ground as drawn there, or null where the tile drawn there is not indexed
    * @param drawnEntry   (lon, lat) => the ground's index of the tile drawn there (terrain/ground.js), or null
    * @param wantDrawn    (lon, lat) => the tile drawn there asked to be indexed
+   * @param made         (tube, end, grid) => told each grid made from the ground as drawn (its ring: view.js), or null
    */
-  run(tubes, { drawnGround, drawnEntry, wantDrawn }) {
+  run(tubes, { drawnGround, drawnEntry, wantDrawn }, made = null) {
     const start = performance.now(), n = tubes.length;
     for (let k = 0; k < n; k++) {
       const t = tubes[((this.next ?? 0) + k) % n];
@@ -141,6 +338,7 @@ export class TubeClips {
         if (!grid) { for (const [lon, lat] of places) wantDrawn(lon, lat); continue; }
         t.clips[e] = grid;
         t.clipStamp[e] = stamp;
+        made?.(t, e, grid);
       }
       if (performance.now() - start > CLIP_MS) { this.next = ((this.next ?? 0) + k + 1) % n; return; }
     }

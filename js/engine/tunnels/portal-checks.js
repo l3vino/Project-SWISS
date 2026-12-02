@@ -3,13 +3,14 @@
  *
  * Every LIFT_EVERY frames, for the tubes placed (their copies: placed.js) in turn, CHECK_MS at a time, each portal's
  * floor against the road in front of it as drawn (align). The floor is placed from the ground before any road was cut
- * into it (tunnels.js #portalFloor), and the road in front keeps its own level (5.18u: nothing pins it to the floor
- * any more); where a more important road's level width reaches over the portal's front (a road passing right in front
- * of it), that level holds the ground there (shape.c: the most important level width wins), and the floor would stand
- * under or over it: a step at the mouth the walker cannot take. Where the ground right in front of the tube's mouth
- * (its collar out of the portal) as drawn stands level across the way out and more than LIFT_TOL off the floor there,
- * the floor takes that height. (Not where a way crosses over the mouth, 5.18o: that way's level and the ground filled
- * in over the tube stand right behind where the road in front starts.)
+ * into it (tunnels.js #portalFloor), and the way out of the portal is pinned to it at the tube's mouth (5.18v:
+ * vector/portals.js, eased as at a bridge's deck); where a more important road's level width reaches over the
+ * portal's front (a road passing right in front of it), that level holds the ground there (shape.c: the most
+ * important level width wins), and the floor would stand under or over it: a step at the mouth the walker cannot
+ * take. Where the ground right in front of the tube's mouth (its collar out of the portal) as drawn stands level
+ * across the way out and more than LIFT_TOL off the height the pin gives it, the floor takes that height. (Not where a
+ * way crosses over the mouth, 5.18o: that way's level and the ground filled in over the tube stand right behind where
+ * the road in front starts.)
  *
  * Each finding is a correction for the tunnels' thread ({ key, sig, end, portal, lift, tries }), which places the tube
  * again with it if it is still placed as the copy says (its signature, the tries): a new mesh, a new copy, and then
@@ -19,6 +20,7 @@
  */
 
 import { TUBE_END, TUBE_POINT } from './groups.js';
+import { pinnedRoadAt } from '../vector/portals.js';
 
 /* Frames between the checks (render.js), and the milliseconds a check may take: the tubes are gone through in turn
  * from where the last one stopped (5.18f: all of them at once, while the ground was loading, took the render thread
@@ -71,8 +73,7 @@ export class PortalChecks {
           const lon = end.lon + (ox * d + oy * c) / m, lat = end.lat + (oy * d - ox * c) / 111132;
           const g = shapedAt(lon, lat) ? groundAt(lon, lat) : null;
           if (g === null) { known = false; break; }
-          // (Out of the portal the floor rises as its approach does.)
-          const off = g - (floor + f.rise * d);
+          const off = g - pinnedRoadAt(floor, f.rise, d);
           if (off < lo) lo = off;
           if (off > hi) hi = off;
           sum += off;

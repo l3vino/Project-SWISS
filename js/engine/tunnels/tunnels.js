@@ -1355,11 +1355,13 @@ export class TunnelSet {
     for (const m of this.meshes) { m.cutIndex = m.cut ? this.cuts.indexOf(m.cut) : -1; m.meet = null; }
     this.stats.meets = this.meets.reduce((n, list) => n + list.length, 0) / 2;
     // Each portal, for the roads running into it (vector/portals.js): told to the road tiles when it changes. Its place
-    // and half-width (which roads run out of it), how far its tube runs on out of it (their metres in it), the ways
+    // and half-width (which roads run out of it), its floor, that floor's rise out of it and its way out (the way out of
+    // it pinned to the floor at its mouth, 5.18v), how far its tube runs on out of it (their metres in it), the ways
     // crossing over it to hold over its top (5.18n), its walls' half-width and the ground filled in over a short tube
     // (5.18o).
     const floors = this.portals.map((q) => ({
-      lon: q.lon, lat: q.lat, half: q.mouth, collar: q.collar, over: q.over, side: q.side, fill: q.fill,
+      lon: q.lon, lat: q.lat, height: q.h, rise: q.rise, outX: -q.dirX, outY: -q.dirY, half: q.mouth, collar: q.collar,
+      over: q.over, side: q.side, fill: q.fill,
     }));
     const sig = floors.map(floorKey).join('|');
     const changed = sig !== this.floorSig;

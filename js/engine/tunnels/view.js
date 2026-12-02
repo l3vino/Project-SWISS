@@ -18,7 +18,7 @@ import { enuBasis } from '../../core/math.js';
 import { meetsInFrame } from './cuts.js';
 import { PlacedTube, TubeQuery } from './placed.js';
 import { PortalChecks } from './portal-checks.js';
-import { TubeClips } from './clips.js';
+import { TubeClips, ringMesh } from './clips.js';
 
 /* The eye in a tunnel (5.18b): the lamps' light against daylight on level ground (passes/tunnels.js hands it to
  * tunnel.wgsl, which dims them by it: from daylight a tunnel is dark inside), and how fast the eye adapts, in
@@ -111,14 +111,30 @@ export class TunnelView {
 
   /**
    * The portals checked against the ground as drawn (portal-checks.js; what is found goes to the thread), and what of
-   * each tube near them stands over it (clips.js: each tube's `clips`, which the pass hands to the shader).
+   * each tube near them stands over it (clips.js: each tube's `clips`, which the pass hands to the shader) with its
+   * lining's end standing out of the ground round its mouths (5.18v: each tube's `rings`, drawn by the pass).
    * @param ground  { groundAt, shapedAt } (portal-checks.js run) and { drawnGround, drawnEntry, wantDrawn } (clips.js run)
    */
   checkPortals(ground) {
     if (!this.enabled || !this.query.tubes.length) return;
     const corrections = this.checks.run(this.query.tubes, ground);
     if (corrections.length) this.thread.send('checks', { corrections });
-    this.clips.run(this.query.tubes, ground);
+    this.clips.run(this.query.tubes, ground, (t, e, grid) => this.#ring(t, e, grid));
+  }
+
+  /* A tube's lining's end round portal e, from the grid made there (clips.js ringMesh): its buffers, the old ones
+   * gone. */
+  #ring(t, e, grid) {
+    const rings = (t.rings ??= [null, null]);
+    freeRing(rings[e]);
+    rings[e] = null;
+    const m = t.mesh, r = m ? ringMesh(t, e, grid, m.origin) : null;
+    if (!r) return;
+    const vbuf = this.device.createBuffer({ label: 'tunnel-ring-vertices', size: r.vertices.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+    const ibuf = this.device.createBuffer({ label: 'tunnel-ring-indices', size: r.indices.byteLength, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
+    this.device.queue.writeBuffer(vbuf, 0, r.vertices);
+    this.device.queue.writeBuffer(ibuf, 0, r.indices);
+    rings[e] = { vbuf, ibuf, indexCount: r.indices.length };
   }
 
   /* ---- the bodies ------------------------------------------------------------------------------------------------ */
@@ -184,7 +200,7 @@ export class TunnelView {
    * The tunnels for the probe: the thread's report of its tubes (tunnels.js report), with what only this thread
    * knows: whether the camera is in its mesh, what of it near each portal stands over the ground as drawn (clips.js:
    * the grid's rows, columns and reach, whether it is the fit's coarse one, how many of its places stand under the
-   * vault); the portals; the bore the camera is in.
+   * vault and how many are its roof) and its lining's ends (their triangles); the portals; the bore the camera is in.
    * @param camera    { lon, lat, height }
    */
   async report(camera) {
@@ -198,7 +214,10 @@ export class TunnelView {
       if (t.mesh) t.mesh.inside = Boolean(m?.inside);
       t.clips = m ? (m.tube.clips ?? [null, null]).map((g, e) => g && {
         rows: g.rows, cols: g.cols, from: r2(g.d0), to: r2(g.d0 + (g.rows - 1) * g.step), coarse: Boolean(g.coarse),
-        open: g.values.reduce((n, v) => n + (v < (m.tube.fit[e]?.crown ?? 0) ? 1 : 0), 0) }) : null;
+        open: g.ground.reduce((n, v) => n + (v < (m.tube.fit[e]?.crown ?? 0) ? 1 : 0), 0),
+        roof: g.roof ? g.roof.reduce((n, v) => n + v, 0) : 0 }) : null;
+      // (Its lining's ends round its mouths: their triangles, 5.18v.)
+      t.rings = m ? (m.tube.rings ?? [null, null]).map((r) => (r ? r.indexCount / 3 : 0)) : null;
     }
     const b = this.boreAt(camera.lon, camera.lat, camera.height - 1.7, {});
     return {
@@ -262,6 +281,8 @@ export class TunnelView {
     m.vbuf?.destroy();
     m.ibuf?.destroy();
     m.vbuf = m.ibuf = null;
+    for (const r of m.tube?.rings ?? []) freeRing(r);
+    if (m.tube) m.tube.rings = null;
   }
 
   /* ---- to the thread --------------------------------------------------------------------------------------------- */
@@ -327,6 +348,12 @@ export class TunnelView {
       if (m && !m.inside) { m.inside = true; m.insideAt = NaN; }
     }
   }
+}
+
+/* A lining's end's buffers gone (#ring). */
+function freeRing(r) {
+  r?.vbuf.destroy();
+  r?.ibuf.destroy();
 }
 
 /* The daylight falling in at a mesh's portals where the camera is in it (its insideAt), against level ground's, as

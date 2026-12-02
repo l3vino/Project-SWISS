@@ -194,14 +194,16 @@ fn fsMasked(in : VSOut, @builtin(front_facing) front : bool) -> @location(0) vec
 
 // The ground over a tunnel's tube that stays as its roof (5.18u: a tube is the air through the hill, his words on
 // 5.18t: "A tunnel is just essentially air that goes through a mountain"): where it lies the headroom the tube needs
-// (`clear`, its kind's clearance) and ROOF_UNDER more over the floor and lies gently (its triangle tilted under
-// ROOF_STEEP's angle: not a face the tube comes out of), nothing of the ground is left out, and what of the tube stands
-// over it is not drawn (tunnel.wgsl tOverGround): the hole is what of the bore lies lower, or behind a face. (5.18u's
+// (`clear`, its kind's clearance) and ROOF_UNDER more over the floor and lies level (its triangle tilted under
+// ROOF_STEEP's angle: not the hillside the tube comes out of), nothing of the ground is left out, and what of the tube
+// stands over it is not drawn (tunnel.wgsl tOverGround): the flat ground over a short tube's too high vault. (5.18u's
 // first build opened all of the ground inside the bore: over the Ceneri base tunnel's north portal the flat ground 9 m
-// over the floor, its 22 m wide vault 15 m high, stood open, a pit onto its tracks.) `gentle`: the pixel's triangle
-// faces up within ROOF_STEEP (roofOf).
+// over the floor, its 22 m wide vault 15 m high, stood open, a pit onto its tracks.) A hillside steeper than that is
+// opened all round the tube, its lining standing out of it there (5.18v, his choice: "ring sticking out": clips.js
+// ringMesh; 5.18u kept slopes up to 55°, and the opening ended at the headroom's height on them). `gentle`: the
+// pixel's triangle faces up within ROOF_STEEP (roofOf).
 const ROOF_UNDER : f32 = 0.5;
-const ROOF_STEEP : f32 = 0.57;   // cos 55°
+const ROOF_STEEP : f32 = 0.94;   // cos 20°
 fn roofOver(h : f32, clear : f32, gentle : bool) -> bool {
   return gentle && clear > 0.0 && h >= clear + ROOF_UNDER;
 }
@@ -261,11 +263,14 @@ fn fsPortal(in : VSOut, @builtin(front_facing) front : bool) -> @location(0) vec
 // approach in front of a tube (5.17n, cuts.js addAprons: a piece with a negative kerb), within APRON_TOP of it; else 0.
 // (5.17o dug the ground over the floor out of each portal away here too: holes, the ground being a surface with
 // nothing under it.) Not the ground that is the tube's roof (roofOver: the terrain's pieces carry the headroom their
-// tube needs where the others carry its walkways' height, cuts.js cutsInFrame).
+// tube needs where the others carry its walkways' height, cuts.js cutsInFrame). The piece MOUTH_PAST past a tube's
+// mouth cuts from its low.x over the floor (cuts.js STRIP_FROM, 5.18v; the terrain's other pieces carry 0 there: from
+// FLOOR_UNDER under it), so the ground the way runs on stays between the mouth and the way out; and for the open track
+// (`track`: track.wgsl) it is no part of the bore, which it runs on up to the tube's own.
 const FLOOR_UNDER : f32 = 0.3;
 const APRON_TOP : f32 = 0.6;
 const APRON_RGB : vec3f = vec3f(0.16, 0.15, 0.13);   // ballast, a road's shoulder
-fn inBore(rel : vec3f, gentle : bool) -> u32 {
+fn inBore(rel : vec3f, gentle : bool, track : bool) -> u32 {
   let q = slotPoint(rel);
   if (q.w == 0.0) { return 0u; }
   let last = min(cutSlot.count, CUT_MOST);
@@ -274,13 +279,15 @@ fn inBore(rel : vec3f, gentle : bool) -> u32 {
     var c = cutSlot.list[i];
     let apron = c.low.z < 0.0;
     let clear = max(c.low.z, 0.0);
+    let strip = !apron && c.low.x > 0.0;
+    let lowest = select(-FLOOR_UNDER, c.low.x, strip);
     // (From under the floor all across, under the walkways too, not from under their tops beside it: 5.18m, by a
     // tube's mouth with no cutting round it any more the ground showed in slivers along the walkways' kerbs.)
     if (!apron) { c.low.z = 0.0; }
     let r = cutAt(c, q.xyz, select(0.02, 0.0, apron), 1.0, true);
     // (No early way out of the loop: one count of steps for every pixel.)
-    let inside = r.y > 0.0;
-    if (inside && !apron && r.x >= -FLOOR_UNDER && !roofOver(r.x, clear, gentle)) { found = 1u; }
+    let inside = r.y > 0.0 && !(strip && track);
+    if (inside && !apron && r.x >= lowest && !roofOver(r.x, clear, gentle)) { found = 1u; }
     if (inside && apron && r.x >= -APRON_TOP && found == 0u) { found = 2u; }
   }
   return found;
@@ -297,7 +304,7 @@ fn fsCut(in : VSOut, @builtin(front_facing) front : bool) -> @location(0) vec4f 
   let gentle = roofOf(facet, in.world);
   let quarter = select(0u, 1u, in.uv.x >= 0.5) | select(0u, 2u, in.uv.y >= 0.5);
   if (((in.mask >> quarter) & 1u) != 0u) { discard; }
-  let bore = inBore(in.rel, gentle);
+  let bore = inBore(in.rel, gentle, false);
   if (bore == 1u) { discard; }
   var seen = in;
   if (!front) { seen.normal = -in.normal; }
