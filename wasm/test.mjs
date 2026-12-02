@@ -2611,10 +2611,11 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   const clipAt = grid ? [overGround(grid, 4, 0, 2.5), overGround(grid, 4, 0, 2.7), overGround(grid, 4, 2, 3.1), overGround(grid, 4, 2, 3.3), overGround(grid, 20, 0, 6)] : [];
   // (5.18v) Its lining's end (ringMesh): round its walls and roof, its end face where the tube is drawn up to (the
   // roof's east corner 9 m in, its west one 12.6 m in, its east foot at the mouth), its outer side in to where the ground
-  // is 0.3 m over that (0.4 m out: the east corner's 11.2 m in); every face turned towards its normal, out of the tube
-  // (and up). (5.18v's fix) Its points 25 cm apart round its 19 m (walls, roof and feet: at the profile's own 4 points it
-  // ran straight between them while the cut curved), each inner one on the cut, within 2 cm; its feet run on down to
-  // 0.5 m under the floor, and the floor's end goes down as far across the mouth.
+  // is 0.3 m over that (0.4 m out, its corner mitred: the east corner's 11.36 m in); every face turned towards its
+  // normal, out of the tube (and up). (5.18v's fix) Its points 25 cm apart round its 19 m (walls, roof and feet: at the
+  // profile's own 4 points it ran straight between them while the cut curved), each inner one on the cut, within 2 cm;
+  // its feet run on down to 0.5 m under the floor, and the floor's end goes down as far across the mouth. (5.18v's second
+  // fix) Ground lying evenly: the cut as it was (its notches filled, of which a plane has none).
   const { geodeticToEcef: toEcef } = await import('../js/core/math.js');
   const boxOrigin = toEcef(LON, LAT, 500), ring = ringMesh(boxTube, 0, grid, boxOrigin);
   let ringTris = 0, ringMat = true, ringFacing = 0, cornerE = NaN, cornerW = NaN, outerE = -Infinity, inner = 0, offCut = 0, footE = Infinity, footW = Infinity, floorEnd = false;
@@ -2648,11 +2649,57 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
     }
   }
   // (5.18v) Over flat ground 9 m over the floor past a face 2 m long (as over the Ceneri north portal, a tube needing
-  // 4.6 m of headroom): the ground there is its roof (not pushed out, the lining goes on under it), the face's pushed.
+  // 4.6 m of headroom): the ground there is its roof (the lining goes on under it, drawn up to the ground exactly: the
+  // shader's 0.1 m of slack taken back), the face's pushed out. (5.18v's second fix) Eased in over the cells round its
+  // edge: half its roof a metre on from the face's top, all of it from there.
   const plateau = (lon, lat) => { const d = (lat - LAT) * my; return 500 + (d < 2 ? Math.max(0, 4.5 * d) : 9); };
   const flatGrid = clipGrid(boxCopy(4.6), 0, plateau);
   const roofAt = (d) => flatGrid ? flatGrid.roof[Math.round((d - flatGrid.d0) / flatGrid.step) * flatGrid.cols + 5] : -1;
   const pushAt = (d) => { if (!flatGrid) return NaN; const k = Math.round((d - flatGrid.d0) / flatGrid.step) * flatGrid.cols + 5; return flatGrid.values[k] - flatGrid.ground[k]; };
+  // (5.18v's second fix) Ground lying about as high as such a roof needs, a little over in every other column and a
+  // little under in the rest (0.12 m either way, 0.7 m apart, each column level): cell by cell its roof came and went,
+  // the cut stepping 0.5 m at each, the lining's end in teeth; now no roof at all (a strip a column wide is none), the
+  // cut between two columns stepping at most as the ground does, half that once its notches are filled.
+  const wavy = (lon, lat) => { const d = (lat - LAT) * my, c = (lon - LON) * mx; return 500 + (d < 2 ? Math.max(0, 2.55 * d) : 5.1 + 0.12 * Math.cos((Math.PI * (c + 3.5)) / 0.7)); };
+  const wavyGrid = clipGrid(boxCopy(4.6), 0, wavy);
+  let wavyRoof = -Infinity, wavyStep = 0;
+  for (let i = 0; wavyGrid && i < wavyGrid.rows; i++) {
+    if (wavyGrid.d0 + i * wavyGrid.step < 3) continue;
+    for (let j = 0; j < wavyGrid.cols; j++) {
+      const k = i * wavyGrid.cols + j;
+      wavyRoof = Math.max(wavyRoof, wavyGrid.roof[k]);
+      if (j > 0) wavyStep = Math.max(wavyStep, Math.abs(wavyGrid.values[k] - wavyGrid.values[k - 1]));
+    }
+  }
+  // (5.18v's second fix) A bored tube's ring (sections.js circle, as the Ceneri base tunnel's, stretched 3.28 times as
+  // wide for three tracks as by its north portal), on the same hillside: its wall leans out over its foot, where moved out
+  // point by point its outer edge ran back over itself (2 faces folded, a wedge standing out); every face turned towards
+  // its normal (none folded), its feet down to 0.5 m under the floor.
+  const { circle: circleSection, vaultUp: up } = await import('../js/engine/tunnels/sections.js');
+  const { boreWide: wideOf } = await import('../js/engine/tunnels/mesh.js');
+  const cs = circleSection({ diameter: 7.8, floor: 2.9, walkway: 1.1, kerb: 0.45 }), spread = 5.55, csWide = wideOf(cs.half, spread, cs.low.half);
+  const wx = Math.sqrt(3.9 ** 2 - (0.45 - cs.spring) ** 2) * csWide, boredPts = Float64Array.from(boxPts);
+  boredPts[4] = boredPts[9] = spread;
+  const circleTube = new PlacedTube({ key: 'bored', family: 2, length: 35, points: boredPts, sig: 's', box: null, clear: 0,
+    ends: [{ type: TUBE_END.PORTAL, lon: LON, lat: LAT, dirX: 0, dirY: -1 }, { type: TUBE_END.PORTAL, lon: LON, lat: LAT + 35 / my, dirX: 0, dirY: 1 }],
+    fit: [{ collar: 0, rise: 0, half: cs.half * csWide, crown: cs.spring + cs.arch.r * up(csWide), side: cs.arch.r * csWide, crossed: false, axis: boxAxis }, null], collarWidth: 0.8,
+    section: { half: cs.half, spring: cs.spring, kerb: cs.kerb, walkway: cs.walkway, low: { half: cs.low.half, top: cs.low.top }, arch: { r: cs.arch.r, y: cs.arch.y }, points: cs.points },
+    floor: Float32Array.of(500, 500), floorStep: 35, portals: [{ key: 'p0', lift: 0, tries: 0 }, null] });
+  const bored = ringMesh(circleTube, 0, clipGrid(circleTube, 0, hillside), boxOrigin);
+  let boredTris = 0, boredFacing = 0, boredFoot = Infinity;
+  if (bored) {
+    const dv = new DataView(bored.vertices), I = bored.indices, V = (i) => [dv.getFloat32(i * 52, true), dv.getFloat32(i * 52 + 4, true), dv.getFloat32(i * 52 + 8, true)];
+    const nrm = (i) => [dv.getInt16(i * 52 + 12, true) / 32767, dv.getInt16(i * 52 + 14, true) / 32767, dv.getInt16(i * 52 + 16, true) / 32767];
+    boredTris = I.length / 3;
+    for (let i = 0; i < bored.vertices.byteLength / 52; i++) {
+      if (Math.abs(Math.abs(dv.getFloat32(i * 52 + 24, true)) - Math.abs(wx)) < 1e-3) boredFoot = Math.min(boredFoot, dv.getFloat32(i * 52 + 28, true));
+    }
+    for (let k = 0; k < I.length; k += 3) {
+      const [a, b, c] = [V(I[k]), V(I[k + 1]), V(I[k + 2])], n = nrm(I[k]);
+      const ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+      if ((ab[1] * ac[2] - ab[2] * ac[1]) * n[0] + (ab[2] * ac[0] - ab[0] * ac[2]) * n[1] + (ab[0] * ac[1] - ab[1] * ac[0]) * n[2] > 0) boredFacing++;
+    }
+  }
   const missed = [];
   const unknown = clipGrid(boxCopy(), 0, (lon, lat) => ((lat - LAT) * my > 8 ? null : hillside(lon, lat)), (lon, lat) => missed.push([lon, lat]));
   const axisOnly = axisGrid(boxTube, 0);
@@ -2673,14 +2720,18 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
     `2 m east 3.1 m ${clipAt[2] ? 'left out' : 'drawn'}, 3.3 m ${clipAt[3] ? 'left out' : 'drawn'}, 20 m in ${clipAt[4] ? 'left out' : 'drawn'}; ` +
     `its lining's end ${ringTris} triangles${ringMat ? '' : ' (not all concrete)'}, ${ringFacing} facing their normals, the roof's corners ${cornerE.toFixed(2)} and ${cornerW.toFixed(2)} m in, ` +
     `the east one's outer side to ${outerE.toFixed(2)} m, ${inner} inner corners past the mouth (${offCut} off the cut), its feet down to ${footE.toFixed(2)} and ${footW.toFixed(2)} m, ` +
-    `${floorEnd ? 'the floor\'s end under the mouth' : 'no floor\'s end'}; flat ground 9 m up past a 2 m face: roof ${roofAt(2.5)} there (pushed ${pushAt(2.5).toFixed(2)} m), ${roofAt(0.5)} on the face (pushed ${pushAt(0.5).toFixed(2)} m); ` +
+    `${floorEnd ? 'the floor\'s end under the mouth' : 'no floor\'s end'}; flat ground 9 m up past a 2 m face: roof ${roofAt(3).toFixed(2)} there (pushed ${pushAt(3).toFixed(2)} m), ` +
+    `${roofAt(2.5).toFixed(2)} a metre on from its top, ${roofAt(0.5).toFixed(2)} on the face (pushed ${pushAt(0.5).toFixed(2)} m); ground about a roof's height, every other column 0.24 m higher: ` +
+    `roof ${wavyRoof.toFixed(2)} at most, the cut stepping ${wavyStep.toFixed(3)} m between columns at most; a bored tube ${csWide.toFixed(2)} times as wide: its ring ${boredTris} triangles, ` +
+    `${boredFacing} facing their normals, its feet down to ${boredFoot.toFixed(2)} m; ` +
     `ground not known 8 m in: ${unknown ? 'a grid' : 'none'} (${missed.length} tile asked for); from its axis till then ${axisOnly ? `${axisOnly.rows} rows` : 'none'}; ` +
     `run: ${first ? 'made' : 'none'}, ${kept ? 'kept' : 'made again'} with the same ground, ${again ? 'made again' : 'kept'} once it changed`;
   if (!(grid && grid.rows === 37 && grid.d0 === -0.5 && Math.abs(lastIn - 17.5) < 1e-9 && grid.cols === 11 && Math.abs(grid.cStep - 0.7) < 1e-9 &&
         Math.abs(grid.ground[0] - (-0.25 - 0.3 * 3.5)) < 0.01 && Math.abs(grid.values[0] - (-0.25 - 0.3 * 3.5 + 0.5)) < 0.01 && clipAt.join() === 'false,true,false,true,false' &&
-        ringTris > 0 && ringMat && ringFacing === ringTris && Math.abs(cornerE - 9) < 0.05 && Math.abs(cornerW - 12.6) < 0.05 && Math.abs(outerE - 11.2) < 0.1 &&
+        ringTris > 0 && ringMat && ringFacing === ringTris && Math.abs(cornerE - 9) < 0.05 && Math.abs(cornerW - 12.6) < 0.05 && Math.abs(outerE - 11.36) < 0.1 &&
         inner >= 60 && offCut === 0 && Math.abs(footE + 0.5) < 1e-3 && Math.abs(footW + 0.5) < 1e-3 && floorEnd &&
-        roofAt(2.5) === 1 && Math.abs(pushAt(2.5)) < 1e-6 && roofAt(0.5) === 0 && pushAt(0.5) >= 0.5 - 1e-6 &&
+        roofAt(3) === 1 && Math.abs(pushAt(3) + 0.1) < 1e-4 && roofAt(2.5) > 0 && roofAt(2.5) < 1 && roofAt(0.5) === 0 && pushAt(0.5) >= 0.5 - 1e-6 &&
+        wavyGrid && wavyRoof < 0.5 && wavyStep < 0.13 && boredTris > 0 && boredFacing === boredTris && Math.abs(boredFoot + 0.5) < 1e-3 &&
         unknown === null && missed.length === 1 && axisOnly?.rows === 25 && axisOnly.cols === 2 && axisOnly.coarse && ringMesh(boxTube, 0, axisOnly, boxOrigin) === null &&
         first && !first.coarse && kept && again && !wanted.length)) problems.push(clipLine);
   // (5.18m) A portal's first piece runs a metre in the way the mesh's first ring faces (its line's first stretch), so

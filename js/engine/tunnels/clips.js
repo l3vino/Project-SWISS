@@ -11,7 +11,8 @@
  * its inside showed.) On 5.18u: "put kind of a tunnel wall that you can see when tunnel starts/ends", and asked how,
  * "ring sticking out": the tube's lining ends RING_OUT out of the ground, cut along it (the ground pushed out by that
  * here, pushGrid, which the tube is drawn up to), and its end and outer side are drawn there (ringMesh), round its walls
- * and vault: no face round it, no wing walls.
+ * and vault: no face round it, no wing walls. On that ring, "it's still jagged": the ground's roof eased in and the cut's
+ * notches filled (pushGrid), no gaps or bits of ring under a metre, its outer edge moved out edge by edge (ringPoints).
  *
  * Per portal, the ground as drawn over the floor on a grid in the tube's own terms: rows CLIP_STEP metres apart along
  * it, from just past its mouth in until the ground stays over its vault (CLIP_CLEAR over its crown at every column for
@@ -56,6 +57,12 @@ const CLIP_SLACK = 0.1;
 export const RING_OUT = 0.5;
 const RING_LEAST = 0.3, RING_MOST = 0.8, RING_STEPS = 4, RING_STEP = 0.25, RING_BURY = 0.3, RING_FOOT = 0.5;
 const ROOF_UNDER = 0.5, ROOF_SLOPE = Math.tan((20 * Math.PI) / 180);
+/* (5.18v's second fix, his words: "it's still jagged") Passes of the blur that fills the cut's notches and shaves the
+ * ground's peaks (pushGrid); how much of the ground round a point's end must be the roof for no lining to stand out
+ * there; metres round the outline a gap in the ring may be and be filled, and a piece of it must be and be kept (the
+ * ring standing in teeth where the roof came and went); how many times its thickness its outer edge's corner may stand
+ * out from the outline's (a mitre). */
+const ROUND_PASSES = 2, ROOF_HALF = 0.5, RING_GAP = 1, RING_RUN = 1, MITRE_MOST = 2;
 /* Bytes a vertex (passes/tunnels.js TUNNEL_VERTEX_LAYOUT, tunnel.c put_vertex). */
 const STRIDE = 52;
 
@@ -63,9 +70,9 @@ const STRIDE = 52;
  * Portal e's grid of the ground over the floor of a placed tube (placed.js PlacedTube): { d0 (metres in from the
  * portal of its first row: out of it negative), step, rows, c0 (metres right of the bore's middle of its first column),
  * cStep, cols, values: Float32Array (rows × cols, row by row: what the tube is drawn up to, metres over the floor: the
- * ground pushed out by its lining's end, pushGrid), ground (the same of the ground itself), roof (Uint8Array: 1 where the
- * ground is the tube's roof) }, or null where the ground at one of its places is not known (that place handed to
- * `missing`).
+ * ground pushed out by its lining's end, pushGrid), ground (the same of the ground itself), roof (Float32Array: how far
+ * the ground is the tube's roof there, 0 to 1), low (the ground with its peaks shaved off, never over it) }, or null
+ * where the ground at one of its places is not known (that place handed to `missing`).
  * @param groundAt  (lon, lat) => the ground as drawn there, or null
  * @param missing   (lon, lat) => told the first place whose ground is not known, or null
  */
@@ -99,33 +106,81 @@ export function clipGrid(t, e, groundAt, missing = null) {
   }
   if (rows < 2) return null;
   const g = rows < most ? ground.slice(0, rows * cols) : ground;
-  const { values, roof } = pushGrid(g, rows, cols, CLIP_STEP, cStep, t.clear ?? 0);
-  return { d0, step: CLIP_STEP, rows, c0, cStep, cols, values, ground: g, roof };
+  const { values, roof, low } = pushGrid(g, rows, cols, CLIP_STEP, cStep, t.clear ?? 0);
+  return { d0, step: CLIP_STEP, rows, c0, cStep, cols, values, ground: g, roof, low };
 }
 
-/* What the tube is drawn up to over a grid's ground (5.18v): the ground pushed out by the lining's end, RING_OUT over
- * it and as high as the ground a row further in (a face's: the lining standing that far out of it); the ground itself
- * where it is the tube's roof (see RING_OUT) and on in past that (the lining goes on under it: no end of it stands
- * out of the hill behind, ringMesh). { values, roof } as clipGrid's. */
+/* What the tube is drawn up to over a grid's ground (5.18v), and how far the ground there is its roof.
+ * Its roof: the cells where the ground lies the tube's headroom and ROOF_UNDER over the floor and under ROOF_SLOPE
+ * (terrain.wgsl roofOver), lone ones and thin strips left out (worn off and grown back), blurred over the cells round
+ * them, and on in from there along each column (the lining goes on under it: no end of it stands out of the hill
+ * behind, ringMesh): 0 to 1.
+ * What it is drawn up to: the ground pushed out by the lining's end, RING_OUT over it and as high as the ground a row
+ * further in (a face's: the lining standing that far out of it), its notches filled (ROUND_PASSES of a blur, never
+ * under it: ground lying evenly, flat or sloping, stays as it is), easing into the ground itself where that is the
+ * roof, CLIP_SLACK under it (drawn up to it exactly: tunnel.wgsl's slack). (5.18v's second fix: cell by cell the roof
+ * came and went where the ground lies about that high, the cut stepping 0.5 m at each and the lining's end standing in
+ * teeth.) And `low`: the ground with its peaks shaved off the same way (never over it), which the ring's outer side
+ * runs in under. { values, roof, low } as clipGrid's. */
 function pushGrid(G, rows, cols, step, cStep, clear) {
-  const values = new Float32Array(G.length), roof = new Uint8Array(G.length);
+  const n = G.length, mask = new Float32Array(n);
   for (let i = 0; i < rows; i++) {
     const i0 = Math.max(0, i - 1), i1 = Math.min(rows - 1, i + 1);
     for (let j = 0; j < cols; j++) {
       const j0 = Math.max(0, j - 1), j1 = Math.min(cols - 1, j + 1), k = i * cols + j, g = G[k];
       const gd = (G[i1 * cols + j] - G[i0 * cols + j]) / ((i1 - i0) * step), gc = (G[i * cols + j1] - G[i * cols + j0]) / ((j1 - j0) * cStep);
-      roof[k] = clear > 0 && g >= clear + ROOF_UNDER && Math.hypot(gd, gc) <= ROOF_SLOPE ? 1 : 0;
+      mask[k] = clear > 0 && g >= clear + ROOF_UNDER && Math.hypot(gd, gc) <= ROOF_SLOPE ? 1 : 0;
     }
   }
-  for (let j = 0; j < cols; j++) {
-    let roofed = false;
-    for (let i = 0; i < rows; i++) {
-      const k = i * cols + j, g = G[k];
-      roofed ||= roof[k] === 1;
-      values[k] = roofed ? g : Math.max(g + RING_OUT, i + 1 < rows ? G[k + cols] : g + RING_OUT);
+  const roof = blurred(around(around(mask, rows, cols, Math.min), rows, cols, Math.max), rows, cols);
+  for (let k = cols; k < n; k++) roof[k] = Math.max(roof[k], roof[k - cols]);
+  const values = new Float32Array(n), low = Float32Array.from(G);
+  for (let k = 0; k < n; k++) {
+    const g = G[k], ring = Math.max(g + RING_OUT, k + cols < n ? G[k + cols] : g + RING_OUT);
+    values[k] = ring + (g - CLIP_SLACK - ring) * roof[k];
+  }
+  for (let pass = 0; pass < ROUND_PASSES; pass++) {
+    const up = blurred(values, rows, cols), down = blurred(low, rows, cols);
+    for (let k = 0; k < n; k++) {
+      values[k] += (1 - roof[k]) * Math.max(0, up[k] - values[k]);
+      low[k] = Math.min(low[k], down[k]);
     }
   }
-  return { values, roof };
+  return { values, roof, low };
+}
+
+/* A grid's cells each folded with the eight round it (f: Math.min wears a patch's edge off, Math.max grows it back). */
+function around(a, rows, cols, f) {
+  const out = new Float32Array(a.length);
+  for (let i = 0; i < rows; i++) {
+    for (let j = 0; j < cols; j++) {
+      let v = a[i * cols + j];
+      for (let ii = Math.max(0, i - 1); ii <= Math.min(rows - 1, i + 1); ii++) {
+        for (let jj = Math.max(0, j - 1); jj <= Math.min(cols - 1, j + 1); jj++) v = f(v, a[ii * cols + jj]);
+      }
+      out[i * cols + j] = v;
+    }
+  }
+  return out;
+}
+
+/* A grid blurred over the cells round each (1 2 1 across, then along; past its edges carried on straight, so ground
+ * lying evenly stays exactly as it is). */
+function blurred(a, rows, cols) {
+  const across = new Float32Array(a.length), out = new Float32Array(a.length);
+  for (let i = 0; i < rows; i++) {
+    for (let j = 0, o = i * cols; j < cols; j++) {
+      const v = a[o + j], l = j > 0 ? a[o + j - 1] : 2 * v - a[o + j + 1], r = j + 1 < cols ? a[o + j + 1] : 2 * v - a[o + j - 1];
+      across[o + j] = (l + 2 * v + r) / 4;
+    }
+  }
+  for (let i = 0; i < rows; i++) {
+    for (let j = 0; j < cols; j++) {
+      const k = i * cols + j, v = across[k], u = i > 0 ? across[k - cols] : 2 * v - across[k + cols], d = i + 1 < rows ? across[k + cols] : 2 * v - across[k - cols];
+      out[k] = (u + 2 * v + d) / 4;
+    }
+  }
+  return out;
 }
 
 /**
@@ -204,26 +259,53 @@ function drawnPoint(sec, a, h, w) {
 }
 
 /* The run's points as drawn for a bore `w` times as wide, RING_STEP apart at most (each of its edges cut evenly, its own
- * points kept): [{ k (its edge), t (how far along it), n: its outward normal there as drawn ([right, up]: its edge's,
- * the mean of the two at a point of the run's own) }]. */
-function ringPoints(run, sec, w) {
-  const D = run.map(([a, h]) => drawnPoint(sec, a, h, w)), K = D.length, edgeN = [], out = [];
+ * points kept): [{ k (its edge), t (how far along it), at (metres round the run), n: its outward normal there as drawn
+ * ([right, up]: its edge's, the mean of the two at a point of the run's own), o: where its outer edge is, `T` out, from
+ * it ([right, up]) }]. The outer edge is each edge moved out, mitred where two meet at a corner standing out (MITRE_MOST
+ * times T out at most) and cut back to where they meet where the run turns in, so it never runs back over itself (5.18v's
+ * second fix: moved out point by point it folded where a bored tube's wall leans out over its foot run on down, a wedge
+ * standing out beside the mouth). */
+function ringPoints(run, sec, w, T) {
+  const D = run.map(([a, h]) => drawnPoint(sec, a, h, w)), K = D.length, u = [], nE = [], len = [];
   for (let k = 0; k + 1 < K; k++) {
-    const dx = D[k + 1][0] - D[k][0], dy = D[k + 1][1] - D[k][1], l = Math.hypot(dx, dy) || 1;
-    edgeN.push([dy / l, -dx / l]);
+    const dx = D[k + 1][0] - D[k][0], dy = D[k + 1][1] - D[k][1], l = Math.hypot(dx, dy) || 1e-9;
+    u.push([dx / l, dy / l]); nE.push([dy / l, -dx / l]); len.push(l);
   }
-  for (let k = 0; k + 1 < K; k++) {
-    const m = Math.max(1, Math.ceil(Math.hypot(D[k + 1][0] - D[k][0], D[k + 1][1] - D[k][1]) / RING_STEP));
-    for (let i = 0; i < m; i++) {
-      let n = edgeN[k];
-      if (i === 0 && k > 0) {
-        const x = edgeN[k - 1][0] + n[0], y = edgeN[k - 1][1] + n[1], l = Math.hypot(x, y);
-        if (l > 0.3) n = [x / l, y / l];
-      }
-      out.push({ k, t: i / m, n });
+  // Each run's own point where two edges meet: where their outer edges meet (from: on along the edge after it, to: on
+  // along the one before it, both from their starts; a corner standing out too far, its normals' mean instead).
+  const from = len.map(() => -Infinity), to = len.map(() => Infinity), mitre = [];
+  for (let k = 1; k + 1 < K; k++) {
+    const a = u[k - 1], b = u[k], cr = a[0] * b[1] - a[1] * b[0], dn = [nE[k][0] - nE[k - 1][0], nE[k][1] - nE[k - 1][1]];
+    let m = [D[k][0] + T * nE[k][0], D[k][1] + T * nE[k][1]];
+    if (Math.abs(cr) > 1e-6) {
+      const sa = (T * (dn[0] * b[1] - dn[1] * b[0])) / cr, sb = (T * (dn[0] * a[1] - dn[1] * a[0])) / cr;
+      const q = [m[0] + sb * b[0], m[1] + sb * b[1]];
+      if (Math.hypot(q[0] - D[k][0], q[1] - D[k][1]) <= MITRE_MOST * T) { m = q; from[k] = sb; to[k - 1] = len[k - 1] + sa; }
+      else { const x = nE[k - 1][0] + nE[k][0], y = nE[k - 1][1] + nE[k][1], l = Math.hypot(x, y) || 1; m = [D[k][0] + (T * x) / l, D[k][1] + (T * y) / l]; }
     }
+    mitre[k] = m;
   }
-  out.push({ k: K - 2, t: 1, n: edgeN[K - 2] });
+  const out = [];
+  let along = 0;
+  for (let k = 0; k + 1 < K; k++) {
+    const m = Math.max(1, Math.ceil(len[k] / RING_STEP));
+    for (let i = 0; i < m; i++) {
+      const t = i / m, s = t * len[k], p = [D[k][0] + s * u[k][0], D[k][1] + s * u[k][1]];
+      let n = nE[k], q;
+      if (i === 0 && k > 0) {
+        const x = nE[k - 1][0] + n[0], y = nE[k - 1][1] + n[1], l = Math.hypot(x, y);
+        if (l > 0.3) n = [x / l, y / l];
+        q = mitre[k];
+      } else {
+        const sc = Math.min(Math.max(s, from[k]), to[k]);
+        q = [D[k][0] + T * nE[k][0] + sc * u[k][0], D[k][1] + T * nE[k][1] + sc * u[k][1]];
+      }
+      out.push({ k, t, at: along + s, n, o: [q[0] - p[0], q[1] - p[1]] });
+    }
+    along += len[k];
+  }
+  const last = K - 2;
+  out.push({ k: last, t: 1, at: along, n: nE[last], o: [T * nE[last][0], T * nE[last][1]] });
   return out;
 }
 
@@ -269,32 +351,48 @@ export function ringMesh(t, e, g, origin) {
       wide: boreWide(sec.half, q[6], lowHalf), out: [E[0] * end.dirX + Nn[0] * end.dirY, E[1] * end.dirX + Nn[1] * end.dirY, E[2] * end.dirX + Nn[2] * end.dirY] };
   };
   // Each point's end (where the tube is drawn up to its height, the bore as wide as it is there) and how far in its
-  // outer side stands out of the ground (the loop runs counter-clockwise seen along the tube: outward is to the right of
-  // the way round it).
-  const pts = ringPoints(run, sec, W), K = pts.length;
-  const ends = pts.map((p) => {
+  // outer side stands out of the ground with its peaks shaved off (the loop runs counter-clockwise seen along the tube:
+  // outward is to the right of the way round it).
+  const pts = ringPoints(run, sec, W, T), K = pts.length;
+  const found = pts.map((p) => {
     let [c, y] = ringPointAt(run, sec, p, W), r = reachOf(g.values, g, c, y, CLIP_SLACK);
     const w = wideAt(Math.max(-collar, r.d));
     if (Math.abs(w - W) > 1e-4) { [c, y] = ringPointAt(run, sec, p, w); r = reachOf(g.values, g, c, y, CLIP_SLACK); }
-    // (None where the ground is the tube's roof before the point's end: the lining goes on under it, and the vault
-    // over a roof met by the hill behind it is no mouth.)
-    const j = Math.min(g.cols - 1, Math.max(0, Math.round((c - g.c0) / g.cStep)));
-    if (g.roof && y >= 0) for (let i = 0; i <= r.r; i++) if (g.roof[i * g.cols + j]) return null;
-    const d = Math.max(-collar, r.d), cq = c + T * p.n[0], yq = y + T * p.n[1];
-    return { d, under: Math.max(d, reachOf(g.ground, g, cq, yq + RING_BURY, 0).d), c, y, cq, yq };
+    // (None where the ground round its end is the tube's roof: the lining goes on under it, and the vault over a roof
+    // met by the hill behind it is no mouth. Its foot run on under the floor is never under a roof.)
+    const roofed = y >= 0 && g.roof ? rowValue(g.roof, g, r.r, c) >= ROOF_HALF : false;
+    const d = Math.max(-collar, r.d), cq = c + p.o[0], yq = y + p.o[1];
+    return { d, under: Math.max(d, reachOf(g.low ?? g.ground, g, cq, yq + RING_BURY, 0).d), c, y, cq, yq, roofed };
   });
+  // Round the run, its gaps under RING_GAP filled and its pieces under RING_RUN left out (no teeth).
+  const keep = found.map((r) => !r.roofed);
+  const runsOf = (want) => {
+    const out = [];
+    for (let k = 0; k < K; k++) {
+      if (keep[k] !== want) continue;
+      let j = k;
+      while (j + 1 < K && keep[j + 1] === want) j++;
+      out.push([k, j]);
+      k = j;
+    }
+    return out;
+  };
+  for (const [a, b] of runsOf(false)) if (a > 0 && b + 1 < K && pts[b + 1].at - pts[a - 1].at <= RING_GAP + RING_STEP) keep.fill(true, a, b + 1);
+  for (const [a, b] of runsOf(true)) if (pts[b].at - pts[a].at < RING_RUN) keep.fill(false, a, b + 1);
+  const ends = found.map((r, k) => (keep[k] ? r : null));
   const verts = [], idx = [];
   const along = (pl) => (e ? pl.out : [-pl.out[0], -pl.out[1], -pl.out[2]]);
   const vertex = (pl, nrm, c, y) => { verts.push({ p: pl.p, n: nrm, s: pl.s, a: c + pl.off, h: y, way: along(pl), off: pl.off, wide: pl.wide }); return verts.length - 1; };
   // A quad facing `nrm` (its corners round it either way: turned to face it, as tunnel.c quad); its triangles of no
-  // area left out (where an outer side has no length at one of its points).
+  // area left out (under a square millimetre: where an outer side has no length at one of its points, or no width
+  // between points whose outer edge meets in one corner, a sliver along it turned either way by rounding).
   const turn = (A, B, C) => cross(sub(verts[B].p, verts[A].p), sub(verts[C].p, verts[A].p));
   const area = (A, B, C) => { const c = turn(A, B, C); return Math.hypot(c[0], c[1], c[2]); };
   const quad = (A, B, C, D, nrm) => {
-    const way = area(A, B, C) > 1e-9 ? turn(A, B, C) : turn(A, C, D);
+    const way = area(A, B, C) > 2e-6 ? turn(A, B, C) : turn(A, C, D);
     if (dot(way, nrm) < 0) { const x = B; B = D; D = x; }
-    if (area(A, B, C) > 1e-9) idx.push(A, B, C);
-    if (area(A, C, D) > 1e-9) idx.push(A, C, D);
+    if (area(A, B, C) > 2e-6) idx.push(A, B, C);
+    if (area(A, C, D) > 2e-6) idx.push(A, C, D);
   };
   // Its end face: from the inner side to the outer one at each point's end, each piece facing out of the tube (and up),
   // a point's corners shared by the pieces either side, shaded by the mean of the two.

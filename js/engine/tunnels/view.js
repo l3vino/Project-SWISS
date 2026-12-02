@@ -215,7 +215,7 @@ export class TunnelView {
       t.clips = m ? (m.tube.clips ?? [null, null]).map((g, e) => g && {
         rows: g.rows, cols: g.cols, from: r2(g.d0), to: r2(g.d0 + (g.rows - 1) * g.step), coarse: Boolean(g.coarse),
         open: g.ground.reduce((n, v) => n + (v < (m.tube.fit[e]?.crown ?? 0) ? 1 : 0), 0),
-        roof: g.roof ? g.roof.reduce((n, v) => n + v, 0) : 0 }) : null;
+        roof: g.roof ? g.roof.reduce((n, v) => n + (v >= 0.5 ? 1 : 0), 0) : 0 }) : null;
       // (Its lining's ends round its mouths: their triangles, 5.18v.)
       t.rings = m ? (m.tube.rings ?? [null, null]).map((r) => (r ? r.indexCount / 3 : 0)) : null;
     }
