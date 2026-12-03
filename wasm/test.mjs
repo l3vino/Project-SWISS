@@ -2220,6 +2220,12 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   const slopeAt = (x) => Math.max(-0.2, 0.5 * (x - 3.25));
   const tilted = fitOn(straight(1500, 'rail', 2), (x, y) => slopeAt(Math.min(x, 1500 - x)) - (y > 0 ? 1.2 * y : 0), false);
   const cliff = fitOn(straight(1500, 'rail', 2), (x) => (Math.min(x, 1500 - x) > 0.5 ? 30 : -0.2), false);
+  // A face rising 2 in 1 over the tube's middle and right, the ground on its left lying at the floor: the plane as
+  // steep, the earth on the left rising no steeper than 1 in 1.5 from the mouth (the lining's end standing out over it).
+  const steep = fitOn(straight(1500, 'rail', 2), (x, y) => (y > 1 ? -0.2 : Math.max(-0.2, 2 * (Math.min(x, 1500 - x) - 0.5))), false);
+  const sb = steep.ends[0].bevel, sf = steep.ends[0].fill?.[0];
+  let steepest = -Infinity;
+  for (let k = 0; sf && k < sf.points.length; k += 5) steepest = Math.max(steepest, (sf.points[k + 2] - 500) - (2 / 3) * sf.points[k + 3]);
   const hb = h0.bevel, tb = tilted.ends[0].bevel, hf = h0.fill?.[0], tf = tilted.ends[0].fill?.[0];
   const fillFrom = hf ? hf.points[3] : NaN, fillTo = hf ? hf.points[hf.points.length - 2] : NaN, tiltTo = tf ? tf.points[tf.points.length - 2] : NaN;
   let fillAt10 = NaN;
@@ -2227,10 +2233,12 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   const want10 = hb ? Math.min(hb.a + hb.b * 10 - 0.5, 6.2 + 0.8 + 0.5) : NaN;
   const entranceLine = `its entrance there: a plane from ${hb ? hb.a.toFixed(2) : '-'} m up rising ${hb ? hb.b.toFixed(3) : '-'} a metre, earth over the tube ` +
     `${hf ? `from ${fillFrom} to ${fillTo} m in, ${fillAt10.toFixed(2)} m up 10 m in (${want10.toFixed(2)} wanted), ${hf.half.toFixed(2)} m either side` : 'none'}; ` +
-    `the hillside falling away to its left: a plane rising ${tb ? tb.b.toFixed(3) : '-'}, earth ${tf ? `to ${tiltTo} m in` : 'none'}; in a cliff: ` +
+    `the hillside falling away to its left: a plane rising ${tb ? tb.b.toFixed(3) : '-'}, earth ${tf ? `to ${tiltTo} m in` : 'none'}; a face rising 2 in 1, ` +
+    `its left low: a plane rising ${sb ? sb.b.toFixed(2) : '-'}, its earth at most ${steepest.toFixed(3)} m over 1 in 1.5 from the mouth; in a cliff: ` +
     `${cliff.ends[0].bevel ? 'a plane' : 'no plane'}, ${cliff.ends[0].fill ? 'earth' : 'no earth'}`;
   if (!(hb && Math.abs(hb.b - 2 / 3) < 1e-6 && Math.abs(hb.a - 0.5) < 1e-9 && hf && fillFrom <= 1 && fillTo >= 16 && fillTo <= 19 &&
         Math.abs(fillAt10 - want10) < 0.05 && Math.abs(hf.half - (2.5 + 0.8 + 0.3)) < 1e-6 && tb && Math.abs(tb.b - 2 / 3) < 1e-6 && tf && tiltTo > fillTo &&
+        sb && sb.b > 1.5 && sf && steepest <= 1e-6 &&
         !cliff.ends[0].bevel && !cliff.ends[0].fill)) problems.push(entranceLine);
   // (5.18n) A 40 m road tunnel under a railway on level ground (the bare ground has the railway's bridge left out: no
   // room over the road; by the Ceneri north portal 0.34 m), fitted under the railway's ground as shaped

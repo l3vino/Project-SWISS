@@ -66,10 +66,10 @@ const AXIS_IN = 12;
 const ENTRANCE_IN = 24, ENTRANCE_ACROSS = 2.5, ENTRANCE_COLS = 9;
 /* A portal's entrance (entranceOf): its lining ends on a plane RING_OUT over the slope in front of it (clips.js
  * RING_OUT), rising in at least BEVEL_LEAST (1:1.5, as earth stands: shape.c FILL_SLOPE), BEVEL_COVER of the ground
- * inside the tube's height under it, fitted to BEVEL_CELLS of that ground at the least; earth filled in over the tube
- * where the bare ground lies FILL_LEAST or more under the slope or under its lining and SOIL over that, merged over gaps
- * of FILL_GAP. */
-const RING_OUT = 0.5, BEVEL_LEAST = 1 / 1.5, BEVEL_COVER = 0.9, BEVEL_CELLS = 6;
+ * inside the tube's height over its middle (BEVEL_MIDDLE of its widest either side) under it, fitted to BEVEL_CELLS of
+ * that ground at the least; earth filled in over the tube where the bare ground lies FILL_LEAST or more under the slope
+ * (no steeper than BEVEL_LEAST from the mouth) or under its lining and SOIL over that, merged over gaps of FILL_GAP. */
+const RING_OUT = 0.5, BEVEL_LEAST = 1 / 1.5, BEVEL_COVER = 0.9, BEVEL_CELLS = 6, BEVEL_MIDDLE = 0.5;
 const SOIL = 0.5, FILL_LEAST = 0.2;
 /* The ground along the tube: at each of its points along a short tube (every 2 m), else every ALONG_NEAR metres within
  * NEAR_PORTAL of a portal (from the finest tiles) and every ALONG_FAR beyond (from tiles of FAR_LEVEL at the finest: a
@@ -402,10 +402,11 @@ function fillOver(tube, ends, floorAt, topAt, pts, bare) {
  *   bevel: the plane its lining ends on, a + b d metres over the floor at d metres in (out of the portal negative),
  *     level across: its foot RING_OUT over the floor at the mouth, rising over the ground lying inside the tube's height
  *     from there in (RING_OUT over it: its lining's end standing that far out of the slope, clips.js), steep enough for
- *     BEVEL_COVER of it to lie under it and BEVEL_LEAST at least; null where under BEVEL_CELLS of the ground lies so (a
- *     mouth in a cliff: the lining whole from the mouth in, as before);
+ *     BEVEL_COVER of it over the tube's middle to lie under it and BEVEL_LEAST at least; null where under BEVEL_CELLS of
+ *     the ground lies so (a mouth in a cliff: the lining whole from the mouth in, as before);
  *   fill: the earth filled in over the tube from its mouth in, wherever the bare ground across it lies FILL_LEAST or
- *     more under the slope (the plane less RING_OUT) or under its lining and SOIL over that: a line along the bore's
+ *     more under the slope (the plane less RING_OUT, no steeper than BEVEL_LEAST from the mouth: where the plane rises
+ *     more steeply the lining's end stands out over the earth) or under its lining and SOIL over that: a line along the bore's
  *     middle a point a metre, as high as the place across needing the most (shape.c raises the ground only, and makes
  *     its sides fall 1:1.5), places needing none for up to FILL_GAP metres between kept in it; as fillOver's lines, its
  *     ends not square, its half-width to the tube's walls' outer faces and FILL_PAST: [{ points, mouth: false, half }]
@@ -432,11 +433,13 @@ function entranceOf(tube, e, f, floorAt, collarWidth, pts, ground) {
   let bevel = null;
   if (face.length >= BEVEL_CELLS) {
     // Its foot RING_OUT over the floor at the mouth (where the floor meets the ground), level across, rising in steeply
-    // enough that BEVEL_COVER of the slope lies under it, BEVEL_LEAST at least. (Raised instead of steepened, by the
-    // Ceneri base tunnel's north portal it stood 4.1 m over the floor at the mouth, the earth filled in as high there;
-    // tilted across as the slope there, the earth over the tube, level across, stood 1 m high at the mouth on its low
-    // side.)
-    const slopes = face.filter(([d]) => d - from >= 1).map(([d, , y]) => (y - RING_OUT) / (d - from)).sort((x, y) => x - y);
+    // enough that BEVEL_COVER of the slope over the tube's middle half lies under it (over all of it where too little
+    // of it is there), BEVEL_LEAST at least. (Raised instead of steepened, by the Ceneri base tunnel's north portal it
+    // stood 4.1 m over the floor at the mouth, the earth filled in as high there; tilted across as the slope there, the
+    // earth over the tube, level across, stood 1 m high at the mouth on its low side; steepened for the hillside right
+    // beside its mouth, it rose 4.3 m a metre.)
+    const middle = face.filter(([, c]) => Math.abs(c) <= BEVEL_MIDDLE * sideOf(o)), over = middle.length >= BEVEL_CELLS ? middle : face;
+    const slopes = over.filter(([d]) => d - from >= 1).map(([d, , y]) => (y - RING_OUT) / (d - from)).sort((x, y) => x - y);
     const b = Math.max(BEVEL_LEAST, slopes.length ? slopes[Math.min(slopes.length - 1, Math.floor(BEVEL_COVER * (slopes.length - 1)))] : 0);
     bevel = { a: RING_OUT - b * from, b };
   }
@@ -449,7 +452,10 @@ function entranceOf(tube, e, f, floorAt, collarWidth, pts, ground) {
     for (let j = 0; j < A.cols; j++) {
       const c = cOf(j), top = outlineTop(o, c), g = groundAt(i, j);
       if (!(top > 0) || !Number.isFinite(g)) continue;
-      const want = Math.min(bevel ? bevel.a + bevel.b * d - RING_OUT : Infinity, top + collarWidth + SOIL);
+      // (Its front no steeper than earth stands, rising from the mouth: where the plane rises more steeply, the
+      // lining's end stands out over it, its outer side showing, as a real portal's tube does.)
+      const slope = bevel ? Math.min(bevel.a + bevel.b * d - RING_OUT, BEVEL_LEAST * (d - from)) : Infinity;
+      const want = Math.min(slope, top + collarWidth + SOIL);
       if (want >= g + FILL_LEAST) need = Math.max(need, want);
     }
     rows.push([d, need > -Infinity ? need : null]);
