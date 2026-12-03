@@ -2215,22 +2215,22 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   // (5.18w) Its entrance (fit.js entranceOf): the hillside rising 1 in 2, gentler than earth stands, its lining ends on
   // a plane from 0.5 m over the floor at its mouth rising 1 in 1.5, level across; earth filled in over the tube from its
   // mouth up to that plane less 0.5 m and on at its lining and 0.5 m of soil (7.5 m over the floor) till the hillside
-  // covers that (17 m in). The same hillside falling away 1.2 m a metre to its left: the plane tilted down that way (a
-  // quarter metre a metre at most), earth filled in; a portal in a cliff: no plane, no earth.
+  // covers that (17 m in). The same hillside falling away 1.2 m a metre to its left: the same plane (level across), the
+  // earth on that side as high as over the middle, and on further in; a portal in a cliff: no plane, no earth.
   const slopeAt = (x) => Math.max(-0.2, 0.5 * (x - 3.25));
   const tilted = fitOn(straight(1500, 'rail', 2), (x, y) => slopeAt(Math.min(x, 1500 - x)) - (y > 0 ? 1.2 * y : 0), false);
   const cliff = fitOn(straight(1500, 'rail', 2), (x) => (Math.min(x, 1500 - x) > 0.5 ? 30 : -0.2), false);
-  const hb = h0.bevel, tb = tilted.ends[0].bevel, hf = h0.fill?.[0];
-  const fillFrom = hf ? hf.points[3] : NaN, fillTo = hf ? hf.points[hf.points.length - 2] : NaN;
+  const hb = h0.bevel, tb = tilted.ends[0].bevel, hf = h0.fill?.[0], tf = tilted.ends[0].fill?.[0];
+  const fillFrom = hf ? hf.points[3] : NaN, fillTo = hf ? hf.points[hf.points.length - 2] : NaN, tiltTo = tf ? tf.points[tf.points.length - 2] : NaN;
   let fillAt10 = NaN;
   for (let k = 0; hf && k < hf.points.length; k += 5) if (Math.abs(hf.points[k + 3] - 10) < 0.5) fillAt10 = hf.points[k + 2] - 500;
   const want10 = hb ? Math.min(hb.a + hb.b * 10 - 0.5, 6.2 + 0.8 + 0.5) : NaN;
-  const entranceLine = `its entrance there: a plane rising ${hb ? hb.b.toFixed(3) : '-'} a metre (tilt ${hb ? hb.t.toFixed(3) : '-'}), earth over the tube ` +
+  const entranceLine = `its entrance there: a plane from ${hb ? hb.a.toFixed(2) : '-'} m up rising ${hb ? hb.b.toFixed(3) : '-'} a metre, earth over the tube ` +
     `${hf ? `from ${fillFrom} to ${fillTo} m in, ${fillAt10.toFixed(2)} m up 10 m in (${want10.toFixed(2)} wanted), ${hf.half.toFixed(2)} m either side` : 'none'}; ` +
-    `the hillside falling away to its left: tilt ${tb ? tb.t.toFixed(3) : '-'}, ${tilted.ends[0].fill ? 'earth filled in' : 'no earth'}; in a cliff: ` +
+    `the hillside falling away to its left: a plane rising ${tb ? tb.b.toFixed(3) : '-'}, earth ${tf ? `to ${tiltTo} m in` : 'none'}; in a cliff: ` +
     `${cliff.ends[0].bevel ? 'a plane' : 'no plane'}, ${cliff.ends[0].fill ? 'earth' : 'no earth'}`;
-  if (!(hb && Math.abs(hb.b - 2 / 3) < 1e-6 && Math.abs(hb.t) < 0.05 && Math.abs(hb.a - 0.5) < 1e-9 && hf && fillFrom <= 1 && fillTo >= 16 && fillTo <= 19 &&
-        Math.abs(fillAt10 - want10) < 0.05 && Math.abs(hf.half - (2.5 + 0.8 + 0.3)) < 1e-6 && tb && tb.t > 0.1 && tb.t <= 0.25 + 1e-9 && tilted.ends[0].fill &&
+  if (!(hb && Math.abs(hb.b - 2 / 3) < 1e-6 && Math.abs(hb.a - 0.5) < 1e-9 && hf && fillFrom <= 1 && fillTo >= 16 && fillTo <= 19 &&
+        Math.abs(fillAt10 - want10) < 0.05 && Math.abs(hf.half - (2.5 + 0.8 + 0.3)) < 1e-6 && tb && Math.abs(tb.b - 2 / 3) < 1e-6 && tf && tiltTo > fillTo &&
         !cliff.ends[0].bevel && !cliff.ends[0].fill)) problems.push(entranceLine);
   // (5.18n) A 40 m road tunnel under a railway on level ground (the bare ground has the railway's bridge left out: no
   // room over the road; by the Ceneri north portal 0.34 m), fitted under the railway's ground as shaped
@@ -2722,7 +2722,7 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   // the earth filled in up to it), over the same hillside: both of its roof's corners 4.4 m in (on the plane: it is over
   // the ground pushed out there), every face turned towards its normal.
   const bevelTube = boxCopy();
-  bevelTube.fit[0] = { ...bevelTube.fit[0], bevel: { a: 1.5, b: 1, t: 0 } };
+  bevelTube.fit[0] = { ...bevelTube.fit[0], bevel: { a: 1.5, b: 1 } };
   const bevelRing = ringMesh(bevelTube, 0, clipGrid(bevelTube, 0, hillside), boxOrigin);
   let bevelE = NaN, bevelW = NaN, bevelTris = 0, bevelFacing = 0;
   if (bevelRing) {

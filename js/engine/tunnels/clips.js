@@ -111,10 +111,7 @@ export function clipGrid(t, e, groundAt, missing = null) {
   }
   if (rows < 2) return null;
   const g = rows < most ? ground.slice(0, rows * cols) : ground;
-  // (The plane its lining ends on, across as the grid's columns run: right of the way the tube runs, at its far end
-  // the way out.)
-  const plane = f.bevel ? { a: f.bevel.a, b: f.bevel.b, t: e ? -f.bevel.t : f.bevel.t } : null;
-  const { values, roof, low } = pushGrid(g, rows, cols, d0, CLIP_STEP, c0, cStep, t.clear ?? 0, plane);
+  const { values, roof, low } = pushGrid(g, rows, cols, d0, CLIP_STEP, cStep, t.clear ?? 0, f.bevel ?? null);
   return { d0, step: CLIP_STEP, rows, c0, cStep, cols, values, ground: g, roof, low };
 }
 
@@ -129,9 +126,8 @@ export function clipGrid(t, e, groundAt, missing = null) {
  * higher (5.18w: fit.js entranceOf, the earth filled in up to it over the tube by its portal); easing into the ground
  * itself where that is the roof, CLIP_SLACK under it (drawn up to it exactly: tunnel.wgsl's slack). And `low`: the
  * ground with its peaks shaved off the same way (never over it), which the ring's outer side runs in under.
- * `plane`: { a, b, t } (a + b d + t c over the floor, d metres in, c right as the columns run) or null. { values, roof,
- * low } as clipGrid's. */
-function pushGrid(G, rows, cols, d0, step, c0, cStep, clear, plane) {
+ * `plane`: { a, b } (a + b d over the floor d metres in, level across) or null. { values, roof, low } as clipGrid's. */
+function pushGrid(G, rows, cols, d0, step, cStep, clear, plane) {
   const n = G.length, mask = new Float32Array(n);
   for (let i = 0; i < rows; i++) {
     const i0 = Math.max(0, i - 1), i1 = Math.min(rows - 1, i + 1);
@@ -153,7 +149,8 @@ function pushGrid(G, rows, cols, d0, step, c0, cStep, clear, plane) {
     }
   }
   for (let i = 0; plane && i < rows; i++) {
-    for (let j = 0; j < cols; j++) values[i * cols + j] = Math.max(values[i * cols + j], plane.a + plane.b * (d0 + i * step) + plane.t * (c0 + j * cStep));
+    const p = plane.a + plane.b * (d0 + i * step);
+    for (let j = 0; j < cols; j++) values[i * cols + j] = Math.max(values[i * cols + j], p);
   }
   for (let k = 0; k < n; k++) values[k] += (G[k] - CLIP_SLACK - values[k]) * roof[k];
   return { values, roof, low };
