@@ -60,6 +60,17 @@ export const SHORT = 300;
 /* The ground along a portal's axis (through the bore's middle), a metre apart, this far out of it and in. */
 export const AXIS_OUT = 12;
 const AXIS_IN = 12;
+/* The ground across a tube by its portal (5.18w, entranceOf): every metre from AXIS_OUT out to ENTRANCE_IN in, from wall
+ * to wall (their outer faces), ENTRANCE_ACROSS metres apart at most, ENTRANCE_COLS places at most (odd: one on its
+ * middle). */
+const ENTRANCE_IN = 24, ENTRANCE_ACROSS = 2.5, ENTRANCE_COLS = 9;
+/* A portal's entrance (entranceOf): its lining ends on a plane RING_OUT over the slope in front of it (clips.js
+ * RING_OUT), rising in at least BEVEL_LEAST (1:1.5, as earth stands: shape.c FILL_SLOPE), tilting across at most
+ * BEVEL_TILT, BEVEL_COVER of the ground inside the tube's height under it, fitted to BEVEL_CELLS of that ground at the
+ * least; earth filled in over the tube where the bare ground lies FILL_LEAST or more under the slope or under its
+ * lining and SOIL over that, merged over gaps of FILL_GAP. */
+const RING_OUT = 0.5, BEVEL_LEAST = 1 / 1.5, BEVEL_TILT = 0.5, BEVEL_COVER = 0.9, BEVEL_CELLS = 6;
+const SOIL = 0.5, FILL_LEAST = 0.2;
 /* The ground along the tube: at each of its points along a short tube (every 2 m), else every ALONG_NEAR metres within
  * NEAR_PORTAL of a portal (from the finest tiles) and every ALONG_FAR beyond (from tiles of FAR_LEVEL at the finest: a
  * long tube's middle need not load hundreds of the finest). */
@@ -125,12 +136,14 @@ const PATHS = new Set(['path', 'footway', 'steps', 'track', 'trail', 'via_ferrat
  * @param overs    per end, the ways that may cross over it (runs.js `over`), or null
  * @returns { lonlat: Float64Array [lon, lat, …], axes: [each end's first sample along its axis; -1 none], first (the
  *            tube points' first sample), ks: Int32Array (the tube point of each of those), overs: per end [{ way, at
- *            (its first sample: SHOULDERS either side, left first) }], under: per sample the level its ground tile is
- *            under (Infinity: the finest) }
+ *            (its first sample: SHOULDERS either side, left first) }], across: per end null or { at (its first sample),
+ *            rows (a metre apart from AXIS_OUT out), cols, W (metres from the bore's middle to its outer ones: right of
+ *            the way in positive), row by row }, under: per sample the level its ground tile is under (Infinity: the
+ *            finest) }
  */
 export function fitPoints(tube, short = false, section = null, overs = null) {
   const p = tube.points, n = p.length / TUBE_POINT, L = tube.length;
-  const out = [], axes = [-1, -1], under = [];
+  const out = [], axes = [-1, -1], under = [], across = [null, null];
   for (let e = 0; e < 2; e++) {
     const end = tube.ends[e];
     if (end.type !== TUBE_END.PORTAL) continue;
@@ -140,6 +153,19 @@ export function fitPoints(tube, short = false, section = null, overs = null) {
     for (let d = -AXIS_OUT; d <= AXIS_IN; d++) {
       out.push(end.lon + (inX * d + rX * offset) / m, end.lat + (inY * d + rY * offset) / M_LAT);
       under.push(Infinity);
+    }
+    // (Across it by the portal: entranceOf.)
+    if (!section) continue;
+    const W = sideOf(outlineAt(section, wideOf(section, p[(e ? n - 1 : 0) * TUBE_POINT + 4]))) + COLLAR_WIDTH;
+    const cols = Math.min(ENTRANCE_COLS, 2 * Math.ceil(W / ENTRANCE_ACROSS) + 1), rows = AXIS_OUT + ENTRANCE_IN + 1;
+    across[e] = { at: out.length / 2, rows, cols, W };
+    for (let i = 0; i < rows; i++) {
+      const [lon, lat, qx, qy] = frameIn(tube, e, i - AXIS_OUT), mq = metresLon(lat);
+      for (let j = 0; j < cols; j++) {
+        const c = -W + (2 * W * j) / (cols - 1);
+        out.push(lon + (qx * c) / mq, lat + (qy * c) / M_LAT);
+        under.push(Infinity);
+      }
     }
   }
   const first = out.length / 2, ks = [];
@@ -168,7 +194,7 @@ export function fitPoints(tube, short = false, section = null, overs = null) {
     }
     return list;
   });
-  return { lonlat: Float64Array.from(out), axes, first, ks: Int32Array.from(ks), overs: crossing, under };
+  return { lonlat: Float64Array.from(out), axes, first, ks: Int32Array.from(ks), overs: crossing, across, under };
 }
 
 /**
@@ -284,6 +310,14 @@ export function fitTube({ tube, floorAt, section, clearance, kind = null, short,
     const fills = fillOver(tube, ends, fitted, (s) => outlineAt(sec, wideAt(ss, wides, s)).crown + collarWidth + OVER_SHELL, pts, bare ?? heights);
     for (const e of [0, 1]) if (ends[e]) ends[e].fill = fills[e];
   }
+  // Its entrances (5.18w: entranceOf): the plane each portal's lining ends on, and the earth filled in over the tube
+  // there (a long one's: a short tube is fitted under its ground and has its own fill, fillOver).
+  for (let e = 0; e < 2; e++) {
+    if (!ends[e]) continue;
+    const { bevel, fill } = entranceOf(tube, e, ends[e], fitted, collarWidth, pts, bare ?? heights);
+    ends[e].bevel = bevel;
+    if (!Number.isFinite(cover) && fill) ends[e].fill = fill;
+  }
   return { section: sec, cover, collarWidth, floorAt: fitted, floor, ends };
   }
 }
@@ -358,6 +392,156 @@ function fillOver(tube, ends, floorAt, topAt, pts, bare) {
     }
     return lines.length ? lines : null;
   });
+}
+
+/* A portal's entrance (5.18w, his words: "make it like real tunnel entrances"). Real ones: the tube by its portal built
+ * in a cut and covered with earth (the Ceneri base tunnel's north portal is the end of 170 m so built), its end cut on
+ * the slope in front of it (the entrances at Erstfeld "enter the slope at an angle"; a tube end crossing an embankment
+ * lies in the plane of its slope), so what shows is the earth's slope with the lining's end round the opening; no face,
+ * no wing walls. From the bare ground across the tube by the portal (fitPoints' `across`), metres over its floor:
+ *   bevel: the plane its lining ends on, a + b d + t c metres over the floor at d metres in (out of the portal
+ *     negative) and c right of the bore's middle as the way in runs: fitted to the ground lying inside the tube's
+ *     height from its mouth in, RING_OUT over it (its lining's end standing that far out of the slope, clips.js),
+ *     rising in at least BEVEL_LEAST, tilting across at most BEVEL_TILT, raised till BEVEL_COVER of that ground lies
+ *     under it; null where under BEVEL_CELLS of the ground lies so (a mouth in a cliff: the lining whole from the
+ *     mouth in, as before);
+ *   fill: the earth filled in over the tube from its mouth in, wherever the bare ground across it lies FILL_LEAST or
+ *     more under the slope (the plane less RING_OUT) or under its lining and SOIL over that: a line along the bore's
+ *     middle a point a metre, as high as the place across needing the most (shape.c raises the ground only, and makes
+ *     its sides fall 1:1.5), places needing none for up to FILL_GAP metres between kept in it; as fillOver's lines, its
+ *     ends not square, its half-width to the tube's walls' outer faces and FILL_PAST: [{ points, mouth: false, half }]
+ *     or null.
+ */
+function entranceOf(tube, e, f, floorAt, collarWidth, pts, ground) {
+  const A = pts?.across?.[e];
+  if (!A || !ground || !f?.outline) return { bevel: null, fill: null };
+  const L = tube.length, o = f.outline, from = -Math.max(0, f.collar ?? 0);
+  const sAt = (d) => (e ? L - d : d), floorOut = floorAt(sAt(0));
+  const floorIn = (d) => (d < 0 ? floorOut - (f.rise ?? 0) * d : floorAt(sAt(Math.min(d, L))));
+  const cOf = (j) => -A.W + (2 * A.W * j) / (A.cols - 1), dOf = (i) => i - AXIS_OUT;
+  const groundAt = (i, j) => ground[A.at + i * A.cols + j] - floorIn(dOf(i));
+  // The ground inside the tube's height from its mouth in: where the slope crosses it.
+  const face = [];
+  for (let i = 0; i < A.rows; i++) {
+    const d = dOf(i);
+    if (d < from || d > L) continue;
+    for (let j = 0; j < A.cols; j++) {
+      const c = cOf(j), top = outlineTop(o, c), g = groundAt(i, j);
+      if (top > 0 && Number.isFinite(g) && g >= 0 && g <= top) face.push([d, c, g + RING_OUT]);
+    }
+  }
+  let bevel = null;
+  if (face.length >= BEVEL_CELLS) {
+    let [a, b, t] = planeOf(face, null);
+    if (!(b >= BEVEL_LEAST)) [a, b, t] = planeOf(face, BEVEL_LEAST);
+    if (Math.abs(t) > BEVEL_TILT) {
+      t = Math.sign(t) * BEVEL_TILT;
+      a = face.reduce((sum, [d, c, y]) => sum + y - b * d - t * c, 0) / face.length;
+    }
+    const over = face.map(([d, c, y]) => y - (a + b * d + t * c)).sort((x, y) => x - y);
+    a += Math.max(0, over[Math.min(over.length - 1, Math.floor(BEVEL_COVER * (over.length - 1)))]);
+    bevel = { a, b, t };
+  }
+  // Per metre in from the mouth: the height the place across needing the most needs, or null.
+  const rows = [];
+  for (let i = 0; i < A.rows; i++) {
+    const d = dOf(i);
+    if (d < from || d > L) continue;
+    let need = -Infinity;
+    for (let j = 0; j < A.cols; j++) {
+      const c = cOf(j), top = outlineTop(o, c), g = groundAt(i, j);
+      if (!(top > 0) || !Number.isFinite(g)) continue;
+      const want = Math.min(bevel ? bevel.a + bevel.b * d + bevel.t * c - RING_OUT : Infinity, top + collarWidth + SOIL);
+      if (want >= g + FILL_LEAST) need = Math.max(need, want);
+    }
+    rows.push([d, need > -Infinity ? need : null]);
+  }
+  // Runs of them (gaps up to FILL_GAP kept, their heights between their neighbours'), as lines along the bore's middle.
+  const runs = [];
+  for (let k = 0; k < rows.length; k++) {
+    if (rows[k][1] === null) continue;
+    const last = runs[runs.length - 1];
+    if (last && rows[k][0] - rows[last[1]][0] <= FILL_GAP) last[1] = k; else runs.push([k, k]);
+  }
+  const lines = [];
+  for (const [k0, k1] of runs) {
+    if (k1 - k0 < 1) continue;
+    const hs = [];
+    for (let k = k0; k <= k1; k++) {
+      if (rows[k][1] !== null) { hs.push(rows[k][1]); continue; }
+      let a = k - 1, b = k + 1;
+      while (rows[a][1] === null) a--;
+      while (rows[b][1] === null) b++;
+      hs.push(rows[a][1] + ((rows[b][1] - rows[a][1]) * (k - a)) / (b - a));
+    }
+    // (Its heights over the ellipsoid, and each point's rise along it: as fillOver's.)
+    const H = hs.map((h, q) => floorIn(rows[k0 + q][0]) + h), out = [];
+    for (let k = k0; k <= k1; k++) {
+      const q = k - k0, q0 = Math.max(0, q - 1), q1 = Math.min(H.length - 1, q + 1), [lon, lat] = axisAt(tube, e, rows[k][0]);
+      out.push(lon, lat, H[q], rows[k][0], (H[q1] - H[q0]) / Math.max(1e-6, rows[k0 + q1][0] - rows[k0 + q0][0]));
+    }
+    lines.push({ points: Float64Array.from(out), mouth: false, half: A.W + ENTRANCE_PAST });
+  }
+  return { bevel, fill: lines.length ? lines : null };
+}
+/* Metres the earth over a tube by its portal reaches past its walls' outer faces (as vector/portals.js FILL_PAST). */
+const ENTRANCE_PAST = 0.3;
+
+/* The plane a + b d + t c nearest [d, c, y] points (least squares; with b given, a and t only): [a, b, t]. Across no
+ * spread at all: t 0. */
+function planeOf(xs, b0) {
+  let n = 0, sd = 0, sc = 0, sy = 0, sdd = 0, scc = 0, sdc = 0, sdy = 0, scy = 0;
+  for (const [d, c, y] of xs) { n++; sd += d; sc += c; sy += y; sdd += d * d; scc += c * c; sdc += d * c; sdy += d * y; scy += c * y; }
+  const md = sd / n, mc = sc / n, my = sy / n;
+  const vdd = sdd / n - md * md, vcc = scc / n - mc * mc, vdc = sdc / n - md * mc, vdy = sdy / n - md * my, vcy = scy / n - mc * my;
+  let b, t;
+  if (b0 !== null) {
+    b = b0;
+    t = vcc > 1e-9 ? (vcy - b * vdc) / vcc : 0;
+  } else {
+    const det = vdd * vcc - vdc * vdc;
+    if (Math.abs(det) > 1e-9) { b = (vdy * vcc - vcy * vdc) / det; t = (vcy * vdd - vdy * vdc) / det; }
+    else { b = vdd > 1e-9 ? vdy / vdd : 0; t = 0; }
+  }
+  return [my - b * md - t * mc, b, t];
+}
+
+/* An outline's (sections.js outlineAt) top `c` metres from its middle: its arch over it there, else its walls' top; 0
+ * past its widest. */
+function outlineTop(o, c) {
+  const a = Math.abs(c);
+  if (a > sideOf(o)) return 0;
+  const walls = a <= o.half ? o.top : 0, x = o.archA > 0 ? a / o.archA : 2;
+  return x < 1 ? Math.max(walls, o.archY + o.archH * Math.sqrt(1 - x * x)) : walls;
+}
+
+/* The bore's middle d metres in from portal e (out of it negative), along its axis out of it and along its points in
+ * it: [lon, lat]. */
+function axisAt(tube, e, d) {
+  const p = tube.points, n = p.length / TUBE_POINT, L = tube.length;
+  if (d <= 0) {
+    const end = tube.ends[e], q = middleOf(p, n, e ? n - 1 : 0);
+    return [q[0] - (end.dirX * d) / metresLon(q[1]), q[1] - (end.dirY * d) / M_LAT];
+  }
+  const s = e ? Math.max(0, L - d) : Math.min(L, d);
+  let k = 0;
+  while (k + 2 < n && p[(k + 1) * TUBE_POINT + 2] < s) k++;
+  const a = middleOf(p, n, k), b = middleOf(p, n, k + 1), s0 = p[k * TUBE_POINT + 2], s1 = p[(k + 1) * TUBE_POINT + 2];
+  const f = s1 > s0 ? Math.min(1, Math.max(0, (s - s0) / (s1 - s0))) : 0;
+  return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+}
+
+/* The bore's middle d metres in from portal e (axisAt) and the way right of the way in there (east, north): [lon, lat,
+ * right east, right north]. */
+function frameIn(tube, e, d) {
+  const [lon, lat] = axisAt(tube, e, d);
+  if (d <= 0) { const w = wayIn(tube, e); return [lon, lat, w.rX, w.rY]; }
+  const p = tube.points, n = p.length / TUBE_POINT, L = tube.length, s = e ? Math.max(0, L - d) : Math.min(L, d);
+  let k = 0;
+  while (k + 2 < n && p[(k + 1) * TUBE_POINT + 2] < s) k++;
+  const a = k * TUBE_POINT, b = (k + 1) * TUBE_POINT, m = metresLon(p[a + 1]);
+  const sign = e ? -1 : 1, dx = (p[b] - p[a]) * m * sign, dy = (p[b + 1] - p[a + 1]) * M_LAT * sign, l = Math.hypot(dx, dy) || 1;
+  return [lon, lat, dy / l, -dx / l];
 }
 
 /* How wide the bore is at s (the samples' ratios, the nearest; 1 where none). */

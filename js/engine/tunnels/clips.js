@@ -13,6 +13,8 @@
  * here, pushGrid, which the tube is drawn up to), and its end and outer side are drawn there (ringMesh), round its walls
  * and vault: no face round it, no wing walls. On that ring, "it's still jagged": the ground's roof eased in and the cut's
  * notches filled (pushGrid), no gaps or bits of ring under a metre, its outer edge moved out edge by edge (ringPoints).
+ * And "make it like real tunnel entrances" (5.18w): the lining ends on one plane along the slope in front of the portal,
+ * earth filled in up to it over the tube (fit.js entranceOf), so the ring is a clean bevel and the tube stays closed.
  *
  * Per portal, the ground as drawn over the floor on a grid in the tube's own terms: rows CLIP_STEP metres apart along
  * it, from just past its mouth in until the ground stays over its vault (CLIP_CLEAR over its crown at every column for
@@ -63,6 +65,9 @@ const ROOF_UNDER = 0.5, ROOF_SLOPE = Math.tan((20 * Math.PI) / 180);
  * ring standing in teeth where the roof came and went); how many times its thickness its outer edge's corner may stand
  * out from the outline's (a mitre). */
 const ROUND_PASSES = 2, ROOF_HALF = 0.5, RING_GAP = 1, RING_RUN = 1, MITRE_MOST = 2;
+/* (5.18w) Metres higher and how gently the ground must lie for the grid to count it the tube's roof: surely the
+ * terrain's roof too (terrain.wgsl roofOver: ROOF_UNDER over the headroom, under 20° triangle by triangle). */
+const ROOF_SURE = 0.2, ROOF_SURE_SLOPE = Math.tan((15 * Math.PI) / 180);
 /* Bytes a vertex (passes/tunnels.js TUNNEL_VERTEX_LAYOUT, tunnel.c put_vertex). */
 const STRIDE = 52;
 
@@ -106,46 +111,51 @@ export function clipGrid(t, e, groundAt, missing = null) {
   }
   if (rows < 2) return null;
   const g = rows < most ? ground.slice(0, rows * cols) : ground;
-  const { values, roof, low } = pushGrid(g, rows, cols, CLIP_STEP, cStep, t.clear ?? 0);
+  // (The plane its lining ends on, across as the grid's columns run: right of the way the tube runs, at its far end
+  // the way out.)
+  const plane = f.bevel ? { a: f.bevel.a, b: f.bevel.b, t: e ? -f.bevel.t : f.bevel.t } : null;
+  const { values, roof, low } = pushGrid(g, rows, cols, d0, CLIP_STEP, c0, cStep, t.clear ?? 0, plane);
   return { d0, step: CLIP_STEP, rows, c0, cStep, cols, values, ground: g, roof, low };
 }
 
 /* What the tube is drawn up to over a grid's ground (5.18v), and how far the ground there is its roof.
  * Its roof: the cells where the ground lies the tube's headroom and ROOF_UNDER over the floor and under ROOF_SLOPE
- * (terrain.wgsl roofOver), lone ones and thin strips left out (worn off and grown back), blurred over the cells round
- * them, and on in from there along each column (the lining goes on under it: no end of it stands out of the hill
- * behind, ringMesh): 0 to 1.
+ * (terrain.wgsl roofOver), surely (ROOF_SURE higher and under ROOF_SURE_SLOPE, its edge worn off a cell: 5.18w, the
+ * terrain keeps its own roof triangle by triangle, and where the grid's roof reached past it the tube stood open
+ * under ground left out, a hole), eased in over the cells round its edge: 0 to 1, 0 past it.
  * What it is drawn up to: the ground pushed out by the lining's end, RING_OUT over it and as high as the ground a row
  * further in (a face's: the lining standing that far out of it), its notches filled (ROUND_PASSES of a blur, never
- * under it: ground lying evenly, flat or sloping, stays as it is), easing into the ground itself where that is the
- * roof, CLIP_SLACK under it (drawn up to it exactly: tunnel.wgsl's slack). (5.18v's second fix: cell by cell the roof
- * came and went where the ground lies about that high, the cut stepping 0.5 m at each and the lining's end standing in
- * teeth.) And `low`: the ground with its peaks shaved off the same way (never over it), which the ring's outer side
- * runs in under. { values, roof, low } as clipGrid's. */
-function pushGrid(G, rows, cols, step, cStep, clear) {
+ * under it: ground lying evenly, flat or sloping, stays as it is); up to the plane its lining ends on where that is
+ * higher (5.18w: fit.js entranceOf, the earth filled in up to it over the tube by its portal); easing into the ground
+ * itself where that is the roof, CLIP_SLACK under it (drawn up to it exactly: tunnel.wgsl's slack). And `low`: the
+ * ground with its peaks shaved off the same way (never over it), which the ring's outer side runs in under.
+ * `plane`: { a, b, t } (a + b d + t c over the floor, d metres in, c right as the columns run) or null. { values, roof,
+ * low } as clipGrid's. */
+function pushGrid(G, rows, cols, d0, step, c0, cStep, clear, plane) {
   const n = G.length, mask = new Float32Array(n);
   for (let i = 0; i < rows; i++) {
     const i0 = Math.max(0, i - 1), i1 = Math.min(rows - 1, i + 1);
     for (let j = 0; j < cols; j++) {
       const j0 = Math.max(0, j - 1), j1 = Math.min(cols - 1, j + 1), k = i * cols + j, g = G[k];
       const gd = (G[i1 * cols + j] - G[i0 * cols + j]) / ((i1 - i0) * step), gc = (G[i * cols + j1] - G[i * cols + j0]) / ((j1 - j0) * cStep);
-      mask[k] = clear > 0 && g >= clear + ROOF_UNDER && Math.hypot(gd, gc) <= ROOF_SLOPE ? 1 : 0;
+      mask[k] = clear > 0 && g >= clear + ROOF_UNDER + ROOF_SURE && Math.hypot(gd, gc) <= ROOF_SURE_SLOPE ? 1 : 0;
     }
   }
-  const roof = blurred(around(around(mask, rows, cols, Math.min), rows, cols, Math.max), rows, cols);
-  for (let k = cols; k < n; k++) roof[k] = Math.max(roof[k], roof[k - cols]);
+  const worn = around(mask, rows, cols, Math.min), soft = blurred(worn, rows, cols), roof = new Float32Array(n);
+  for (let k = 0; k < n; k++) roof[k] = worn[k] * Math.min(1, Math.max(0, soft[k]));
   const values = new Float32Array(n), low = Float32Array.from(G);
-  for (let k = 0; k < n; k++) {
-    const g = G[k], ring = Math.max(g + RING_OUT, k + cols < n ? G[k + cols] : g + RING_OUT);
-    values[k] = ring + (g - CLIP_SLACK - ring) * roof[k];
-  }
+  for (let k = 0; k < n; k++) values[k] = Math.max(G[k] + RING_OUT, k + cols < n ? G[k + cols] : G[k] + RING_OUT);
   for (let pass = 0; pass < ROUND_PASSES; pass++) {
     const up = blurred(values, rows, cols), down = blurred(low, rows, cols);
     for (let k = 0; k < n; k++) {
-      values[k] += (1 - roof[k]) * Math.max(0, up[k] - values[k]);
+      values[k] = Math.max(values[k], up[k]);
       low[k] = Math.min(low[k], down[k]);
     }
   }
+  for (let i = 0; plane && i < rows; i++) {
+    for (let j = 0; j < cols; j++) values[i * cols + j] = Math.max(values[i * cols + j], plane.a + plane.b * (d0 + i * step) + plane.t * (c0 + j * cStep));
+  }
+  for (let k = 0; k < n; k++) values[k] += (G[k] - CLIP_SLACK - values[k]) * roof[k];
   return { values, roof, low };
 }
 

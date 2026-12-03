@@ -37,11 +37,12 @@ export function placedCopy(r, box, portals) {
     ends: t.ends.map((e) => ({ type: e.type, lon: e.lon, lat: e.lat, dirX: e.dirX, dirY: e.dirY })),
     // Per portal: metres its tube runs on out of it, the floor's rise out there, its outline at the mouth (the walls'
     // half-width, the widest, the crown), whether a way crosses over its mouth (fit.js crossingsOver), the ground over
-    // the floor along its axis as the fit found it (clips.js, till the ground as drawn is known there).
+    // the floor along its axis as the fit found it (clips.js, till the ground as drawn is known there), the plane its
+    // lining ends on (5.18w: fit.js entranceOf; across right of the way in) or null.
     fit: (r.fit?.ends ?? [null, null]).map((f) => f && {
       collar: f.collar ?? 0, rise: f.rise ?? 0, half: f.outline?.half ?? 0, crown: f.outline?.crown ?? 0,
       side: f.outline ? (f.outline.lowR > 0 ? f.outline.archA : f.outline.half) : 0, crossed: Boolean(f.over?.length),
-      axis: f.axis ?? null }),
+      axis: f.axis ?? null, bevel: f.bevel ?? null }),
     collarWidth: r.fit?.collarWidth ?? 0,
     // (The headroom its kind needs and its cross-section's points: its lining's end round its mouths, clips.js.)
     clear: clearanceFor(t, r.kind),

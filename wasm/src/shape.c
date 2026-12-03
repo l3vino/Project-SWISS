@@ -165,6 +165,12 @@
 #define EDGE_FIT 9u               /* points along the edge a road's height there is fitted to */
 #define FIT_CORE 0.5              /* within this share of its half-width of its middle, where it can be (else over all of it) */
 #define INSET 0.5                 /* metres from the tile's edge every line inserted stops: its vertices there stay the tile's own */
+/* Earth filled in over a tunnel's tube (js/engine/vector/portals.js FILL_PRIORITY, under every kind's: a short tube's
+ * cover, and since 5.18w the earth over a tube by its portal, his words: "make it like real tunnel entrances") only ever
+ * raises the ground: ground over its level width stays where it is, and no cut face is made beside it (a line of it
+ * over a slope dug the high side down to it). */
+#define FILL_PRIORITY 1.0
+INLINE int raises_only(double priority) { return priority > FILL_PRIORITY - 0.5 && priority < FILL_PRIORITY + 0.5; }
 
 /* ---- a triangulation that can be split ------------------------------------ */
 
@@ -935,17 +941,18 @@ static double edge_dz(const Prep *prep, const RoadPiece *pieces, const Pins *pin
       if (zFloor > zr) { zr = zFloor; tol *= 1.0 - wFloor; }
     }
     const double lo = zr - tol, hi = zr + tol;
+    const int fill = raises_only(pieces[i].priority);
     if (in <= 0) {
       const double pr = pieces[i].priority;
       if (!level || pr > prLevel || (pr == prLevel && (d < dLevel || (d == dLevel && zr < sLevel)))) {
-        zLevel = zt < lo ? lo : zt > hi ? hi : zt;
+        zLevel = zt < lo ? lo : zt > hi && !fill ? hi : zt;
         prLevel = pr; dLevel = d; sLevel = zr;
       }
       level = 1;
       continue;
     }
     const double t = in / EDGE_BAND, reach = EDGE_FACE * in / (1.0 - t);
-    const double zs = zt < lo - reach ? lo - reach : zt > hi + reach ? hi + reach : zt;
+    const double zs = zt < lo - reach ? lo - reach : zt > hi + reach && !fill ? hi + reach : zt;
     const double dzs = zs - zt;
     if (m_abs(dzs) < 1e-6) continue;
     const double r = (1.0 - t) / (t > 1e-6 ? t : 1e-6), w = m_abs(dzs) * r * r;
@@ -1762,7 +1769,7 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
         double zp = at_value(&at, pz);
         if (d <= P->half) {
           double pr = Ln->priority;
-          if (!level || pr > prLevel || (pr == prLevel && d < dLevel)) { zLevel = zp; prLevel = pr; dLevel = d; }
+          if (!level || pr > prLevel || (pr == prLevel && d < dLevel)) { zLevel = raises_only(pr) && zp < zt ? zt : zp; prLevel = pr; dLevel = d; }
           level = 1;
           continue;
         }
@@ -1779,6 +1786,7 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
          * band, back to the ground (a rock face that never meets it ends in
          * a step). */
         int cut = zt > zp;
+        if (cut && raises_only(Ln->priority)) continue;   /* (earth filled in digs nothing) */
         double f = at_value(&at, across >= 0 ? pfl : pfr);
         double rise = in < FOOT ? f * in * in / (2.0 * FOOT) : f * (in - 0.5 * FOOT);
         double face = cut ? zp + rise : zp - rise;

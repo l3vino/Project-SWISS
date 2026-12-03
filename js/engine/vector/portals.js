@@ -26,7 +26,10 @@
  *     bridges a short tube, and a road over an underpass's mouth by the Ceneri north portal dipped 5.6 m into it);
  *   - the ground filled in over a short tube where the bare ground has none over it (tunnels/fit.js fillOver, 5.18o:
  *     over that underpass the elevation model reads the floor the whole 40 m): lines of their own at the height the
- *     tube was fitted under, of the least priority (every way over the tube keeps its own level).
+ *     tube was fitted under, of the least priority (every way over the tube keeps its own level);
+ *   - the earth over a tube by its portal where it would stand out of the ground (5.18w, his words: "make it like real
+ *     tunnel entrances": fit.js entranceOf), up to the slope its lining ends on and its lining and soil over it, laid
+ *     the same way. Both only ever raise the ground (shape.c): nothing is dug.
  */
 
 import { PIN_FLOATS, PIN_BELOW } from './bridges.js';
@@ -72,7 +75,7 @@ export function floorKey(q) {
     `${(q.outY ?? 0).toFixed(3)},${q.half.toFixed(2)},${(q.collar ?? 0).toFixed(2)},` +
     `${(q.over ?? []).map((c) => `${c.lon.toFixed(6)}/${c.lat.toFixed(6)}/${c.hold.toFixed(1)}/${c.z.toFixed(2)}`).join(';')},` +
     `${(q.side ?? 0).toFixed(2)},` +
-    `${(q.fill ?? []).map((l) => `${l.points.length}:${l.points[2].toFixed(2)}:${l.points[l.points.length - 2].toFixed(1)}:${l.mouth ? 1 : 0}`).join(';')}`;
+    `${(q.fill ?? []).map((l) => `${l.points.length}:${l.points[2].toFixed(2)}:${l.points[l.points.length - 2].toFixed(1)}:${l.mouth ? 1 : 0}:${(l.half ?? 0).toFixed(2)}`).join(';')}`;
 }
 
 /**
@@ -169,14 +172,15 @@ export function portalPinsFor(runs, floors, tile = { z: 0, x: 0, y: 0, extent: 0
       if (best.over) for (const c of best.over) holdOver(c, run.ends[e].over);
     }
   }
-  // The ground filled in over a short tube where the bare ground has none (5.18o: tunnels/fit.js fillOver), from its
-  // portal in: lines of their own as wide as the tube to its walls' outer faces (and FILL_PAST), their ground pinned
-  // at their height at every point, square at the mouth (side 2 there, 3 between: shape.c); of the least priority
-  // (every way over the tube keeps its own level); laid by every tile they come near (a terrain tile is cut with the
-  // road tiles over it only).
+  // The ground filled in over a short tube where the bare ground has none (5.18o: tunnels/fit.js fillOver), and the
+  // earth over a tube by its portal (5.18w: fit.js entranceOf, its own half-width), from its portal in: lines of their
+  // own as wide as the tube to its walls' outer faces (and FILL_PAST), their ground pinned at their height at every
+  // point, square at a mouth they start at (side 2 there, 3 between: shape.c); of the least priority (every way over
+  // the tube keeps its own level), raising the ground only (shape.c raises_only); laid by every tile they come near (a
+  // terrain tile is cut with the road tiles over it only).
   for (const f of floors) {
-    const half = (f.side ?? f.half ?? 0) + FILL_PAST;
     for (const fill of f.fill ?? []) {
+      const half = fill.half ?? (f.side ?? f.half ?? 0) + FILL_PAST;
       const c = fill.points;
       if (c.length < 2 * FILL_POINT || !(half > FILL_PAST) || !reaches(c, half + FILL_MARGIN)) continue;
       const line = 65535 - own++;
