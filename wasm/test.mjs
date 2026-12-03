@@ -2213,11 +2213,10 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   if (h0.face !== 4 || h0.collar !== 0 || Math.abs(crown - 6.2) > 1e-9 || hill.collarWidth !== 0.8 || hill.floor.dipped > 1e-6)
     problems.push(`hillside portal ${JSON.stringify({ face: h0.face, collar: h0.collar, crown, collarWidth: hill.collarWidth, dipped: hill.floor.dipped })}`);
   // (5.18w) Its entrance (fit.js entranceOf): the hillside rising 1 in 2, gentler than earth stands, its lining ends on
-  // a plane rising 1 in 1.5 over the slope (raised till 90% of the slope crossing the tube lies 0.5 m under it), level
-  // across; earth filled in over the tube from where that plane less 0.5 m rises 0.2 m over the hillside (6 m in) up to
-  // it and on at its lining and 0.5 m of soil (7.5 m over the floor) till the hillside covers that (17 m in). The same
-  // hillside falling away 1.2 m a metre to its left: the plane tilted down that way (half a metre a metre at most),
-  // earth filled in; a portal in a cliff: no plane, no earth.
+  // a plane from 0.5 m over the floor at its mouth rising 1 in 1.5, level across; earth filled in over the tube from its
+  // mouth up to that plane less 0.5 m and on at its lining and 0.5 m of soil (7.5 m over the floor) till the hillside
+  // covers that (17 m in). The same hillside falling away 1.2 m a metre to its left: the plane tilted down that way (a
+  // quarter metre a metre at most), earth filled in; a portal in a cliff: no plane, no earth.
   const slopeAt = (x) => Math.max(-0.2, 0.5 * (x - 3.25));
   const tilted = fitOn(straight(1500, 'rail', 2), (x, y) => slopeAt(Math.min(x, 1500 - x)) - (y > 0 ? 1.2 * y : 0), false);
   const cliff = fitOn(straight(1500, 'rail', 2), (x) => (Math.min(x, 1500 - x) > 0.5 ? 30 : -0.2), false);
@@ -2230,8 +2229,8 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
     `${hf ? `from ${fillFrom} to ${fillTo} m in, ${fillAt10.toFixed(2)} m up 10 m in (${want10.toFixed(2)} wanted), ${hf.half.toFixed(2)} m either side` : 'none'}; ` +
     `the hillside falling away to its left: tilt ${tb ? tb.t.toFixed(3) : '-'}, ${tilted.ends[0].fill ? 'earth filled in' : 'no earth'}; in a cliff: ` +
     `${cliff.ends[0].bevel ? 'a plane' : 'no plane'}, ${cliff.ends[0].fill ? 'earth' : 'no earth'}`;
-  if (!(hb && Math.abs(hb.b - 2 / 3) < 1e-6 && Math.abs(hb.t) < 0.05 && hf && fillFrom >= 5 && fillFrom <= 7 && fillTo >= 16 && fillTo <= 19 &&
-        Math.abs(fillAt10 - want10) < 0.05 && Math.abs(hf.half - (2.5 + 0.8 + 0.3)) < 1e-6 && tb && tb.t > 0.1 && tb.t <= 0.5 + 1e-9 && tilted.ends[0].fill &&
+  if (!(hb && Math.abs(hb.b - 2 / 3) < 1e-6 && Math.abs(hb.t) < 0.05 && Math.abs(hb.a - 0.5) < 1e-9 && hf && fillFrom <= 1 && fillTo >= 16 && fillTo <= 19 &&
+        Math.abs(fillAt10 - want10) < 0.05 && Math.abs(hf.half - (2.5 + 0.8 + 0.3)) < 1e-6 && tb && tb.t > 0.1 && tb.t <= 0.25 + 1e-9 && tilted.ends[0].fill &&
         !cliff.ends[0].bevel && !cliff.ends[0].fill)) problems.push(entranceLine);
   // (5.18n) A 40 m road tunnel under a railway on level ground (the bare ground has the railway's bridge left out: no
   // room over the road; by the Ceneri north portal 0.34 m), fitted under the railway's ground as shaped

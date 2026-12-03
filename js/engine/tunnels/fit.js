@@ -69,7 +69,7 @@ const ENTRANCE_IN = 24, ENTRANCE_ACROSS = 2.5, ENTRANCE_COLS = 9;
  * BEVEL_TILT, BEVEL_COVER of the ground inside the tube's height under it, fitted to BEVEL_CELLS of that ground at the
  * least; earth filled in over the tube where the bare ground lies FILL_LEAST or more under the slope or under its
  * lining and SOIL over that, merged over gaps of FILL_GAP. */
-const RING_OUT = 0.5, BEVEL_LEAST = 1 / 1.5, BEVEL_TILT = 0.5, BEVEL_COVER = 0.9, BEVEL_CELLS = 6;
+const RING_OUT = 0.5, BEVEL_LEAST = 1 / 1.5, BEVEL_TILT = 0.25, BEVEL_COVER = 0.9, BEVEL_CELLS = 6;
 const SOIL = 0.5, FILL_LEAST = 0.2;
 /* The ground along the tube: at each of its points along a short tube (every 2 m), else every ALONG_NEAR metres within
  * NEAR_PORTAL of a portal (from the finest tiles) and every ALONG_FAR beyond (from tiles of FAR_LEVEL at the finest: a
@@ -400,11 +400,11 @@ function fillOver(tube, ends, floorAt, topAt, pts, bare) {
  * lies in the plane of its slope), so what shows is the earth's slope with the lining's end round the opening; no face,
  * no wing walls. From the bare ground across the tube by the portal (fitPoints' `across`), metres over its floor:
  *   bevel: the plane its lining ends on, a + b d + t c metres over the floor at d metres in (out of the portal
- *     negative) and c right of the bore's middle as the way in runs: fitted to the ground lying inside the tube's
- *     height from its mouth in, RING_OUT over it (its lining's end standing that far out of the slope, clips.js),
- *     rising in at least BEVEL_LEAST, tilting across at most BEVEL_TILT, raised till BEVEL_COVER of that ground lies
- *     under it; null where under BEVEL_CELLS of the ground lies so (a mouth in a cliff: the lining whole from the
- *     mouth in, as before);
+ *     negative) and c right of the bore's middle as the way in runs: its foot RING_OUT over the floor at the mouth,
+ *     rising over the ground lying inside the tube's height from there in (RING_OUT over it: its lining's end standing
+ *     that far out of the slope, clips.js), tilting across as that does (BEVEL_TILT at most), steep enough for
+ *     BEVEL_COVER of it to lie under it and BEVEL_LEAST at least; null where under BEVEL_CELLS of the ground lies so (a
+ *     mouth in a cliff: the lining whole from the mouth in, as before);
  *   fill: the earth filled in over the tube from its mouth in, wherever the bare ground across it lies FILL_LEAST or
  *     more under the slope (the plane less RING_OUT) or under its lining and SOIL over that: a line along the bore's
  *     middle a point a metre, as high as the place across needing the most (shape.c raises the ground only, and makes
@@ -432,15 +432,14 @@ function entranceOf(tube, e, f, floorAt, collarWidth, pts, ground) {
   }
   let bevel = null;
   if (face.length >= BEVEL_CELLS) {
-    let [a, b, t] = planeOf(face, null);
-    if (!(b >= BEVEL_LEAST)) [a, b, t] = planeOf(face, BEVEL_LEAST);
-    if (Math.abs(t) > BEVEL_TILT) {
-      t = Math.sign(t) * BEVEL_TILT;
-      a = face.reduce((sum, [d, c, y]) => sum + y - b * d - t * c, 0) / face.length;
-    }
-    const over = face.map(([d, c, y]) => y - (a + b * d + t * c)).sort((x, y) => x - y);
-    a += Math.max(0, over[Math.min(over.length - 1, Math.floor(BEVEL_COVER * (over.length - 1)))]);
-    bevel = { a, b, t };
+    // Its foot RING_OUT over the floor at the mouth (where the floor meets the ground), tilting across as the slope does
+    // (least squares, BEVEL_TILT at most), rising in steeply enough that BEVEL_COVER of the slope lies under it,
+    // BEVEL_LEAST at least. (Raised instead of steepened, by the Ceneri base tunnel's north portal it stood 4.1 m over
+    // the floor at the mouth, the earth filled in as high there.)
+    const t = Math.max(-BEVEL_TILT, Math.min(BEVEL_TILT, tiltOf(face, from)));
+    const slopes = face.filter(([d]) => d - from >= 1).map(([d, c, y]) => (y - RING_OUT - t * c) / (d - from)).sort((x, y) => x - y);
+    const b = Math.max(BEVEL_LEAST, slopes.length ? slopes[Math.min(slopes.length - 1, Math.floor(BEVEL_COVER * (slopes.length - 1)))] : 0);
+    bevel = { a: RING_OUT - b * from, b, t };
   }
   // Per metre in from the mouth: the height the place across needing the most needs, or null.
   const rows = [];
@@ -487,23 +486,16 @@ function entranceOf(tube, e, f, floorAt, collarWidth, pts, ground) {
 /* Metres the earth over a tube by its portal reaches past its walls' outer faces (as vector/portals.js FILL_PAST). */
 const ENTRANCE_PAST = 0.3;
 
-/* The plane a + b d + t c nearest [d, c, y] points (least squares; with b given, a and t only): [a, b, t]. Across no
- * spread at all: t 0. */
-function planeOf(xs, b0) {
-  let n = 0, sd = 0, sc = 0, sy = 0, sdd = 0, scc = 0, sdc = 0, sdy = 0, scy = 0;
-  for (const [d, c, y] of xs) { n++; sd += d; sc += c; sy += y; sdd += d * d; scc += c * c; sdc += d * c; sdy += d * y; scy += c * y; }
-  const md = sd / n, mc = sc / n, my = sy / n;
-  const vdd = sdd / n - md * md, vcc = scc / n - mc * mc, vdc = sdc / n - md * mc, vdy = sdy / n - md * my, vcy = scy / n - mc * my;
-  let b, t;
-  if (b0 !== null) {
-    b = b0;
-    t = vcc > 1e-9 ? (vcy - b * vdc) / vcc : 0;
-  } else {
-    const det = vdd * vcc - vdc * vdc;
-    if (Math.abs(det) > 1e-9) { b = (vdy * vcc - vcy * vdc) / det; t = (vcy * vdd - vdy * vdc) / det; }
-    else { b = vdd > 1e-9 ? vdy / vdd : 0; t = 0; }
+/* How a plane through RING_OUT over the floor at d = `from` best tilts across [d, c, y] points: the t of
+ * RING_OUT + b (d - from) + t c nearest them (least squares); 0 where they do not spread across. */
+function tiltOf(xs, from) {
+  let sdd = 0, sdc = 0, scc = 0, sdy = 0, scy = 0;
+  for (const [d, c, y] of xs) {
+    const u = d - from, v = y - RING_OUT;
+    sdd += u * u; sdc += u * c; scc += c * c; sdy += u * v; scy += c * v;
   }
-  return [my - b * md - t * mc, b, t];
+  const det = sdd * scc - sdc * sdc;
+  return Math.abs(det) > 1e-9 * Math.max(1, sdd * scc) ? (scy * sdd - sdy * sdc) / det : 0;
 }
 
 /* An outline's (sections.js outlineAt) top `c` metres from its middle: its arch over it there, else its walls' top; 0
