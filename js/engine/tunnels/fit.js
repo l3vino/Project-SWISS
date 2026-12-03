@@ -68,7 +68,7 @@ const ENTRANCE_IN = 24, ENTRANCE_ACROSS = 2.5, ENTRANCE_COLS = 9;
  * RING_OUT), rising in at least BEVEL_LEAST (1:1.5, as earth stands: shape.c FILL_SLOPE), BEVEL_COVER of the ground
  * inside the tube's height over its middle (BEVEL_MIDDLE of its widest either side) under it, fitted to BEVEL_CELLS of
  * that ground at the least; earth filled in over the tube where the bare ground lies FILL_LEAST or more under the slope
- * (no steeper than BEVEL_LEAST from the mouth) or under its lining and SOIL over that, merged over gaps of FILL_GAP. */
+ * (no steeper than BEVEL_LEAST from the mouth) or under its lining and SOIL over that. */
 const RING_OUT = 0.5, BEVEL_LEAST = 1 / 1.5, BEVEL_COVER = 0.9, BEVEL_CELLS = 6, BEVEL_MIDDLE = 0.5;
 const SOIL = 0.5, FILL_LEAST = 0.2;
 /* The ground along the tube: at each of its points along a short tube (every 2 m), else every ALONG_NEAR metres within
@@ -406,11 +406,11 @@ function fillOver(tube, ends, floorAt, topAt, pts, bare) {
  *     the ground lies so (a mouth in a cliff: the lining whole from the mouth in, as before);
  *   fill: the earth filled in over the tube from its mouth in, wherever the bare ground across it lies FILL_LEAST or
  *     more under the slope (the plane less RING_OUT, no steeper than BEVEL_LEAST from the mouth: where the plane rises
- *     more steeply the lining's end stands out over the earth) or under its lining and SOIL over that: a line along the bore's
- *     middle a point a metre, as high as the place across needing the most (shape.c raises the ground only, and makes
- *     its sides fall 1:1.5), places needing none for up to FILL_GAP metres between kept in it; as fillOver's lines, its
- *     ends not square, its half-width to the tube's walls' outer faces and FILL_PAST: [{ points, mouth: false, half }]
- *     or null.
+ *     more steeply the lining's end stands out over the earth) or under its lining and SOIL over that: one line along
+ *     the bore's middle a point a metre, from the mouth (square there, its foot at the floor) to the last place needing
+ *     any, as high as the place across needing the most (shape.c raises the ground only, and makes its sides fall
+ *     1:1.5); as fillOver's lines, its half-width to the tube's walls' outer faces and ENTRANCE_PAST: [{ points, mouth:
+ *     true, half }] or null.
  */
 function entranceOf(tube, e, f, floorAt, collarWidth, pts, ground) {
   const A = pts?.across?.[e];
@@ -460,33 +460,33 @@ function entranceOf(tube, e, f, floorAt, collarWidth, pts, ground) {
     }
     rows.push([d, need > -Infinity ? need : null]);
   }
-  // Runs of them (gaps up to FILL_GAP kept, their heights between their neighbours'), as lines along the bore's middle.
-  const runs = [];
-  for (let k = 0; k < rows.length; k++) {
-    if (rows[k][1] === null) continue;
-    const last = runs[runs.length - 1];
-    if (last && rows[k][0] - rows[last[1]][0] <= FILL_GAP) last[1] = k; else runs.push([k, k]);
-  }
-  const lines = [];
-  for (const [k0, k1] of runs) {
-    if (k1 - k0 < 1) continue;
-    const hs = [];
-    for (let k = k0; k <= k1; k++) {
-      if (rows[k][1] !== null) { hs.push(rows[k][1]); continue; }
-      let a = k - 1, b = k + 1;
-      while (rows[a][1] === null) a--;
-      while (rows[b][1] === null) b++;
-      hs.push(rows[a][1] + ((rows[b][1] - rows[a][1]) * (k - a)) / (b - a));
+  // One line along the bore's middle, from the mouth (square there: the earth ends on the mouth's plane, nothing of it
+  // in front over the way out; rounded, its slopes spread out over the open track) to the last place needing any:
+  // before the first such place the slope from the mouth (its foot at the floor there), between two of them their
+  // heights' line. (Raising the ground only, it changes nothing where that lies higher.)
+  let first = -1, last = -1;
+  for (let k = 0; k < rows.length; k++) if (rows[k][1] !== null) { if (first < 0) first = k; last = k; }
+  if (first < 0 || last < 1) return { bevel, fill: null };
+  const hs = [];
+  for (let k = 0; k <= last; k++) {
+    if (rows[k][1] !== null) { hs.push(rows[k][1]); continue; }
+    if (k < first) {
+      const lead = bevel ? Math.min(bevel.a + bevel.b * rows[k][0] - RING_OUT, BEVEL_LEAST * (rows[k][0] - from)) : 0;
+      hs.push(Math.max(0, Math.min(lead, rows[first][1])));
+      continue;
     }
-    // (Its heights over the ellipsoid, and each point's rise along it: as fillOver's.)
-    const H = hs.map((h, q) => floorIn(rows[k0 + q][0]) + h), out = [];
-    for (let k = k0; k <= k1; k++) {
-      const q = k - k0, q0 = Math.max(0, q - 1), q1 = Math.min(H.length - 1, q + 1), [lon, lat] = axisAt(tube, e, rows[k][0]);
-      out.push(lon, lat, H[q], rows[k][0], (H[q1] - H[q0]) / Math.max(1e-6, rows[k0 + q1][0] - rows[k0 + q0][0]));
-    }
-    lines.push({ points: Float64Array.from(out), mouth: false, half: A.W + ENTRANCE_PAST });
+    let a = k - 1, b = k + 1;
+    while (rows[a][1] === null) a--;
+    while (rows[b][1] === null) b++;
+    hs.push(rows[a][1] + ((rows[b][1] - rows[a][1]) * (k - a)) / (b - a));
   }
-  return { bevel, fill: lines.length ? lines : null };
+  // (Its heights over the ellipsoid, and each point's rise along it: as fillOver's.)
+  const H = hs.map((h, k) => floorIn(rows[k][0]) + h), out = [];
+  for (let k = 0; k <= last; k++) {
+    const k0 = Math.max(0, k - 1), k1 = Math.min(last, k + 1), [lon, lat] = axisAt(tube, e, rows[k][0]);
+    out.push(lon, lat, H[k], rows[k][0], (H[k1] - H[k0]) / Math.max(1e-6, rows[k1][0] - rows[k0][0]));
+  }
+  return { bevel, fill: [{ points: Float64Array.from(out), mouth: true, half: A.W + ENTRANCE_PAST }] };
 }
 /* Metres the earth over a tube by its portal reaches past its walls' outer faces (as vector/portals.js FILL_PAST). */
 const ENTRANCE_PAST = 0.3;

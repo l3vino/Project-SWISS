@@ -2214,8 +2214,8 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
     problems.push(`hillside portal ${JSON.stringify({ face: h0.face, collar: h0.collar, crown, collarWidth: hill.collarWidth, dipped: hill.floor.dipped })}`);
   // (5.18w) Its entrance (fit.js entranceOf): the hillside rising 1 in 2, gentler than earth stands, its lining ends on
   // a plane from 0.5 m over the floor at its mouth rising 1 in 1.5, level across; earth filled in over the tube from its
-  // mouth up to that plane less 0.5 m and on at its lining and 0.5 m of soil (7.5 m over the floor) till the hillside
-  // covers that (17 m in). The same hillside falling away 1.2 m a metre to its left: the same plane (level across), the
+  // mouth (square there: none of it in front over the way out) up to that plane less 0.5 m and on at its lining and
+  // 0.5 m of soil (7.5 m over the floor) till the hillside covers that (17 m in). The same hillside falling away 1.2 m a metre to its left: the same plane (level across), the
   // earth on that side as high as over the middle, and on further in; a portal in a cliff: no plane, no earth.
   const slopeAt = (x) => Math.max(-0.2, 0.5 * (x - 3.25));
   const tilted = fitOn(straight(1500, 'rail', 2), (x, y) => slopeAt(Math.min(x, 1500 - x)) - (y > 0 ? 1.2 * y : 0), false);
@@ -2236,7 +2236,7 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
     `the hillside falling away to its left: a plane rising ${tb ? tb.b.toFixed(3) : '-'}, earth ${tf ? `to ${tiltTo} m in` : 'none'}; a face rising 2 in 1, ` +
     `its left low: a plane rising ${sb ? sb.b.toFixed(2) : '-'}, its earth at most ${steepest.toFixed(3)} m over 1 in 1.5 from the mouth; in a cliff: ` +
     `${cliff.ends[0].bevel ? 'a plane' : 'no plane'}, ${cliff.ends[0].fill ? 'earth' : 'no earth'}`;
-  if (!(hb && Math.abs(hb.b - 2 / 3) < 1e-6 && Math.abs(hb.a - 0.5) < 1e-9 && hf && fillFrom <= 1 && fillTo >= 16 && fillTo <= 19 &&
+  if (!(hb && Math.abs(hb.b - 2 / 3) < 1e-6 && Math.abs(hb.a - 0.5) < 1e-9 && hf && hf.mouth === true && fillFrom === 0 && fillTo >= 16 && fillTo <= 19 &&
         Math.abs(fillAt10 - want10) < 0.05 && Math.abs(hf.half - (2.5 + 0.8 + 0.3)) < 1e-6 && tb && Math.abs(tb.b - 2 / 3) < 1e-6 && tf && tiltTo > fillTo &&
         sb && sb.b > 1.5 && sf && steepest <= 1e-6 &&
         !cliff.ends[0].bevel && !cliff.ends[0].fill)) problems.push(entranceLine);
