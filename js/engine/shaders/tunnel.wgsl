@@ -90,7 +90,7 @@ struct Tube {
   ceiling    : f32,     // a ventilation ceiling's height, 0 none
   flags      : u32,     // LOOK_SLAB, LOOK_MASONRY, LOOK_SAFETY
   ways       : u32,     // a road's: 1 one way, 2 both ways
-  _p3        : f32,
+  crown      : f32,     // metres up its vault's crown is, one line's section (the bore lifts it as it does the lamps)
   // Per portal (5.18u, tunnels/clips.js): its grid of the ground as drawn over the floor: its first row's metres in from
   // the portal (out of it negative), metres between rows, its first column's metres right of the bore's middle, metres
   // between columns (clipA); its rows, its columns, where its values start in clipGround, whether it has one (clipB).
@@ -117,6 +117,11 @@ struct VSOut {
   @location(11) near  : vec2f,   // and the nearest track left and right of it, metres from it (its Mercator's place)
 };
 
+// How much higher than one line's the vault stands where the bore is `wide` lines wide, over the springline (sections.js
+// vaultUp, tunnel.c vault_up): by the square root of it, at most VAULT_UP.
+const VAULT_UP : f32 = 1.15;
+fn vaultUp(wide : f32) -> f32 { return min(sqrt(max(wide, 0.0)), VAULT_UP); }
+
 @vertex
 fn vs(@location(0) position : vec3f, @location(1) normal : vec4f, @location(2) along : f32,
       @location(3) ah : vec2f, @location(4) merc : vec2f, @location(5) way : vec4f, @location(6) bore : vec2f) -> VSOut {
@@ -135,7 +140,7 @@ fn vs(@location(0) position : vec3f, @location(1) normal : vec4f, @location(2) a
   // The lamps' place, stretched with the bore as the mesh stretches its section (tunnel.c, placed).
   let middle = bore.x * 64.0;
   let wide = 1.0 + bore.y * 16.0;
-  let up = select(tube.lamp.y, tube.spring + (tube.lamp.y - tube.spring) * min(sqrt(wide), 1.15), tube.lamp.y > tube.spring);
+  let up = select(tube.lamp.y, tube.spring + (tube.lamp.y - tube.spring) * vaultUp(wide), tube.lamp.y > tube.spring);
   out.lamp = vec2f(middle + tube.lamp.x * wide, up);
   out.bore = vec2f(middle, wide);
   return out;
@@ -666,6 +671,10 @@ fn fs(in : VSOut) -> @location(0) vec4f {
 // little over the floor in a mouth were left out, a gap of 1.5 m in all four tracks at the Ceneri north portal).
 // CLIP_SLACK: metres a pixel may stand over the ground as the grid has it and still be drawn (the grid misses the
 // terrain's own triangles by a little: a sliver of the tube at the hole's rim rather than a slit to under the ground).
+// What hangs in the vault (over the springline: the conductor rails, their arms and insulators, the luminaires, the
+// fans) goes where the vault over it goes: it is tested at the crown, not at its own height (5.18w: where the Ceneri base
+// tunnel's north portal ends on its steep bevel, the conductor rails ran on a metre past the vault cut over them, beams
+// hanging in the open; the vault right over one is lower than the crown, so it stands a little further out than they).
 const CLIP_SLACK : f32 = 0.1;
 
 fn tOverGround(in : VSOut) -> bool {
@@ -687,7 +696,9 @@ fn tOverGround(in : VSOut) -> bool {
   let i = u32(b.z) + u32(r0) * n + u32(c0);
   let fc = cc - c0;
   let g = mix(mix(clipGround[i], clipGround[i + 1u], fc), mix(clipGround[i + n], clipGround[i + n + 1u], fc), rr - r0);
-  return in.ah.y > g + CLIP_SLACK;
+  let hung = (m == T_FIXTURE || m == T_INSULATOR || m == T_LAMP) && in.ah.y > tube.spring && tube.crown > tube.spring;
+  let h = select(in.ah.y, tube.spring + (tube.crown - tube.spring) * vaultUp(in.bore.y), hung);
+  return h > g + CLIP_SLACK;
 }
 
 // A mesh with a portal's grid (passes/tunnels.js): as fs, what of it stands over the ground left out.

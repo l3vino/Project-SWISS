@@ -195,12 +195,13 @@ export class TunnelsPass {
       // The lamps' light against daylight (the eye adapts to it inside: tunnels.js EYE).
       d[o + 21] = EYE.interior;
       // What it is for (5.17n, sections.js lookFor): the floor between its walkways, their height, its ventilation
-      // ceiling's, its flags and ways.
+      // ceiling's, its flags and ways; its vault's crown (5.18w: what hangs in the vault goes with it at a portal).
       d[o + 22] = m.inner;
       d[o + 23] = m.kerb;
       d[o + 24] = m.ceiling;
       w[o + 25] = m.flags;
       w[o + 26] = m.ways;
+      d[o + 27] = m.crown ?? 0;
       // Its portals' grids of the ground as drawn (5.18u, tunnel.wgsl tOverGround): per end clipA, then per end clipB.
       let clipped = false;
       for (let e = 0; e < 2; e++) {

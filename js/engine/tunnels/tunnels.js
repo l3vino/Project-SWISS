@@ -1216,8 +1216,10 @@ export class TunnelSet {
         // Lamps on a ceiling slab stay at its height however wide the bore (the shader lifts only those over spring).
         look: look.look, flags: look.flags, ways: look.ways, wall: look.wall, spring: sec.ceiling ? 1000 : sec.spring,
         // The floor between the walkways and their height (one line's: the shader stretches it with the bore), the
-        // ventilation ceiling's height (its exhaust openings).
+        // ventilation ceiling's height (its exhaust openings), its vault's crown (one line's: what hangs in the vault
+        // goes with it at a portal, tunnel.wgsl tOverGround).
         inner: sec.low?.inner ?? sec.half, kerb: sec.kerb > 0 && sec.walkway > 0 ? sec.kerb : 0, ceiling: sec.ceiling ?? 0,
+        crown: sec.height,
         // The daylight falls in at each mouth.
         portals: [f[0] ? 0 : -1e9, f[1] ? near.length : 1e9],
         inside: false,
@@ -1471,7 +1473,7 @@ export class TunnelSet {
 
 /** A mesh's fields the render thread draws it with (view.js; passes/tunnels.js), sent with its buffers. */
 export const MESH_FIELDS = ['id', 'origin', 'originLonLat', 'zoom', 'mercOrigin', 'center', 'radius', 'indexCount', 'bytes', 'lampStep', 'lamp',
-  'lampColour', 'lampSize', 'look', 'flags', 'ways', 'wall', 'spring', 'inner', 'kerb', 'ceiling', 'portals', 'cut'];
+  'lampColour', 'lampSize', 'look', 'flags', 'ways', 'wall', 'spring', 'inner', 'kerb', 'ceiling', 'crown', 'portals', 'cut'];
 
 /* A tube's floor along it for the probe: [s, height] at most every 10 m (41 at most), its ends among them. */
 function floorSamples(r) {
