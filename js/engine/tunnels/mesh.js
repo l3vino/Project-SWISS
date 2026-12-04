@@ -34,8 +34,9 @@ const WALL_THIN = 0.02;
  * tube met the junction cavern's end wall 3.8° turned: the wall stood 0.26 m past its end at one side, a slab across the
  * way in, and a wedge open between the two at the other). */
 export const FACE_STEP = 0.05;
-/* Metres a track's middle stays in from the edge of the floor (tunnel.c TRACK_EDGE: half a sleeper and some). */
-const TRACK_EDGE = 1.5;
+/* Metres a track's middle stays in from the edge of the floor (tunnel.c TRACK_EDGE: half a sleeper and some). Lines
+ * more than WALK_WIDE wider than one (tunnel.c walkway_at) have their walkways gone, smoothly from one line. */
+const TRACK_EDGE = 1.5, WALK_WIDE = 0.12;
 const EQUATOR = 2 * Math.PI * 6378137;
 
 /**
@@ -45,14 +46,14 @@ const EQUATOR = 2 * Math.PI * 6378137;
  * @param half     one line's half-width of the cross-section (sections.js), metres
  * @param zoom     the imagery reference zoom the Mercator positions are in
  * @param from, to metres along the tube the mesh covers
- * @param floorHalf  the section's half-width at its floor (sections.js low.half), metres: where it is narrower than
- *                 the section (a bored tube's round floor), the bore stretched for lines beside it is made as wide as
- *                 its floor needs to hold their outermost tracks (0: as the walls need only)
+ * @param low      the section's floor (sections.js `low`: its half-widths between the kerbs and where the walkways have
+ *                 given way): the bore stretched for lines beside it is made as wide as its floor needs to hold their
+ *                 outermost tracks (boreWide; null: as the walls need only)
  * @param facing   per end null or [east, north]: the way (as this tube runs) its last FACE_STEP there faces (tunnels.js
  *                 #joinFacing: an end opening into another, along that one)
  * @returns { points: Float64Array (POINT_DOUBLES each), count, origin: { lon, lat, h, mx, my } }
  */
-export function meshPoints(tube, floorAt, half, zoom, from = 0, to = Infinity, floorHalf = 0, facing = null) {
+export function meshPoints(tube, floorAt, half, zoom, from = 0, to = Infinity, low = null, facing = null) {
   const p = smoothed(tube.points, half), n = p.length / TUBE_POINT, world = worldPixels(zoom);
   const dirAt = (k) => {
     const a = Math.max(0, k - 1) * TUBE_POINT, b = Math.min(n - 1, k + 1) * TUBE_POINT;
@@ -168,7 +169,7 @@ export function meshPoints(tube, floorAt, half, zoom, from = 0, to = Infinity, f
     // the bore's middle), and as its floor needs to hold the outermost tracks TRACK_EDGE in from its edge (5.18g: a round
     // tube stretched only as wide as the walls need kept the Ceneri base tunnel's outer tracks 1.7 m in from their
     // lines, tunnel.c tracks_at: the east one a hand's width from the main one, rail by rail).
-    out[w + 8] = boreWide(half, p[o + 4], floorHalf);
+    out[w + 8] = boreWide(half, p[o + 4], low);
     // Its lines: how many, and each, metres right of the spine in order (one, the spine's, where none are known).
     out[w + 9] = L ? L[k * LINE_FLOATS] : 1;
     for (let i = 0; i < LINE_MOST; i++) out[w + 10 + i] = L ? L[k * LINE_FLOATS + 1 + i] : 0;
@@ -177,10 +178,28 @@ export function meshPoints(tube, floorAt, half, zoom, from = 0, to = Infinity, f
 }
 
 /** How wide a bore is against one line (its walls scaled out, sections.js outlineAt), where its lines spread `spread`
- *  metres either side of its middle: as its walls need round them, and as its floor (`floorHalf` one line's, 0 the
- *  walls' own) needs to hold the outermost tracks TRACK_EDGE in from its edge. */
-export function boreWide(half, spread, floorHalf = 0) {
-  return Math.max((half + spread) / half, floorHalf > 0 && spread > 0.05 ? (spread + TRACK_EDGE) / floorHalf : 0);
+ *  metres either side of its middle: as its walls need round them, and as its floor (`low`: sections.js, one line's:
+ *  `inner` between its kerbs, `full` where its walkways have given way; null: the walls only) needs to hold the
+ *  outermost tracks TRACK_EDGE in from its edge, as tunnel.c tracks_at keeps them: from the kerbs while the walkways
+ *  stand, from the walls where they are gone (5.18x: from the kerbs everywhere, the Ceneri base tunnel's bore at its
+ *  north portal was 25.6 m wide where its tracks need 19 m, its sides over the ground beside them). */
+export function boreWide(half, spread, low = null) {
+  const walls = (half + spread) / half;
+  const inner = low?.inner ?? low?.half ?? 0, full = Math.max(inner, low?.full ?? low?.half ?? 0);
+  if (!(inner > 0) || !(spread > 0.05)) return walls;
+  const room = (w) => (inner + (full - inner) * (1 - walkwayAt(w))) * w - TRACK_EDGE;
+  if (room(walls) >= spread) return walls;
+  // (Its room grows with its width: halved down to a millimetre's width.)
+  let lo = walls, hi = Math.max(walls, (spread + TRACK_EDGE) / inner);
+  while (hi - lo > 1e-4) { const m = (lo + hi) / 2; if (room(m) >= spread) hi = m; else lo = m; }
+  return hi;
+}
+
+/** How much of a tube's walkways stands where its bore is `wide` lines wide (tunnel.c walkway_at): all of it for one
+ *  line, none from WALK_WIDE more, smoothly between. */
+export function walkwayAt(wide) {
+  const t = (wide - 1) / WALK_WIDE;
+  return t <= 0 ? 1 : t >= 1 ? 0 : 1 - t * t * (3 - 2 * t);
 }
 
 /* The spine smoothed over a stretch as long as the bore is wide there and

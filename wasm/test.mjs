@@ -2212,11 +2212,13 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   const h0 = hill.ends[0], crown = outlineAt(hill.section).crown;
   if (h0.face !== 4 || h0.collar !== 0 || Math.abs(crown - 6.2) > 1e-9 || hill.collarWidth !== 0.8 || hill.floor.dipped > 1e-6)
     problems.push(`hillside portal ${JSON.stringify({ face: h0.face, collar: h0.collar, crown, collarWidth: hill.collarWidth, dipped: hill.floor.dipped })}`);
-  // (5.18w) Its entrance (fit.js entranceOf): the hillside rising 1 in 2, gentler than earth stands, its lining ends on
-  // a plane from 0.5 m over the floor at its mouth rising 1 in 1.5, level across; earth filled in over the tube from its
-  // mouth (square there: none of it in front over the way out) up to that plane less 0.5 m and on at its lining and
-  // 0.5 m of soil (7.5 m over the floor) till the hillside covers that (17 m in). The same hillside falling away 1.2 m a metre to its left: the same plane (level across), the
-  // earth on that side as high as over the middle, and on further in; a portal in a cliff: no plane, no earth.
+  // (5.18w) Its entrance (fit.js entranceOf): the hillside rising 1 in 2, gentler than earth stands; its lining starts
+  // where the ground has risen 0.3 m (4 m in: 5.18x, in front of that the floor in the open), on a plane from 0.5 m over
+  // the floor there rising a little more than 1 in 1.5 (for 90% of the slope from there to lie under it), level across;
+  // earth filled in over the tube from there (square: none of it in front over the way out) up to that plane less 0.5 m,
+  // no steeper than 1 in 1.5, and on at its lining and 0.5 m of soil (7.5 m over the floor) till the hillside covers that
+  // (17 m in). The same hillside falling away 1.2 m a metre to its left: a plane as steep (level across), the earth on
+  // that side as high as over the middle, and on further in; a portal in a cliff: no plane, no earth.
   const slopeAt = (x) => Math.max(-0.2, 0.5 * (x - 3.25));
   const tilted = fitOn(straight(1500, 'rail', 2), (x, y) => slopeAt(Math.min(x, 1500 - x)) - (y > 0 ? 1.2 * y : 0), false);
   const cliff = fitOn(straight(1500, 'rail', 2), (x) => (Math.min(x, 1500 - x) > 0.5 ? 30 : -0.2), false);
@@ -2230,16 +2232,36 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   const fillFrom = hf ? hf.points[3] : NaN, fillTo = hf ? hf.points[hf.points.length - 2] : NaN, tiltTo = tf ? tf.points[tf.points.length - 2] : NaN;
   let fillAt10 = NaN;
   for (let k = 0; hf && k < hf.points.length; k += 5) if (Math.abs(hf.points[k + 3] - 10) < 0.5) fillAt10 = hf.points[k + 2] - 500;
-  const want10 = hb ? Math.min(hb.a + hb.b * 10 - 0.5, 6.2 + 0.8 + 0.5) : NaN;
+  const want10 = hb ? Math.min(hb.a + hb.b * 10 - 0.5, (2 / 3) * (10 - hb.from), 6.2 + 0.8 + 0.5) : NaN;
   const entranceLine = `its entrance there: a plane from ${hb ? hb.a.toFixed(2) : '-'} m up rising ${hb ? hb.b.toFixed(3) : '-'} a metre, earth over the tube ` +
     `${hf ? `from ${fillFrom} to ${fillTo} m in, ${fillAt10.toFixed(2)} m up 10 m in (${want10.toFixed(2)} wanted), ${hf.half.toFixed(2)} m either side` : 'none'}; ` +
     `the hillside falling away to its left: a plane rising ${tb ? tb.b.toFixed(3) : '-'}, earth ${tf ? `to ${tiltTo} m in` : 'none'}; a face rising 2 in 1, ` +
     `its left low: a plane rising ${sb ? sb.b.toFixed(2) : '-'}, its earth at most ${steepest.toFixed(3)} m over 1 in 1.5 from the mouth; in a cliff: ` +
     `${cliff.ends[0].bevel ? 'a plane' : 'no plane'}, ${cliff.ends[0].fill ? 'earth' : 'no earth'}`;
-  if (!(hb && Math.abs(hb.b - 2 / 3) < 1e-6 && Math.abs(hb.a - 0.5) < 1e-9 && hf && hf.mouth === true && fillFrom === 0 && fillTo >= 16 && fillTo <= 19 &&
-        Math.abs(fillAt10 - want10) < 0.05 && Math.abs(hf.half - (2.5 + 0.8 + 0.3)) < 1e-6 && tb && Math.abs(tb.b - 2 / 3) < 1e-6 && tf && tiltTo > fillTo &&
+  if (!(hb && hb.from === 4 && hb.b >= 2 / 3 && hb.b < 0.75 && Math.abs(hb.a - (0.5 - 4 * hb.b)) < 1e-9 && hf && hf.mouth === true && fillFrom === 4 &&
+        fillTo >= 16 && fillTo <= 19 && Math.abs(fillAt10 - want10) < 0.05 && Math.abs(hf.half - (2.5 + 0.8 + 0.3)) < 1e-6 &&
+        tb && tb.from === 4 && tb.b >= 2 / 3 && tb.b < 0.75 && tf && tiltTo > fillTo &&
         sb && sb.b > 1.5 && sf && steepest <= 1e-6 &&
         !cliff.ends[0].bevel && !cliff.ends[0].fill)) problems.push(entranceLine);
+  // (5.18x) A railway portal whose face is its concrete front (fit.js faceSlope), the ground rising sheer 9.2 m over a
+  // metre 1 m in and level at 9 m beyond (its crown 6.2 m: 2.8 m under that): the tube run on out to where 1 in 1.5 from
+  // the front's top meets its floor (13.5 m out of it: 11.5 m out of the portal), its lining cut on that slope, the earth
+  // laid on it from there to the front (1 m in); a cliff 30 m high keeps its mouth; a portal mapped 4.5 m in front of
+  // a cliff (Solduno) too: no plane, no earth (its lining starts at the cliff's foot: clips.js).
+  const front = fitOn(straight(1500, 'rail', 2), (x) => { const d = Math.min(x, 1500 - x); return d < 1 ? -0.2 : d < 2 ? -0.2 + 9.2 * (d - 1) : 9; }, false);
+  const apron = fitOn(straight(1500, 'rail', 2), (x) => (Math.min(x, 1500 - x) > 4.5 ? 30 : -0.2), false);
+  const fe = front.ends[0], fb = fe?.bevel, ff = fe?.fill?.[0];
+  let ffAt = NaN;
+  for (let k = 0; ff && k < ff.points.length; k += 5) if (Math.abs(ff.points[k + 3] + 2) < 0.5) ffAt = ff.points[k + 2] - 500;
+  const frontLine = `a front 9.2 m sheer 1 m in: run on ${fe?.collar?.toFixed(2)} m out (its slope from ${fe?.slope?.from?.toFixed(2)} m, top ` +
+    `${fe?.slope?.top?.toFixed(2)} m), its lining on a plane rising ${fb ? fb.b.toFixed(3) : '-'} from ${fb ? fb.from.toFixed(2) : '-'} m, earth ` +
+    `${ff ? `from ${ff.points[3]} to ${ff.points[ff.points.length - 2]} m in, ${ffAt.toFixed(2)} m up 2 m out` : 'none'}; a cliff: run on ` +
+    `${cliff.ends[0].collar} m; 4.5 m before a cliff: run on ${apron.ends[0].collar} m, ${apron.ends[0].bevel ? 'a plane' : 'no plane'}, ` +
+    `${apron.ends[0].fill ? 'earth' : 'no earth'}`;
+  if (!(fe && Math.abs(fe.collar - 11.5) < 1e-9 && Math.abs(fe.slope?.from + 11.5) < 1e-9 && Math.abs(fe.slope?.top - 9) < 1e-9 && fb &&
+        Math.abs(fb.b - 2 / 3) < 1e-9 && Math.abs(fb.from + 11.5) < 1e-9 && ff && ff.points[3] === -11 && ff.points[ff.points.length - 2] === 1 &&
+        Math.abs(ffAt - (2 / 3) * 9.5) < 1e-6 && cliff.ends[0].collar === 0 && !cliff.ends[0].slope &&
+        apron.ends[0].collar === 0 && !apron.ends[0].slope && !apron.ends[0].bevel && !apron.ends[0].fill)) problems.push(frontLine);
   // (5.18n) A 40 m road tunnel under a railway on level ground (the bare ground has the railway's bridge left out: no
   // room over the road; by the Ceneri north portal 0.34 m), fitted under the railway's ground as shaped
   // (rail-profiles.js formationAt: the line's profile 5.8 m over the road, level 3.8 m either side, 1:1.5 beyond): a box
@@ -2363,7 +2385,7 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   const hump = underGround({ ss: [0, 500, 1000], gs: [NaN, 2000, NaN], base: [500, 510, 500], crowns: [6, 6, 6], fixed: [true, true], grade: 0.04, cover: 1, length: 1000 });
   if (Math.abs(hump.zs[1] - 510) > 1e-9 || hump.dipped > 0) problems.push(`a culmination flattened: ${hump.zs[1]} m (510 expected)`);
   const fitLine = `fit: underpass a ${under.section?.height.toFixed(1)} m box from its portals (run on ${u0?.collar} m), its roof ${under.collarWidth?.toFixed(2)} m thick; ` +
-    `no room: ${none.section ? 'built' : 'not built'}; hillside face ${h0?.face} m in; ${entranceLine}; a portal mapped 3 m inside the hill runs on ${inside.ends[0].collar} m out, one at the back of a cut ${cut.ends[0].collar} m; 3 m of ground over a 60 m one: ${flat.section ? `a ${flat.section.height.toFixed(1)} m box` : 'not built'}, 2.7 m: ${low.section ? 'built' : 'not built'}, a path under 2.6 m: ${pathUnder.section ? `a ${pathUnder.section.height.toFixed(1)} m box` : 'not built'}; ` +
+    `no room: ${none.section ? 'built' : 'not built'}; hillside face ${h0?.face} m in; ${entranceLine}; ${frontLine}; a portal mapped 3 m inside the hill runs on ${inside.ends[0].collar} m out, one at the back of a cut ${cut.ends[0].collar} m; 3 m of ground over a 60 m one: ${flat.section ? `a ${flat.section.height.toFixed(1)} m box` : 'not built'}, 2.7 m: ${low.section ? 'built' : 'not built'}, a path under 2.6 m: ${pathUnder.section ? `a ${pathUnder.section.height.toFixed(1)} m box` : 'not built'}; ` +
     `under a valley the floor dips ${dip.floor.dipped.toFixed(1)} m (vault ≥ ${worstCover.toFixed(2)} m under the ground, ≤ ${(worstGrade * 100).toFixed(2)}%); ` +
     `to a dead end under a town ${(500 - stEnd).toFixed(1)} m down; ${underLine}; ${crossLine}; ${fillLine}`;
   console.log(`tunnels: stand-in ${rail.length} railway tube, ${t0?.tracks} tracks, ${t0?.length.toFixed(0)} m, ends ${t0?.ends.map((e) => e.type).join('/')}; ` +
@@ -2625,7 +2647,8 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   // stands out over 2.5 m up and 0.1 m more (not at 2.5 m); 2 m east of its middle over 3.1 m; none past the grid. Made
   // again only once the ground drawn under it changes (its tiles' indexes at its corners and middle); not where a
   // place's ground is not known (its tile asked for); and till the ground as drawn is known, one from the fit's ground
-  // along its axis (not pushed: no lining stands out from it).
+  // along its axis (not pushed: no lining stands out from it). (5.18x) In front of where the ground rises (under 0.3 m
+  // over the floor, as at its first row's west corner) only what the way runs on: the grid's value a metre under it.
   const { clipGrid, axisGrid, ringMesh, TubeClips } = await import('../js/engine/tunnels/clips.js');
   const { PlacedTube } = await import('../js/engine/tunnels/placed.js');
   const { box: boxSection } = await import('../js/engine/tunnels/sections.js');
@@ -2712,19 +2735,19 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
       if (j > 0) wavyStep = Math.max(wavyStep, Math.abs(wavyGrid.values[k] - wavyGrid.values[k - 1]));
     }
   }
-  // (5.18v's second fix) A bored tube's ring (sections.js circle, as the Ceneri base tunnel's, stretched 3.28 times as
-  // wide for three tracks as by its north portal), on the same hillside: its wall leans out over its foot, where moved out
-  // point by point its outer edge ran back over itself (2 faces folded, a wedge standing out); every face turned towards
-  // its normal (none folded), its feet down to 0.5 m under the floor.
+  // (5.18v's second fix) A bored tube's ring (sections.js circle, as the Ceneri base tunnel's, stretched 2.44 times as
+  // wide for three tracks as by its north portal: 3.28 until 5.18x), on the same hillside: its wall leans out over its
+  // foot, where moved out point by point its outer edge ran back over itself (2 faces folded, a wedge standing out);
+  // every face turned towards its normal (none folded), its feet down to 0.5 m under the floor.
   const { circle: circleSection, vaultUp: up } = await import('../js/engine/tunnels/sections.js');
   const { boreWide: wideOf } = await import('../js/engine/tunnels/mesh.js');
-  const cs = circleSection({ diameter: 7.8, floor: 2.9, walkway: 1.1, kerb: 0.45 }), spread = 5.55, csWide = wideOf(cs.half, spread, cs.low.half);
+  const cs = circleSection({ diameter: 7.8, floor: 2.9, walkway: 1.1, kerb: 0.45 }), spread = 5.55, csWide = wideOf(cs.half, spread, cs.low);
   const wx = Math.sqrt(3.9 ** 2 - (0.45 - cs.spring) ** 2) * csWide, boredPts = Float64Array.from(boxPts);
   boredPts[4] = boredPts[9] = spread;
   const circleTube = new PlacedTube({ key: 'bored', family: 2, length: 35, points: boredPts, sig: 's', box: null, clear: 0,
     ends: [{ type: TUBE_END.PORTAL, lon: LON, lat: LAT, dirX: 0, dirY: -1 }, { type: TUBE_END.PORTAL, lon: LON, lat: LAT + 35 / my, dirX: 0, dirY: 1 }],
     fit: [{ collar: 0, rise: 0, half: cs.half * csWide, crown: cs.spring + cs.arch.r * up(csWide), side: cs.arch.r * csWide, crossed: false, axis: boxAxis }, null], collarWidth: 0.8,
-    section: { half: cs.half, spring: cs.spring, kerb: cs.kerb, walkway: cs.walkway, low: { half: cs.low.half, top: cs.low.top }, arch: { r: cs.arch.r, y: cs.arch.y }, points: cs.points },
+    section: { half: cs.half, spring: cs.spring, kerb: cs.kerb, walkway: cs.walkway, low: { ...cs.low }, arch: { r: cs.arch.r, y: cs.arch.y }, points: cs.points },
     floor: Float32Array.of(500, 500), floorStep: 35, portals: [{ key: 'p0', lift: 0, tries: 0 }, null] });
   // (5.18w) The box's lining ending on a plane rising 1 in 1 from 1.5 m over its floor at its portal (fit.js entranceOf,
   // the earth filled in up to it), over the same hillside: both of its roof's corners 4.4 m in (on the plane: it is over
@@ -2791,7 +2814,7 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
     `ground not known 8 m in: ${unknown ? 'a grid' : 'none'} (${missed.length} tile asked for); from its axis till then ${axisOnly ? `${axisOnly.rows} rows` : 'none'}; ` +
     `run: ${first ? 'made' : 'none'}, ${kept ? 'kept' : 'made again'} with the same ground, ${again ? 'made again' : 'kept'} once it changed`;
   if (!(grid && grid.rows === 37 && grid.d0 === -0.5 && Math.abs(lastIn - 17.5) < 1e-9 && grid.cols === 11 && Math.abs(grid.cStep - 0.7) < 1e-9 &&
-        Math.abs(grid.ground[0] - (-0.25 - 0.3 * 3.5)) < 0.01 && Math.abs(grid.values[0] - (-0.25 - 0.3 * 3.5 + 0.5)) < 0.01 && clipAt.join() === 'false,true,false,true,false' &&
+        Math.abs(grid.ground[0] - (-0.25 - 0.3 * 3.5)) < 0.01 && grid.values[0] === -1 && clipAt.join() === 'false,true,false,true,false' &&
         ringTris > 0 && ringMat && ringFacing === ringTris && Math.abs(cornerE - 9) < 0.05 && Math.abs(cornerW - 12.6) < 0.05 && Math.abs(outerE - 11.36) < 0.1 &&
         inner >= 60 && offCut === 0 && Math.abs(footE + 0.5) < 1e-3 && Math.abs(footW + 0.5) < 1e-3 && floorEnd &&
         roofAt(3) === 1 && Math.abs(pushAt(3) + 0.1) < 1e-4 && roofAt(2.5) === 0 && roofAt(0.5) === 0 && pushAt(0.5) >= 0.5 - 1e-6 &&

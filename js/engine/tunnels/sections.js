@@ -359,8 +359,9 @@ export function circle({ diameter, floor, walkway = 0, kerb = 0 }) {
   }
   L.add(-wx, kerb, MATERIAL.WALKWAY, true);
   if (kerb > 0) L.add(-fw, kerb, MATERIAL.WALKWAY, true);
-  // Its outline: the floor between the walkways up to their height, the circle over them.
-  return Object.assign(L.done(c, R, c + R), { walkway, kerb, low: { half: fw, top: kerb, inner: fw }, arch: { y: c, r: R } });
+  // Its outline: the floor between the walkways up to their height, the circle over them. Where the walkways give way
+  // (slid down the circle: tunnel.c placed), the floor reaches the circle (`full`, mesh.js boreWide).
+  return Object.assign(L.done(c, R, c + R), { walkway, kerb, low: { half: fw, top: kerb, inner: fw, full: floor }, arch: { y: c, r: R } });
 }
 
 /* Cut and cover: upright walls, a flat roof. */

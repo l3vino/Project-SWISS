@@ -77,8 +77,13 @@ const SOIL = 0.5, FILL_LEAST = 0.2;
 const ALONG_NEAR = 4, ALONG_FAR = 8, NEAR_PORTAL = 120;
 export const FAR_LEVEL = 15;
 /* The face: where the ground first rises FACE_LEVEL over the floor and stays so FACE_RUN metres on; looked for up to
- * FACE_FARTHEST in. */
-const FACE_LEVEL = 0.3, FACE_RUN = 3, FACE_FARTHEST = 10;
+ * FACE_FARTHEST in. (clips.js: the tube's lining starts where the ground has risen FACE_LEVEL.) */
+export const FACE_LEVEL = 0.3;
+const FACE_RUN = 3, FACE_FARTHEST = 10;
+/* A railway portal's own front (5.18x, faceSlope): the ground over the tube's middle half rising within FACE_NEAR of
+ * its mouth, FACE_STEEP a metre and more, FACE_TALL or more in all and FACE_SHEER on the whole, its top no more than
+ * FACE_OVER over the vault's crown; the ground in front within APPROACH_LEVEL of the floor. */
+const FACE_NEAR = 4, FACE_STEEP = 1, FACE_TALL = 3, FACE_SHEER = 1.5, FACE_OVER = 3, APPROACH_LEVEL = 1;
 /* The mouth (5.18u): out of a portal along its axis, where the ground first lies within MOUTH_LEVEL of the floor (rising
  * as the approach does) and stays so MOUTH_RUN metres on out; the tube runs on out of its portal to there (its collar). */
 const MOUTH_LEVEL = 0.3, MOUTH_RUN = 2;
@@ -214,10 +219,11 @@ export function fitPoints(tube, short = false, section = null, overs = null) {
  *          floor kept under the ground), floor: { ss, zs, dipped (metres the floor went under the line between the
  *          portals at most), out (metres of the tube whose vault stands out of the ground past its mouths) }, ends: per
  *          end null (not a portal) or { face, collar (0: the tube starts at the mapped portal; else metres it runs on out
- *          of it: to where its floor meets the ground, 5.18u, or under a way crossing over its mouth, 5.18n), rise,
- *          offset, outline, opening, over (the ways crossing over it to hold over its top: crossingsOver, or null), fill
- *          (a short tube's: the ground filled in over its half from this portal, fillOver, or null), axis (the ground
- *          over the floor along its axis, a metre apart from AXIS_OUT out; NaN not known) } }
+ *          of it: to where its floor meets the ground, 5.18u, under a way crossing over its mouth, 5.18n, or under the
+ *          earth laid to its front, 5.18x), rise, offset, outline, opening, over (the ways crossing over it to hold over
+ *          its top: crossingsOver, or null), slope (faceSlope, or none), bevel (entranceOf), fill (the ground filled in
+ *          over its half from this portal: a short tube's, fillOver, else its entrance's, entranceOf; or null), axis (the
+ *          ground over the floor along its axis, a metre apart from AXIS_OUT out; NaN not known) } }
  */
 export function fitTube({ tube, floorAt, section, clearance, kind = null, short, slopes = [0, 0], pts, heights, bare = null, spine = null }) {
   const p = tube.points, L = tube.length;
@@ -294,6 +300,13 @@ export function fitTube({ tube, floorAt, section, clearance, kind = null, short,
   const fitted = floor ? profileOf(floor.ss, floor.zs) : floorAt;
   const ends = [0, 1].map((e) => (tube.ends[e].type === TUBE_END.PORTAL
     ? portalFit(tube, e, fitted, sec, slopes[e] ?? 0, collarWidth, pts, heights, spine) : null));
+  // A railway portal whose face in the elevation model is its own concrete front runs on out under earth laid to that
+  // front's top (5.18x: faceSlope; a short tube has its own ground filled in, fillOver).
+  for (let e = 0; e < 2; e++) {
+    if (!ends[e] || Number.isFinite(cover) || tube.family !== 2) continue;
+    const slope = faceSlope(tube, e, ends[e], fitted, pts, bare ?? heights);
+    if (slope) Object.assign(ends[e], { slope, collar: Math.max(ends[e].collar, -slope.from) });
+  }
   // Where the ground first covers each portal's tube (see the top): none left between two portals, no tube. (A tube
   // with one portal here goes on beyond what is loaded.)
   const crownTop = (s) => outlineAt(sec, wideAt(ss, wides, s)).crown + collarWidth + OVER_SHELL;
@@ -394,75 +407,148 @@ function fillOver(tube, ends, floorAt, topAt, pts, bare) {
   });
 }
 
+/* The bare ground across a tube by portal e (fitPoints' `across`), metres over its floor there: { A, mouth (metres in:
+ * out of the portal negative, its collar), dOf (row i's metres in), cOf (column j's metres right of the bore's middle),
+ * groundAt (i, j), floorIn (d), middle (j: whether over the tube's middle half) }, or null. */
+function acrossOf(tube, e, f, floorAt, pts, ground) {
+  const A = pts?.across?.[e];
+  if (!A || !ground || !f?.outline) return null;
+  const L = tube.length, sAt = (d) => (e ? L - d : d), floorOut = floorAt(sAt(0)), half = BEVEL_MIDDLE * sideOf(f.outline);
+  const floorIn = (d) => (d < 0 ? floorOut - (f.rise ?? 0) * d : floorAt(sAt(Math.min(d, L))));
+  const cOf = (j) => -A.W + (2 * A.W * j) / (A.cols - 1), dOf = (i) => i - AXIS_OUT;
+  return { A, mouth: -Math.max(0, f.collar ?? 0), dOf, cOf, floorIn, middle: (j) => Math.abs(cOf(j)) <= half,
+    groundAt: (i, j) => ground[A.at + i * A.cols + j] - floorIn(dOf(i)) };
+}
+
+/* A railway portal whose face in the elevation model is its own front (5.18x, his words on 5.18w: "the terrain on top
+ * cuts off in a really non natural way"): the model keeps a portal's concrete front, as the ground rising sheer from the
+ * floor to a little over the vault (by the Ceneri base tunnel's north portal 9.1 m over 2 m, its crown 7.1 m up), and
+ * that stood over the lining's end, its top wavy. A real portal without a front is the tube run on out of the hill under
+ * earth laid over it (the end of a cut and cover), cut on that earth's slope; so here: from the front's top down to the
+ * floor at BEVEL_LEAST (1:1.5, as earth stands), the tube running on out of the portal to where that slope meets its
+ * floor (its collar, AXIS_OUT at most: the ground across it is known that far), the earth laid on it and its lining cut
+ * flush on it (entranceOf), the front buried. Only where the ground over the tube's middle half rises FACE_TALL or
+ * more within FACE_NEAR of its mouth, FACE_STEEP a metre and more and FACE_SHEER on the whole, its top FACE_OVER or less
+ * over the crown (higher, it is a cliff the tube is bored into: Solduno's 12.4 m); the ground in front over the middle
+ * half within APPROACH_LEVEL of the floor (the tracks running out level); and no way crossing in front (fitPoints'
+ * `overs`) nor over its mouth. { from (metres in where the slope meets the floor: its new mouth), top (the front's top,
+ * metres over the floor), at (metres in where that is) } or null.
+ */
+function faceSlope(tube, e, f, floorAt, pts, ground) {
+  const X = acrossOf(tube, e, f, floorAt, pts, ground);
+  if (!X || f.over) return null;
+  const { A, mouth, dOf, groundAt, middle } = X;
+  // The ground over the tube's middle half, row by row (its median).
+  const gm = [];
+  for (let i = 0; i < A.rows; i++) {
+    const v = [];
+    for (let j = 0; j < A.cols; j++) if (middle(j)) { const g = groundAt(i, j); if (Number.isFinite(g)) v.push(g); }
+    v.sort((x, y) => x - y);
+    gm.push(v.length ? v[v.length >> 1] : NaN);
+  }
+  let iFoot = -1;
+  for (let i = 1; i < A.rows && dOf(i) <= mouth + FACE_NEAR; i++) if (dOf(i) >= mouth && gm[i] >= FACE_LEVEL) { iFoot = i; break; }
+  if (iFoot < 0) return null;
+  let iTop = iFoot;
+  while (iTop + 1 < A.rows && gm[iTop + 1] - gm[iTop] >= FACE_STEEP) iTop++;
+  const base = gm[iFoot - 1], top = gm[iTop], rise = top - base;
+  if (!(rise >= FACE_TALL) || rise / (iTop - iFoot + 1) < FACE_SHEER || !(top <= f.outline.crown + FACE_OVER)) return null;
+  const from = Math.max(-AXIS_OUT, dOf(iTop) - top / BEVEL_LEAST);
+  if (from >= mouth) return null;
+  for (let i = 0; i < A.rows && dOf(i) < mouth; i++) if (dOf(i) >= from - 1 && !(Math.abs(gm[i]) <= APPROACH_LEVEL)) return null;
+  const W = A.W;
+  for (const { way } of pts.overs?.[e] ?? []) {
+    const c = crossingOf(tube, e, way, W);
+    if (c && c.dIn >= from - COLLAR_PAST && c.dOut <= mouth + COLLAR_PAST) return null;
+  }
+  return { from, top, at: dOf(iTop) };
+}
+
 /* A portal's entrance (5.18w, his words: "make it like real tunnel entrances"). Real ones: the tube by its portal built
  * in a cut and covered with earth (the Ceneri base tunnel's north portal is the end of 170 m so built), its end cut on
  * the slope in front of it (the entrances at Erstfeld "enter the slope at an angle"; a tube end crossing an embankment
  * lies in the plane of its slope), so what shows is the earth's slope with the lining's end round the opening; no face,
- * no wing walls. From the bare ground across the tube by the portal (fitPoints' `across`), metres over its floor:
+ * no wing walls. From the bare ground across the tube by the portal (acrossOf), metres over its floor:
+ *   foot: where its lining's end starts, the ground over the tube's middle half first risen FACE_LEVEL over the floor
+ *     (and staying so a metre on) within FACE_FARTHEST of its mouth, else its mouth: in front of it the floor runs on in
+ *     the open (5.18x, his words: "in locarno there is this weird 'floating' piece at the entrance": Solduno's portal is
+ *     mapped 4.5 m in front of the cliff the tube runs into, and its lining stood on the flat road from there, a slice of
+ *     its vault and its ring standing loose before the cliff); a portal run on out under earth laid to its front
+ *     (faceSlope) at its mouth;
  *   bevel: the plane its lining ends on, a + b d metres over the floor at d metres in (out of the portal negative),
- *     level across: its foot RING_OUT over the floor at the mouth, rising over the ground lying inside the tube's height
- *     from there in (RING_OUT over it: its lining's end standing that far out of the slope, clips.js), steep enough for
- *     BEVEL_COVER of it over the tube's middle to lie under it and BEVEL_LEAST at least; null where under BEVEL_CELLS of
- *     the ground lies so (a mouth in a cliff: the lining whole from the mouth in, as before);
- *   fill: the earth filled in over the tube from its mouth in, wherever the bare ground across it lies FILL_LEAST or
- *     more under the slope (the plane less RING_OUT, no steeper than BEVEL_LEAST from the mouth: where the plane rises
- *     more steeply the lining's end stands out over the earth) or under its lining and SOIL over that: one line along
- *     the bore's middle a point a metre, from the mouth (square there, its foot at the floor) to the last place needing
- *     any, as high as the place across needing the most (shape.c raises the ground only, and makes its sides fall
- *     1:1.5); as fillOver's lines, its half-width to the tube's walls' outer faces and ENTRANCE_PAST: [{ points, mouth:
- *     true, half }] or null.
+ *     level across, from its foot (`from`): RING_OUT over the floor there, rising over the ground lying FACE_LEVEL and
+ *     more over the floor inside the tube's height from there in (RING_OUT over it: its lining's end standing that far
+ *     out of the slope, clips.js), steep enough for BEVEL_COVER of it over the tube's middle to lie under it and
+ *     BEVEL_LEAST at least (5.18x: the flat ground before a cliff counted, Solduno's rose 1.1 in 1 and stood 4.9 m high
+ *     at the cliff's foot); null where under BEVEL_CELLS of the ground lies so (a mouth in a cliff: the lining whole from
+ *     its foot in); under earth laid to a front, the earth's slope (BEVEL_LEAST);
+ *   fill: the earth filled in over the tube from its foot in, wherever the bare ground across it lies FILL_LEAST or more
+ *     under the slope (the plane less RING_OUT, no steeper than BEVEL_LEAST from the foot: where the plane rises more
+ *     steeply the lining's end stands out over the earth) or under its lining and SOIL over that (or up to a front's
+ *     top, to bury it): one line along the bore's middle a point a metre, from the foot (square there, its foot at the
+ *     floor) to the last place needing any, as high as the place across needing the most (shape.c raises the ground
+ *     only, and makes its sides fall 1:1.5); as fillOver's lines, its half-width to the tube's walls' outer faces and
+ *     ENTRANCE_PAST: [{ points, mouth: true, half }] or null.
  */
 function entranceOf(tube, e, f, floorAt, collarWidth, pts, ground) {
-  const A = pts?.across?.[e];
-  if (!A || !ground || !f?.outline) return { bevel: null, fill: null };
-  const L = tube.length, o = f.outline, from = -Math.max(0, f.collar ?? 0);
-  const sAt = (d) => (e ? L - d : d), floorOut = floorAt(sAt(0));
-  const floorIn = (d) => (d < 0 ? floorOut - (f.rise ?? 0) * d : floorAt(sAt(Math.min(d, L))));
-  const cOf = (j) => -A.W + (2 * A.W * j) / (A.cols - 1), dOf = (i) => i - AXIS_OUT;
-  const groundAt = (i, j) => ground[A.at + i * A.cols + j] - floorIn(dOf(i));
-  // The ground inside the tube's height from its mouth in: where the slope crosses it.
-  const face = [];
-  for (let i = 0; i < A.rows; i++) {
-    const d = dOf(i);
-    if (d < from || d > L) continue;
-    for (let j = 0; j < A.cols; j++) {
-      const c = cOf(j), top = outlineTop(o, c), g = groundAt(i, j);
-      if (top > 0 && Number.isFinite(g) && g >= 0 && g <= top) face.push([d, c, g + RING_OUT]);
+  const X = acrossOf(tube, e, f, floorAt, pts, ground);
+  if (!X) return { bevel: null, fill: null };
+  const { A, mouth, dOf, cOf, groundAt, floorIn, middle } = X;
+  const L = tube.length, o = f.outline;
+  let foot = mouth;
+  if (!f.slope) {
+    found: for (let i = 0; i + 1 < A.rows; i++) {
+      const d = dOf(i);
+      if (d < mouth) continue;
+      if (d > mouth + FACE_FARTHEST || d > L) break;
+      for (let j = 0; j < A.cols; j++) if (middle(j) && groundAt(i, j) >= FACE_LEVEL && groundAt(i + 1, j) >= FACE_LEVEL) { foot = d; break found; }
     }
   }
   let bevel = null;
-  if (face.length >= BEVEL_CELLS) {
-    // Its foot RING_OUT over the floor at the mouth (where the floor meets the ground), level across, rising in steeply
-    // enough that BEVEL_COVER of the slope over the tube's middle half lies under it (over all of it where too little
-    // of it is there), BEVEL_LEAST at least. (Raised instead of steepened, by the Ceneri base tunnel's north portal it
-    // stood 4.1 m over the floor at the mouth, the earth filled in as high there; tilted across as the slope there, the
-    // earth over the tube, level across, stood 1 m high at the mouth on its low side; steepened for the hillside right
-    // beside its mouth, it rose 4.3 m a metre.)
-    const middle = face.filter(([, c]) => Math.abs(c) <= BEVEL_MIDDLE * sideOf(o)), over = middle.length >= BEVEL_CELLS ? middle : face;
-    const slopes = over.filter(([d]) => d - from >= 1).map(([d, , y]) => (y - RING_OUT) / (d - from)).sort((x, y) => x - y);
-    const b = Math.max(BEVEL_LEAST, slopes.length ? slopes[Math.min(slopes.length - 1, Math.floor(BEVEL_COVER * (slopes.length - 1)))] : 0);
-    bevel = { a: RING_OUT - b * from, b };
+  if (f.slope) bevel = { a: RING_OUT - BEVEL_LEAST * foot, b: BEVEL_LEAST, from: foot };
+  else {
+    // The ground risen over the floor inside the tube's height from its foot in: where the slope crosses it.
+    const face = [];
+    for (let i = 0; i < A.rows; i++) {
+      const d = dOf(i);
+      if (d < foot || d > L) continue;
+      for (let j = 0; j < A.cols; j++) {
+        const c = cOf(j), top = outlineTop(o, c), g = groundAt(i, j);
+        if (top > 0 && Number.isFinite(g) && g >= FACE_LEVEL && g <= top) face.push([d, c, g]);
+      }
+    }
+    if (face.length >= BEVEL_CELLS) {
+      // Level across, rising in steeply enough that BEVEL_COVER of the slope over the tube's middle half lies under it
+      // (over all of it where too little of it is there), BEVEL_LEAST at least. (Raised instead of steepened, by the
+      // Ceneri base tunnel's north portal it stood 4.1 m over the floor at the mouth, the earth filled in as high there;
+      // tilted across as the slope there, the earth over the tube, level across, stood 1 m high at the mouth on its low
+      // side; steepened for the hillside right beside its mouth, it rose 4.3 m a metre.)
+      const mid = face.filter(([, c]) => Math.abs(c) <= BEVEL_MIDDLE * sideOf(o)), over = mid.length >= BEVEL_CELLS ? mid : face;
+      const slopes = over.filter(([d]) => d - foot >= 1).map(([d, , g]) => g / (d - foot)).sort((x, y) => x - y);
+      const b = Math.max(BEVEL_LEAST, slopes.length ? slopes[Math.min(slopes.length - 1, Math.floor(BEVEL_COVER * (slopes.length - 1)))] : 0);
+      bevel = { a: RING_OUT - b * foot, b, from: foot };
+    }
   }
-  // Per metre in from the mouth: the height the place across needing the most needs, or null.
-  const rows = [];
+  // Per metre in from its foot: the height the place across needing the most needs, or null.
+  const rows = [], most = f.slope ? f.slope.top : 0;
   for (let i = 0; i < A.rows; i++) {
     const d = dOf(i);
-    if (d < from || d > L) continue;
+    if (d < foot || d > L) continue;
     let need = -Infinity;
     for (let j = 0; j < A.cols; j++) {
       const c = cOf(j), top = outlineTop(o, c), g = groundAt(i, j);
       if (!(top > 0) || !Number.isFinite(g)) continue;
-      // (Its front no steeper than earth stands, rising from the mouth: where the plane rises more steeply, the
+      // (Its front no steeper than earth stands, rising from the foot: where the plane rises more steeply, the
       // lining's end stands out over it, its outer side showing, as a real portal's tube does.)
-      const slope = bevel ? Math.min(bevel.a + bevel.b * d - RING_OUT, BEVEL_LEAST * (d - from)) : Infinity;
-      const want = Math.min(slope, top + collarWidth + SOIL);
+      const slope = bevel ? Math.min(bevel.a + bevel.b * d - RING_OUT, BEVEL_LEAST * (d - foot)) : Infinity;
+      const want = Math.min(slope, Math.max(top + collarWidth + SOIL, most));
       if (want >= g + FILL_LEAST) need = Math.max(need, want);
     }
     rows.push([d, need > -Infinity ? need : null]);
   }
-  // One line along the bore's middle, from the mouth (square there: the earth ends on the mouth's plane, nothing of it
-  // in front over the way out; rounded, its slopes spread out over the open track) to the last place needing any:
-  // before the first such place the slope from the mouth (its foot at the floor there), between two of them their
+  // One line along the bore's middle, from the foot (square there: the earth ends on the plane its lining starts on,
+  // nothing of it in front over the way out; rounded, its slopes spread out over the open track) to the last place
+  // needing any: before the first such place the slope from the foot (at the floor there), between two of them their
   // heights' line. (Raising the ground only, it changes nothing where that lies higher.)
   let first = -1, last = -1;
   for (let k = 0; k < rows.length; k++) if (rows[k][1] !== null) { if (first < 0) first = k; last = k; }
@@ -471,7 +557,7 @@ function entranceOf(tube, e, f, floorAt, collarWidth, pts, ground) {
   for (let k = 0; k <= last; k++) {
     if (rows[k][1] !== null) { hs.push(rows[k][1]); continue; }
     if (k < first) {
-      const lead = bevel ? Math.min(bevel.a + bevel.b * rows[k][0] - RING_OUT, BEVEL_LEAST * (rows[k][0] - from)) : 0;
+      const lead = bevel ? Math.min(bevel.a + bevel.b * rows[k][0] - RING_OUT, BEVEL_LEAST * (rows[k][0] - foot)) : 0;
       hs.push(Math.max(0, Math.min(lead, rows[first][1])));
       continue;
     }
@@ -900,9 +986,9 @@ function curveIn(tube, e, spine, way, most, sec) {
 
 /* How many times one line's section the bore is wide where its lines spread `spread` metres either side of its middle:
  * as its mesh is (mesh.js boreWide: as its walls and its floor need; 5.18m: up to then the fit took a round tube only
- * as wide as its walls need, the Ceneri base tunnel's at its north portal 2.42 lines where its mesh is 3.28). */
+ * as wide as its walls need, the Ceneri base tunnel's at its north portal 2.42 lines where its mesh was 3.28). */
 function wideOf(sec, spread) {
-  return boreWide(sec.half, spread, sec.low?.half ?? 0);
+  return boreWide(sec.half, spread, sec.low ?? null);
 }
 
 /* An outline's (sections.js outlineAt) half-width at its widest (a bored tube's circle, else its walls). */

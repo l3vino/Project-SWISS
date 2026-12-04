@@ -1143,7 +1143,7 @@ export class TunnelSet {
       const f = r.fit.ends;
       // (An end opening into another along that one: #joinFacing.)
       const facing = [this.#joinFacing(r, 0), this.#joinFacing(r, 1)];
-      const mp = meshPoints(near, r.floorAt, sec.half, zoom, 0, near.length, sec.low?.half ?? 0, facing);
+      const mp = meshPoints(near, r.floorAt, sec.half, zoom, 0, near.length, sec.low ?? null, facing);
       const o = mp.origin, origin = geodeticToEcef(o.lon, o.lat, o.h);
       const ends = near.ends.map(meshEnd);
       // No walls at a portal (5.18t, his words: "don't ever do ANY walls, NEVER. just put the hole in"; "A tunnel is just
@@ -1163,9 +1163,10 @@ export class TunnelSet {
       if (look.look === LOOK.RAIL && sec.kerb > 0 && sec.walkway > 0) spec.handrail = sec.kerb + 1.0;
       // A railway's tracks stay a sleeper's half and more in from its kerbs (5.17q: tunnel.c TRACK_EDGE), and its
       // walkways give way where the bore is stretched for a line beside it (tunnel.c walkway_at; sections.js
-      // outlineAt gives the cut the same), down along a bored tube's circle (5.18m, wallRound).
+      // outlineAt gives the cut the same), down along a bored tube's circle (5.18m, wallRound), the floor then reaching
+      // its walls (`half`: a bored tube's circle, 5.18x; mesh.js boreWide stretches it the same).
       if (look.look === LOOK.RAIL) {
-        Object.assign(spec, { floorHalf: sec.low.inner ?? sec.low.half, half: sec.low.half, kerb: sec.walkway > 0 ? sec.kerb : 0, wallY: wallRound(sec) });
+        Object.assign(spec, { floorHalf: sec.low.inner ?? sec.low.half, half: sec.low.full ?? sec.low.half, kerb: sec.walkway > 0 ? sec.kerb : 0, wallY: wallRound(sec) });
       }
       // Its tracks on a ballast bed as high as the open track's, so that runs straight in (5.18c: tunnel.c bedTop).
       if (look.look === LOOK.RAIL) spec.bedTop = this.trackBed;
@@ -1398,7 +1399,7 @@ export class TunnelSet {
       for (let k = 0, i = 0; k < p.length; k += TUBE_POINT, i++) {
         if (Math.hypot((p[k] - lon) * mLon, (p[k + 1] - lat) * 111132) > within) continue;
         const row = [Math.round(p[k + 2] * 10) / 10, drawn[k], drawn[k + 1], p[k], p[k + 1],
-          Math.round(p[k + 3] * 100) / 100, Math.round(boreWide(half, p[k + 4], r.section?.low?.half ?? 0) * 1000) / 1000];
+          Math.round(p[k + 3] * 100) / 100, Math.round(boreWide(half, p[k + 4], r.section?.low ?? null) * 1000) / 1000];
         const n = L[i * LINE_FLOATS];
         for (let j = 0; j < Math.min(n, LINE_MOST); j++) row.push(Math.round(L[i * LINE_FLOATS + 1 + j] * 100) / 100);
         samples.push(row);
