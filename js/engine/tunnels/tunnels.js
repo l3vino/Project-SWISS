@@ -1426,10 +1426,12 @@ export class TunnelSet {
       joinSeen: r.tube.ends.map((e, i) => (e.type === TUBE_END.JOIN ? this.joinSeen(r, i) : null)),
       section: r.section ? { half: r.section.half, spring: r.section.spring, height: r.section.height, points: r.section.count, box: !r.section.arch } : null,
       // How it meets the ground (fit.js): no room for it, its cover, per portal its face and how far it runs on out of
-      // the portal (its collar), and how its floor was kept under the ground (how far it dipped under the line between
-      // its portals, and how much of it still stands out of the ground past its mouths).
+      // the portal (its collar; under earth laid to its front, its slope, or the way that earth would bury), the plane
+      // its lining ends on, and how its floor was kept under the ground (how far it dipped under the line between its
+      // portals, and how much of it still stands out of the ground past its mouths).
       skipped: r.skipped, cover: Number.isFinite(r.fit?.cover) ? r.fit.cover : null,
-      fit: r.fit?.ends.map((f) => f && { face: f.face, collar: f.collar, over: f.over,
+      fit: r.fit?.ends.map((f) => f && { face: f.face, collar: f.collar, over: f.over, slope: f.slope ?? null, blocked: f.blocked ?? null,
+        bevel: f.bevel ?? null,
         fill: f.fill?.map((l) => ({ points: l.points.length / 5, from: l.points[3], to: l.points[l.points.length - 2], height: l.points[2], mouth: l.mouth })) ?? null }) ?? null,
       key: r.tube.key, layer: r.tube.layer, implied: Boolean(r.tube.implied),
       // Where it dips under a tube it crosses (#crossings): with which, where along it, how deep.

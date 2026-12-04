@@ -82,8 +82,11 @@ export const FACE_LEVEL = 0.3;
 const FACE_RUN = 3, FACE_FARTHEST = 10;
 /* A railway portal's own front (5.18x, faceSlope): the ground over the tube's middle half rising within FACE_NEAR of
  * its mouth, FACE_STEEP a metre and more, FACE_TALL or more in all and FACE_SHEER on the whole, its top no more than
- * FACE_OVER over the vault's crown; the ground in front within APPROACH_LEVEL of the floor. */
+ * FACE_OVER over the vault's crown; the ground in front within APPROACH_LEVEL of the floor. Metres beyond the earth
+ * laid over the tube its sides reach at most (shape.c SPREAD), and between the places a way beside it is looked at
+ * (blockingWay). */
 const FACE_NEAR = 4, FACE_STEEP = 1, FACE_TALL = 3, FACE_SHEER = 1.5, FACE_OVER = 3, APPROACH_LEVEL = 1;
+const EARTH_REACH = 6, BESIDE_STEP = 0.5;
 /* The mouth (5.18u): out of a portal along its axis, where the ground first lies within MOUTH_LEVEL of the floor (rising
  * as the approach does) and stays so MOUTH_RUN metres on out; the tube runs on out of its portal to there (its collar). */
 const MOUTH_LEVEL = 0.3, MOUTH_RUN = 2;
@@ -141,10 +144,10 @@ const PATHS = new Set(['path', 'footway', 'steps', 'track', 'trail', 'via_ferrat
  * @param overs    per end, the ways that may cross over it (runs.js `over`), or null
  * @returns { lonlat: Float64Array [lon, lat, …], axes: [each end's first sample along its axis; -1 none], first (the
  *            tube points' first sample), ks: Int32Array (the tube point of each of those), overs: per end [{ way, at
- *            (its first sample: SHOULDERS either side, left first) }], across: per end null or { at (its first sample),
- *            rows (a metre apart from AXIS_OUT out), cols, W (metres from the bore's middle to its outer ones: right of
- *            the way in positive), row by row }, under: per sample the level its ground tile is under (Infinity: the
- *            finest) }
+ *            (its first sample: SHOULDERS either side, left first) }], ways: per end all the ways given (`overs`: those
+ *            beside it too, faceSlope), across: per end null or { at (its first sample), rows (a metre apart from
+ *            AXIS_OUT out), cols, W (metres from the bore's middle to its outer ones: right of the way in positive), row
+ *            by row }, under: per sample the level its ground tile is under (Infinity: the finest) }
  */
 export function fitPoints(tube, short = false, section = null, overs = null) {
   const p = tube.points, n = p.length / TUBE_POINT, L = tube.length;
@@ -199,7 +202,8 @@ export function fitPoints(tube, short = false, section = null, overs = null) {
     }
     return list;
   });
-  return { lonlat: Float64Array.from(out), axes, first, ks: Int32Array.from(ks), overs: crossing, across, under };
+  const ways = [0, 1].map((e) => overs?.[e] ?? []);
+  return { lonlat: Float64Array.from(out), axes, first, ks: Int32Array.from(ks), overs: crossing, ways, across, under };
 }
 
 /**
@@ -301,11 +305,12 @@ export function fitTube({ tube, floorAt, section, clearance, kind = null, short,
   const ends = [0, 1].map((e) => (tube.ends[e].type === TUBE_END.PORTAL
     ? portalFit(tube, e, fitted, sec, slopes[e] ?? 0, collarWidth, pts, heights, spine) : null));
   // A railway portal whose face in the elevation model is its own concrete front runs on out under earth laid to that
-  // front's top (5.18x: faceSlope; a short tube has its own ground filled in, fillOver).
+  // front's top (5.18x: faceSlope; a short tube has its own ground filled in, fillOver), unless a way would be buried.
   for (let e = 0; e < 2; e++) {
     if (!ends[e] || Number.isFinite(cover) || tube.family !== 2) continue;
     const slope = faceSlope(tube, e, ends[e], fitted, pts, bare ?? heights);
-    if (slope) Object.assign(ends[e], { slope, collar: Math.max(ends[e].collar, -slope.from) });
+    if (slope?.blocked) ends[e].blocked = slope.blocked;
+    else if (slope) Object.assign(ends[e], { slope, collar: Math.max(ends[e].collar, -slope.from) });
   }
   // Where the ground first covers each portal's tube (see the top): none left between two portals, no tube. (A tube
   // with one portal here goes on beyond what is loaded.)
@@ -430,9 +435,11 @@ function acrossOf(tube, e, f, floorAt, pts, ground) {
  * flush on it (entranceOf), the front buried. Only where the ground over the tube's middle half rises FACE_TALL or
  * more within FACE_NEAR of its mouth, FACE_STEEP a metre and more and FACE_SHEER on the whole, its top FACE_OVER or less
  * over the crown (higher, it is a cliff the tube is bored into: Solduno's 12.4 m); the ground in front over the middle
- * half within APPROACH_LEVEL of the floor (the tracks running out level); and no way crossing in front (fitPoints'
- * `overs`) nor over its mouth. { from (metres in where the slope meets the floor: its new mouth), top (the front's top,
- * metres over the floor), at (metres in where that is) } or null.
+ * half within APPROACH_LEVEL of the floor (the tracks running out level); no way over its mouth; and none the earth
+ * would bury (blockingWay: a way crossing in front, or beside it within the reach of the earth's sides; the tube's own
+ * tracks, running in front of it along it and on in it, do not count). { from (metres in where the slope meets the
+ * floor: its new mouth), top (the front's top, metres over the floor), at (metres in where that is) }, { blocked: the
+ * way that would be buried (blockingWay) }, or null.
  */
 function faceSlope(tube, e, f, floorAt, pts, ground) {
   const X = acrossOf(tube, e, f, floorAt, pts, ground);
@@ -456,12 +463,32 @@ function faceSlope(tube, e, f, floorAt, pts, ground) {
   const from = Math.max(-AXIS_OUT, dOf(iTop) - top / BEVEL_LEAST);
   if (from >= mouth) return null;
   for (let i = 0; i < A.rows && dOf(i) < mouth; i++) if (dOf(i) >= from - 1 && !(Math.abs(gm[i]) <= APPROACH_LEVEL)) return null;
-  const W = A.W;
-  for (const { way } of pts.overs?.[e] ?? []) {
-    const c = crossingOf(tube, e, way, W);
-    if (c && c.dIn >= from - COLLAR_PAST && c.dOut <= mouth + COLLAR_PAST) return null;
+  const blocked = blockingWay(tube, e, pts.ways?.[e] ?? [], from - COLLAR_PAST, mouth + COLLAR_PAST, sideOf(f.outline), A.W,
+    A.W + ENTRANCE_PAST + EARTH_REACH);
+  return blocked ? { blocked } : { from, top, at: dOf(iTop) };
+}
+
+/* The first of the ways near portal e (fitPoints' `ways`) that earth laid over its tube between d0 and d1 metres in
+ * (out of the portal negative) would bury (faceSlope): one crossing the tube's width (`band` metres either side of the
+ * bore's middle) there at SIN_LEAST or more (crossingOf), or one beside it, its line outside the tube's walls (`walls`
+ * either side: the tube's own tracks run on in it) with its level width within `reach` of the bore's middle (the earth's
+ * sides). { line, crossing } or null. */
+function blockingWay(tube, e, ways, d0, d1, walls, band, reach) {
+  const end = tube.ends[e], { inX, inY, rX, rY, offset } = wayIn(tube, e), m = metresLon(end.lat);
+  for (const way of ways) {
+    const c = crossingOf(tube, e, way, band);
+    if (c && c.sin >= SIN_LEAST && c.dIn >= d0 && c.dOut <= d1) return { line: way.line, crossing: true };
+    const P = way.points, n = P.length / 3, hw = way.half ?? 0;
+    const dv = (i) => { const x = (P[3 * i] - end.lon) * m, y = (P[3 * i + 1] - end.lat) * M_LAT; return [x * inX + y * inY, x * rX + y * rY - offset]; };
+    for (let i = 0; i + 1 < n; i++) {
+      const [da, va] = dv(i), [db, vb] = dv(i + 1), steps = Math.max(1, Math.ceil(Math.hypot(db - da, vb - va) / BESIDE_STEP));
+      for (let k = 0; k <= steps; k++) {
+        const d = da + ((db - da) * k) / steps, v = Math.abs(va + ((vb - va) * k) / steps);
+        if (d >= d0 && d <= d1 && v > walls && v - hw < reach) return { line: way.line, crossing: false };
+      }
+    }
   }
-  return { from, top, at: dOf(iTop) };
+  return null;
 }
 
 /* A portal's entrance (5.18w, his words: "make it like real tunnel entrances"). Real ones: the tube by its portal built

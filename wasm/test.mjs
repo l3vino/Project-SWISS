@@ -2248,8 +2248,24 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   // the front's top meets its floor (13.5 m out of it: 11.5 m out of the portal), its lining cut on that slope, the earth
   // laid on it from there to the front (1 m in); a cliff 30 m high keeps its mouth; a portal mapped 4.5 m in front of
   // a cliff (Solduno) too: no plane, no earth (its lining starts at the cliff's foot: clips.js).
-  const front = fitOn(straight(1500, 'rail', 2), (x) => { const d = Math.min(x, 1500 - x); return d < 1 ? -0.2 : d < 2 ? -0.2 + 9.2 * (d - 1) : 9; }, false);
+  const frontGround = (x) => { const d = Math.min(x, 1500 - x); return d < 1 ? -0.2 : d < 2 ? -0.2 + 9.2 * (d - 1) : 9; };
+  const front = fitOn(straight(1500, 'rail', 2), frontGround, false);
   const apron = fitOn(straight(1500, 'rail', 2), (x) => (Math.min(x, 1500 - x) > 4.5 ? 30 : -0.2), false);
+  // (5.18x's fix) Not where the earth would bury a way (fit.js blockingWay): one crossing in front (6 m out of the
+  // portal, square across) or one beside it (6.5 m off its middle, 3 m either side); the tube's own track running out
+  // in front of it along it (by the Ceneri north portal the two other tracks going in counted as crossing, and it kept
+  // its front) and a way beside it out of the earth's reach (14 m off) do not count.
+  const wayOf = (line, half, ...xy) => ({ line, kind: 0, half,
+    points: Float64Array.from(xy.flatMap(([x, y]) => [8.6 + x / M, 46.5 + y / 111132, Math.hypot(x - xy[0][0], y - xy[0][1])])) });
+  const withWay = (way) => fitOn(straight(1500, 'rail', 2), frontGround, false, () => 500, [[way], []]).ends[0];
+  const ownTrack = withWay(wayOf(1, 2, [-40, -1.4], [0, -1])), beside = withWay(wayOf(2, 3, [-40, 6.5], [10, 6.5]));
+  const crossing = withWay(wayOf(3, 3, [-6, -20], [-6, 20])), outOfReach = withWay(wayOf(4, 3, [-40, 14], [10, 14]));
+  const waysLine = `with a way: its own track out in front, run on ${ownTrack.collar.toFixed(2)} m; a road beside it ${beside.collar} m ` +
+    `(${JSON.stringify(beside.blocked)}), one crossing in front ${crossing.collar} m (${JSON.stringify(crossing.blocked)}), one beside out of reach ` +
+    `${outOfReach.collar.toFixed(2)} m`;
+  if (!(Math.abs(ownTrack.collar - 11.5) < 1e-9 && !ownTrack.blocked && beside.collar === 0 && !beside.slope && beside.blocked?.line === 2 &&
+        beside.blocked.crossing === false && crossing.collar === 0 && !crossing.slope && crossing.blocked?.line === 3 && crossing.blocked.crossing === true &&
+        Math.abs(outOfReach.collar - 11.5) < 1e-9 && !outOfReach.blocked)) problems.push(waysLine);
   const fe = front.ends[0], fb = fe?.bevel, ff = fe?.fill?.[0];
   let ffAt = NaN;
   for (let k = 0; ff && k < ff.points.length; k += 5) if (Math.abs(ff.points[k + 3] + 2) < 0.5) ffAt = ff.points[k + 2] - 500;
@@ -2385,7 +2401,7 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   const hump = underGround({ ss: [0, 500, 1000], gs: [NaN, 2000, NaN], base: [500, 510, 500], crowns: [6, 6, 6], fixed: [true, true], grade: 0.04, cover: 1, length: 1000 });
   if (Math.abs(hump.zs[1] - 510) > 1e-9 || hump.dipped > 0) problems.push(`a culmination flattened: ${hump.zs[1]} m (510 expected)`);
   const fitLine = `fit: underpass a ${under.section?.height.toFixed(1)} m box from its portals (run on ${u0?.collar} m), its roof ${under.collarWidth?.toFixed(2)} m thick; ` +
-    `no room: ${none.section ? 'built' : 'not built'}; hillside face ${h0?.face} m in; ${entranceLine}; ${frontLine}; a portal mapped 3 m inside the hill runs on ${inside.ends[0].collar} m out, one at the back of a cut ${cut.ends[0].collar} m; 3 m of ground over a 60 m one: ${flat.section ? `a ${flat.section.height.toFixed(1)} m box` : 'not built'}, 2.7 m: ${low.section ? 'built' : 'not built'}, a path under 2.6 m: ${pathUnder.section ? `a ${pathUnder.section.height.toFixed(1)} m box` : 'not built'}; ` +
+    `no room: ${none.section ? 'built' : 'not built'}; hillside face ${h0?.face} m in; ${entranceLine}; ${frontLine}; ${waysLine}; a portal mapped 3 m inside the hill runs on ${inside.ends[0].collar} m out, one at the back of a cut ${cut.ends[0].collar} m; 3 m of ground over a 60 m one: ${flat.section ? `a ${flat.section.height.toFixed(1)} m box` : 'not built'}, 2.7 m: ${low.section ? 'built' : 'not built'}, a path under 2.6 m: ${pathUnder.section ? `a ${pathUnder.section.height.toFixed(1)} m box` : 'not built'}; ` +
     `under a valley the floor dips ${dip.floor.dipped.toFixed(1)} m (vault ≥ ${worstCover.toFixed(2)} m under the ground, ≤ ${(worstGrade * 100).toFixed(2)}%); ` +
     `to a dead end under a town ${(500 - stEnd).toFixed(1)} m down; ${underLine}; ${crossLine}; ${fillLine}`;
   console.log(`tunnels: stand-in ${rail.length} railway tube, ${t0?.tracks} tracks, ${t0?.length.toFixed(0)} m, ends ${t0?.ends.map((e) => e.type).join('/')}; ` +
