@@ -629,6 +629,13 @@ const tunnel = (high) => (lon, lat, feet) => {
   const found = [at(3, 0), at(4.3, 0), at(4.3, -4.8), at(4.3, 4.8), at(6, 4.8), at(199, 4.8)].join(' ');
   report('a road tunnel starts at its hillside\'s foot', found === 'none 0.00 0.25 0.00 0.25 0.25' && query.roomAt(LON, LAT + 1 / M_LAT, GROUND),
     `the floor 3 m in, 4.3 m in, there on its left, on its right, 6 m in on its right, by its other end: ${found} m up`);
+  // (5.18x's fourth fix) Half a metre in front of its mouth what is built is cut away (a wall it runs through), so a body
+  // passes; onto a bridge it is not: the deck holds it up to the mouth.
+  const before = query.roomAt(LON, LAT - 0.5 / M_LAT, GROUND);
+  end.deck = true;
+  const onDeck = query.roomAt(LON, LAT - 0.5 / M_LAT, GROUND), inside = query.roomAt(LON, LAT + 0.5 / M_LAT, GROUND);
+  report('a bridge holds a walker up to the tunnel it leads into', before && !onDeck && inside,
+    `0.5 m in front of the mouth what is built counts ${onDeck ? 'for nothing' : 'onto a bridge'}${before ? ', else not' : ' anywhere'}`);
 }
 
 console.log(failures ? `${failures} FAILED` : 'all passed');

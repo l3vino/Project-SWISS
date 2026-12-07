@@ -120,6 +120,10 @@ function boreCutAfterLoss() {
   } catch { return ''; }
 }
 
+/* Milliseconds the render thread may take to open the view: after an update every shader is compiled once, 8 to 26 s on
+ * a laptop, longer while it saves power. (25000 until 5.18x: it gave up there on a start that was nearly done.) */
+const INIT_TIMEOUT_MS = 120000;
+
 async function start() {
   const boreCutSaid = boreCutAfterLoss();
   if (boreCutSaid) setTimeout(() => toast.show(boreCutSaid, 14000), 1500);
@@ -199,7 +203,7 @@ async function start() {
     settings: settings.snapshot(),
     size: viewportSize(),
     camera: startingCamera(),
-  }, [offscreen], { timeout: 25000 });
+  }, [offscreen], { timeout: INIT_TIMEOUT_MS });
 
   // Every thread must be running this delivery's files: a browser or a local
   // server can hand out old copies of some of them after an update.

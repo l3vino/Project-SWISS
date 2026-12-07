@@ -98,8 +98,10 @@ struct Tube {
   clipA      : array<vec4f, 2>,
   clipB      : array<vec4f, 2>,
   // Metres in from each portal its sides start, its walkways' ends there (a road tunnel's: clips.js frontOf): its first
-  // end's left and right one (as the tube runs), its last end's.
+  // end's left and right one (as the tube runs), its last end's. Per portal, metres past the line between the two its
+  // road looks as in the open.
   kerbs      : vec4f,
+  fades      : vec2f,
 };
 
 @group(1) @binding(0) var<uniform> tube : Tube;
@@ -352,12 +354,11 @@ fn tRoadMarks(p : TPx, c : vec3f, grain : f32) -> vec3f {
 }
 
 // How far a pixel of a road tunnel's floor or kerbs looks as in the open (tOverGround, from its portal's grid): 1 in
-// front of where its hillside starts, 0 in the tube, but for its floor, which runs on as the road in front does:
-// T_ROAD_SHADE of it at the hillside's foot, in its shade, fading out over T_ROAD_IN metres inwards (a third of it left
-// there), so no edge stands between the bright road and the dark floor. And the metres in from its mouth there.
+// front of where its hillside starts, 0 in the tube, but for its floor, which runs on in as the road in front does,
+// fading out over T_ROAD_IN metres (a third of it left there), so no edge stands between the bright road and the dark
+// floor. And the metres in from its mouth there.
 var<private> tOpen : f32;
 var<private> tOpenIn : f32;
-const T_ROAD_SHADE : f32 = 0.65;
 const T_ROAD_IN : f32 = 5.0;
 
 // Its colour there, lit: the floor as the road on the ground beside it (terrain.wgsl BORE_ROAD, vtFrontRoad), the kerbs
@@ -708,10 +709,10 @@ fn tOverGround(in : VSOut) -> bool {
   let x = in.ah.x - in.bore.x;
   if (way) { tOpenIn = d - a.x - CLIP_OUT; }
   if (m == T_FLOOR) {
-    // Metres in from the hillside's foot (a row past where the sides start, straight from one to the other); none of it
-    // left half-way through a short tube, where the other portal's road begins.
-    let foot = mix(tube.kerbs[2u * e], tube.kerbs[2u * e + 1u], saturate(0.5 - 0.5 * x / a.z)) + a.y;
-    tOpen = T_ROAD_SHADE * exp(-max(d - foot, 0.0) / T_ROAD_IN) * min(0.25 * abs(d1 - d0), 1.0);
+    // Metres in from where the hillside has risen all across it (as slanted as its sides start); none of it left
+    // half-way through a short tube, where the other portal's road begins.
+    let foot = mix(tube.kerbs[2u * e], tube.kerbs[2u * e + 1u], saturate(0.5 - 0.5 * x / a.z)) + tube.fades[e];
+    tOpen = exp(-max(d - foot, 0.0) / T_ROAD_IN) * min(0.25 * abs(d1 - d0), 1.0);
   }
   let r = (d - a.x) / a.y;
   if (r >= b.x - 1.0) { return false; }

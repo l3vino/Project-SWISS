@@ -590,7 +590,8 @@ fn fs(in : VSOut) -> @location(0) vec4f {
 
 // Whether a point (the tile's frame, metres) is inside a tunnel's bore: its outline exactly, a couple of centimetres
 // more (no sliver of wall left on the tunnel's walls), from a hair under its floor; each stretch a quarter of a metre
-// past its ends (no wedge left where the bore turns between two).
+// past its ends (no wedge left where the bore turns between two), but for a mouth onto a bridge, where it ends (a
+// negative top: cuts.js cutsInFrame).
 fn inBore(p : vec3f) -> bool {
   // (Bounded by a constant: 5.17g, put back in 5.17o; 5.17p's 1024 back to 256 in 5.17t: his laptop's GPU was reset
   // over Lugano, flying 977 m up over a town full of buildings near tunnels, every building pixel looking at up to
@@ -603,12 +604,12 @@ fn inBore(p : vec3f) -> bool {
     if (len < 1e-3) { continue; }
     let dir = ab / len;
     let along = dot(p.xy - c.a.xy, dir);
-    if (along < -0.25 || along > len + 0.25) { continue; }
+    if (along < select(-0.25, 0.0, c.outA.x < 0.0) || along > len + select(0.25, 0.0, c.outB.x < 0.0)) { continue; }
     let t = clamp(along / len, 0.0, 1.0);
     let h = p.z - mix(c.a.z, c.b.z, t);
     if (h < -0.05) { continue; }
     let across = dot(p.xy - c.a.xy, vec2f(dir.y, -dir.x));
-    let o = mix(c.outA, c.outB, t);
+    let o = mix(vec4f(abs(c.outA.x), c.outA.yzw), vec4f(abs(c.outB.x), c.outB.yzw), t);
     if (h <= o.x) {
       if (abs(across) <= mix(c.halfA, c.halfB, t) + 0.02) { return true; }
       continue;

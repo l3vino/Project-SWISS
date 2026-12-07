@@ -32,6 +32,28 @@ export function abortError(message = 'cancelled') {
 
 export const isAbort = (err) => err?.name === 'AbortError';
 
+/**
+ * Calls `late` after `ms` in which the page was never hidden (its window minimised, its tab behind another): a browser
+ * slows a hidden page down, its threads and the shaders they compile with it. (5.18x: a start of 26 s on a laptop took
+ * over two minutes with the window minimised, and the app gave up on it.) A thread cannot tell: `ms` there.
+ * Returns what calls it off.
+ */
+export function whenLate(ms, late) {
+  const page = globalThis.document;
+  let timer = 0;
+  const count = () => {
+    clearTimeout(timer);
+    if (!page?.hidden) timer = setTimeout(() => { off(); late(); }, ms);
+  };
+  const off = () => {
+    clearTimeout(timer);
+    page?.removeEventListener('visibilitychange', count);
+  };
+  page?.addEventListener('visibilitychange', count);
+  count();
+  return off;
+}
+
 /* The details an error carries across, if any. */
 function detailsOf(err) {
   if (!err || typeof err !== 'object') return undefined;
@@ -94,9 +116,9 @@ export class Endpoint {
   }
 
   /**
-   * A round trip. `timeout` (ms) and `signal` call it off: the promise then
-   * rejects at once (an AbortError for the signal, a retryable error for the
-   * timeout) and the other side is told to stop.
+   * A round trip. `timeout` (ms: whenLate) and `signal` call it off: the
+   * promise then rejects at once (an AbortError for the signal, a retryable
+   * error for the timeout) and the other side is told to stop.
    */
   request(type, payload, transfer, { timeout = 0, signal = null } = {}) {
     if (this.dead) return Promise.reject(this.dead);
@@ -104,10 +126,10 @@ export class Endpoint {
 
     const id = nextId++;
     return new Promise((resolve, reject) => {
-      let timer = 0;
+      let inTime = null;
       const onAbort = () => callOff(abortError());
       const settle = () => {
-        clearTimeout(timer);
+        inTime?.();
         signal?.removeEventListener('abort', onAbort);
         this.pending.delete(id);
       };
@@ -118,11 +140,11 @@ export class Endpoint {
         reject(err);
       };
       if (timeout > 0) {
-        timer = setTimeout(() => {
+        inTime = whenLate(timeout, () => {
           const err = new Error(`${this.label} did not answer "${type}" within ${timeout} ms`);
           err.retry = true;
           callOff(err);
-        }, timeout);
+        });
       }
       signal?.addEventListener('abort', onAbort, { once: true });
       this.pending.set(id, {

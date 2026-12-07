@@ -390,12 +390,14 @@ fn shade(in : VSOut, dmx : vec2f, dmy : vec2f, under : bool, facet : vec3f, bore
     // Terrain levels: a hue per quadtree level, with each tile outlined.
     let edge = min(min(in.uv.x, 1.0 - in.uv.x), min(in.uv.y, 1.0 - in.uv.y));
     albedo = mix(vec3f(0.01), levelColour(in.level), smoothstep(0.0, 0.01, edge));
-  } else if (under) {
+  } else if (under && bore.what != BORE_ROAD) {
     // The earth beside a tunnel's mouth, from inside it: rock, half lit (deep in a tunnel, hardly: UNDER_LIGHT).
     albedo = faceLook(in.merc, in.height, n, vec4f(0.0), 1.0);
     light = modelledLight(up) * UNDER_LIGHT;
   } else if (bore.what == BORE_ROAD) {
-    // The road in front of a road tunnel (vector.wgsl vtFrontRoad), fading in from the photo's at the tube's mouth.
+    // The road in front of a road tunnel (vector.wgsl vtFrontRoad), fading in from the photo's at the tube's mouth. It
+    // is level, whichever way its ground faces (the hillside's foot comes up through it 2 cm before it is left out:
+    // from inside, as rock seen from beneath, that was a thin black line across the road).
     let mpr = vtMetresPerRef();
     let dx = vec2f(dmx.x, -dmx.y) * mpr;
     let dy = vec2f(dmy.x, -dmy.y) * mpr;
@@ -406,7 +408,7 @@ fn shade(in : VSOut, dmx : vec2f, dmy : vec2f, under : bool, facet : vec3f, bore
     let road = vtFrontRoad(in.merc, -bore.way * (bore.road.z + VT_FRONT_AHEAD) - right * bore.road.x, paint, max(fa, fw));
     let cover = saturate((bore.road.w - abs(bore.road.x)) / fa + 0.5) * smoothstep(0.0, 0.6, bore.road.z);
     albedo = mix(mix(groundColour(in.height, slope), photo.colour, photo.found), road.rgb, cover);
-    light = mix(modelled, photoLight(n), mix(photo.found, road.w, cover));
+    light = mix(mix(modelled, photoLight(n), photo.found), mix(modelledLight(up), photoLight(up), road.w), cover);
   } else if (bore.what == BORE_APRON) {
     // The open approach in front of a tube (5.17n): the photo there shows the hillside over the real portal; its floor
     // as the tube's, ballast, the tunnel's own roads and tracks on it (vector.wgsl, as in the tube).

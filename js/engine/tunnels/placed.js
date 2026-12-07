@@ -40,11 +40,12 @@ export function placedCopy(r, box, portals, ceiling = null, road = false) {
     // Per portal: metres its tube runs on out of it, the floor's rise out there, its outline at the mouth (the walls'
     // half-width, the widest, the crown), whether a way crosses over its mouth (fit.js crossingsOver), the ground over
     // the floor along its axis as the fit found it (clips.js, till the ground as drawn is known there), the plane its
-    // lining ends on (5.18w: fit.js entranceOf, { a, b }: a + b d over the floor d metres in) or null.
+    // lining ends on (5.18w: fit.js entranceOf, { a, b }: a + b d over the floor d metres in) or null, whether its way
+    // goes on as a bridge.
     fit: (r.fit?.ends ?? [null, null]).map((f) => f && {
       collar: f.collar ?? 0, rise: f.rise ?? 0, half: f.outline?.half ?? 0, crown: f.outline?.crown ?? 0,
       side: f.outline ? (f.outline.lowR > 0 ? f.outline.archA : f.outline.half) : 0, crossed: Boolean(f.over?.length),
-      axis: f.axis ?? null, bevel: f.bevel ?? null }),
+      axis: f.axis ?? null, bevel: f.bevel ?? null, deck: f.deck === true }),
     collarWidth: r.fit?.collarWidth ?? 0,
     // (The headroom its kind needs and its cross-section's points: its lining's end round its mouths, clips.js.)
     clear: clearanceFor(t, r.kind),
@@ -123,9 +124,10 @@ export class TubeQuery {
         s = at.s; across = at.across; middle = at.middle; extra = at.extra; rightX = at.dirY; rightY = -at.dirX;
       }
       // Only where the tube is (from its mouth, its collar out of a portal; a road tunnel's from its hillside's foot on,
-      // but for what is built, cut away from its mouth on: `past`).
+      // but for what is built, cut away from its mouth on: `past`, none of it in front where its way goes on as a
+      // bridge).
       const f = t.fit, e = s < L / 2 ? 0 : 1, front = t.clips?.[e]?.front ?? null, d = e ? L - s : s;
-      if (d < (f[e] ? (front && !past ? front.start : -f[e].collar - past) : 0)) continue;
+      if (d < (f[e] ? (front && !past ? front.start : -f[e].collar - (f[e].deck ? 0 : past)) : 0)) continue;
       const sec = t.section, half = sec.half + extra, a = across - middle;
       if (Math.abs(a) > half + 0.5) continue;
       // Out of a portal (its collar's stretch) the floor runs on as the approach does.
@@ -183,8 +185,8 @@ export class TubeQuery {
 
   /**
    * Whether a body (its feet, metres above the ellipsoid) is in the room a tube takes out of what is built: inside
-   * its bore, or the cut's reach beyond a collar (cuts.js CUT_PAST). The controllers leave the buildings' solids alone
-   * there: they are not drawn (buildings.wgsl fsCut), so they neither hold a body up nor stop it.
+   * its bore, or the cut's reach beyond a collar (cuts.js CUT_PAST; not onto a bridge). The controllers leave the
+   * buildings' solids alone there: they are not drawn (buildings.wgsl fsCut), so they neither hold a body up nor stop it.
    */
   roomAt(lon, lat, feet) {
     const b = this.boreAt(lon, lat, feet, this.room, CUT_PAST);

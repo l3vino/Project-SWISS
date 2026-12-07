@@ -15,9 +15,11 @@
  * `new URL('./path.js', import.meta.url)` so it resolves against them instead.
  */
 
-import { Endpoint } from './rpc.js';
+import { Endpoint, whenLate } from './rpc.js';
 
-const READY_TIMEOUT_MS = 6000;
+/* Milliseconds a thread may take to report ready: its modules fetched and run. (6000 until 5.18x: on a laptop saving
+ * power the app gave up on a thread about to start.) */
+const READY_TIMEOUT_MS = 20000;
 
 // Downgraded permanently the first time a blob-spawned worker refuses to start,
 // so one failure costs one timeout rather than one per thread.
@@ -25,10 +27,10 @@ let spawnMode = 'blob';
 
 function withTimeout(promise, ms, message) {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(message)), ms);
+    const inTime = whenLate(ms, () => reject(new Error(message)));
     promise.then(
-      (v) => { clearTimeout(timer); resolve(v); },
-      (e) => { clearTimeout(timer); reject(e); },
+      (v) => { inTime(); resolve(v); },
+      (e) => { inTime(); reject(e); },
     );
   });
 }

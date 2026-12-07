@@ -94,6 +94,8 @@ const IMPLIED_BATCH = 12, IMPLIED_NEAR = 1500;
  * has its face in the first metres out: under half of them); unless that is NEAR_OVER over the approach's line at
  * the portal (most of them on the face: the line's). */
 const NEAR_OVER = 1.5, RISE_REACH = 9;
+/* Metres a portal's floor found again may move and count as the same (#frontsCame; a tube's signature has centimetres). */
+const FLOOR_SAME = 0.005;
 /* Metres out of a portal as mapped its approach's ground is drawn as the floor is (5.17r: cuts.js addAprons). */
 const APRON_OUT = 20;
 const GROUND_LEVEL = 17;
@@ -238,7 +240,11 @@ export class TunnelSet {
     this.eye.lon = camera.lon; this.eye.lat = camera.lat;
     this.#impliedProbes(now);
     const decks = this.vector.decks;
-    if (decks && decks.epoch !== this.deckEpoch) { this.deckEpoch = decks.epoch; this.#decksCame(); }
+    if (this.frontsSeen !== this.seenVersion || (decks && decks.epoch !== this.deckEpoch)) {
+      this.frontsSeen = this.seenVersion;
+      this.deckEpoch = decks?.epoch ?? 0;
+      this.#frontsCame();
+    }
     for (const r of this.records.values()) { this.asking = r; this.#advance(r); }
     this.asking = null;
     if (this.railDirty && now - this.railAt >= RAIL_MS) this.#railNetwork(now);
@@ -275,14 +281,14 @@ export class TunnelSet {
   /** How a portal's floor was found (#portalFloor: the ground right in front, the approach's line, the height and the
    *  rise taken; the approach's points' ground; the finest level of the tiles it was taken from), for the probe. */
   portalGround(end, family) {
-    const g = this.ground.lists.get(`a|${family}|${end.lon.toFixed(5)}|${end.lat.toFixed(5)}`);
+    const g = this.ground.lists.get(frontKey(end, family));
     if (!g || g.state !== 'done') return null;
     const r2 = (v) => (Number.isFinite(v) ? Math.round(v * 100) / 100 : null);
-    // (Whether its way goes on as a bridge, its deck's height over the approach's points and whether it was not in
-    // yet when the floor was found: 5.17x.)
+    // (Whether its way goes on as a bridge, its deck's height over the approach's points, and whether it was not in yet
+    // when the floor was found, or its way out: 5.17x, 5.18x.)
     const decks = this.vector.decks, out = this.#approachOf(end);
     return { near: r2(g.near), line: r2(g.line), height: r2(g.height), slope: r2(g.slope),
-      bridge: out ? out.bridge === true : null, decksOn: decks ? decks.active : null, deckless: g.deckless ?? null,
+      bridge: out ? out.bridge === true : null, decksOn: decks ? decks.active : null, deckless: g.bridge && !g.decked, straight: !g.pts.known,
       decks: decks ? [...NEAR, ...APPROACH].map((d, i) => r2(decks.heightAt(g.lonlat[2 * i], g.lonlat[2 * i + 1]))) : null,
       levels: [...new Set(g.pointTiles.map((t) => t?.z ?? null))],
       along: [...NEAR, ...APPROACH].map((d, i) => [d, r2(g.heights[i]), +g.lonlat[2 * i].toFixed(6), +g.lonlat[2 * i + 1].toFixed(6)]) };
@@ -507,9 +513,9 @@ export class TunnelSet {
       if (!p) continue;
       const { mine, g } = p;
       byPortal[e] = g.state !== 'failed';
-      // (A floor found on the ground under its bridge, the deck not in yet, is only for now: #decksCame. From 3.5 km
+      // (A floor found on the ground under its bridge, the deck not in yet, is only for now: #frontsCame. From 3.5 km
       // the old Ceneri line's portals onto bridges were up to 15 m low, until the bridges came.)
-      if (g.deckless !== undefined) r.provisional = true;
+      if (g.bridge && !g.decked) r.provisional = true;
       // (And how far the road in front as drawn has moved it: alignPortals. Kept, for the railway network while its
       // ground is read again: #railNetwork.)
       if (g.state === 'done') (r.portalAt ??= [NaN, NaN])[e] = heights[e] = g.height + (this.lifts.get(portalKey(mine, near.family)) ?? 0);
@@ -531,13 +537,11 @@ export class TunnelSet {
       if (h === null) h = this.#joinedFloor(r, we);
       if (h !== null) heights[e] = h;
     }
-    // The near tube's own portals' approaches (their rise outwards: the ground out of a portal is held against it).
-    const slopes = near.ends.map((n) => {
-      if (n.type !== TUBE_END.PORTAL) return 0;
-      const g = this.#portalFloor(near.family === 2 && !this.#approachOf(n) ? this.#twinPortal(n) ?? n : n, near.family);
-      if (g.state === 'tiles') waiting = true;
-      return g.slope ?? 0;
-    });
+    // The near tube's own portals' approaches: their rise outwards (the ground out of a portal is held against it), and
+    // whether they go on as bridges (nothing of those is cut away in front of the mouth: cuts.js).
+    const fronts = near.ends.map((n) => (n.type === TUBE_END.PORTAL ? this.#portalFloor(this.#floorEnd(n, near.family), near.family) : null));
+    if (fronts.some((g) => g?.state === 'tiles')) waiting = true;
+    const slopes = fronts.map((g) => g?.slope ?? 0), decks = fronts.map((g) => g?.bridge === true);
     r.rule ??= sectionFor(near, r.kind, r.entry, whole.length);
     // The ground along the whole of it, round its portals and beside it there (a long tube's middle from coarser
     // tiles: fit.js), and along the ways that may cross over its portals (5.18n).
@@ -561,7 +565,7 @@ export class TunnelSet {
     // signature: it is fitted again as they come.)
     const form = near.family !== 2 && this.formation ? this.formation.madeNear(r.lonlatBox ??= lineBox(near.points)) : '';
     if (near.family !== 2 && this.formation) r.formKey = form;
-    const sig = `${heights[0].toFixed(2)}|${heights[1].toFixed(2)}|${r.entry?.name ?? ''}|${this.trackBed}|${r.railSig ?? ''}|${form}|${overKey}`;
+    const sig = `${heights[0].toFixed(2)}|${heights[1].toFixed(2)}|${r.entry?.name ?? ''}|${this.trackBed}|${r.railSig ?? ''}|${form}|${overKey}|${decks}`;
     if (sig === r.sig) return;
     // (One whose mesh is still being made is placed again once that is in: #mesh leaves it unsettled. 5.18h: the
     // Ceneri west tube's stations came while its first mesh was made, and it kept its level floor.)
@@ -578,6 +582,7 @@ export class TunnelSet {
       tube: near, floorAt: r.baseAt, section: r.rule, clearance: clearanceFor(near, r.kind), kind: r.kind, short, slopes,
       pts: fg.pts, heights: known, bare: fg.state === 'done' ? fg.heights : null, spine: known ? spineOf(near, r.rule.half) : null,
     });
+    r.fit.ends.forEach((f, e) => { if (f) f.deck = decks[e]; });
     r.floorAt = r.fit.floorAt ?? r.baseAt;
     if (!r.fit.section) {
       // No room for it, or no ground over it anywhere (5.17h: 5.17f dug a cutting the whole way, through the bank a
@@ -636,8 +641,7 @@ export class TunnelSet {
       for (const n of near.ends) if (n.type === TUBE_END.PORTAL && distance(n, end) < nearest) { nearest = distance(n, end); mine = n; }
     }
     if (!mine) return null;
-    const g = this.#portalFloor(near.family === 2 && !this.#approachOf(mine) ? this.#twinPortal(mine) ?? mine : mine, near.family);
-    return { mine, g };
+    return { mine, g: this.#portalFloor(this.#floorEnd(mine, near.family), near.family) };
   }
 
   /* ---- railway floors through junctions (5.18h, junctions.js) ------------------------------------------------------
@@ -764,6 +768,12 @@ export class TunnelSet {
     const wx = e ? end.dirX : -end.dirX, wy = e ? end.dirY : -end.dirY, along = at.dirX * wx + at.dirY * wy;
     if (!(Math.abs(along) >= Math.cos(FACE_MOST))) return null;
     return along < 0 ? [-at.dirX, -at.dirY] : [at.dirX, at.dirY];
+  }
+
+  /* The portal whose floor a portal end takes: its own, or where no track runs out of a railway's, the nearest one's
+   * that has one (#twinPortal, 5.18g). */
+  #floorEnd(end, family) {
+    return family === 2 && !this.#approachOf(end) ? this.#twinPortal(end) ?? end : end;
   }
 
   /* The railway portal nearest a portal end, within PORTAL_TWIN metres, that a track runs out of (#approachOf), or
@@ -1001,21 +1011,17 @@ export class TunnelSet {
    * stands on the hillside's face over the line through the approach's ground on beyond (Siegel's). Once its tiles
    * are in, `height` and `slope` (its rise a metre out). */
   #portalFloor(end, family) {
-    const key = `a|${family}|${end.lon.toFixed(5)}|${end.lat.toFixed(5)}`;
     const ALL = [...NEAR, ...APPROACH];
-    const out = this.#approachOf(end), approach = out?.approach ?? null;
-    const g = this.#groundFor(key, () => ({ lonlat: alongApproach(end, approach, ALL) }));
+    const out = this.#approachOf(end);
+    const g = this.#groundFor(frontKey(end, family), () => ({ lonlat: alongApproach(end, out?.approach ?? null, ALL), end, family, known: out !== null }));
     if (g.state === 'done' && g.height === undefined) {
       const nd = [], nh = [], ds = [], hs = [], rd = [], rh = [];
       // A deck over the approach is its own only where the way goes on as a bridge (5.17s: by Giubiasco a road
       // crossing over the 443 m tube's approach right at its portal stood its floor on the road's deck, 8 m over the
       // tracks going on).
-      const ownDeck = out?.bridge === true;
-      let decked = 0;
+      const own = out?.bridge === true ? this.#decksOver(g.lonlat) : null;
       ALL.forEach((d, i) => {
-        const deck = ownDeck ? this.vector.decks?.heightAt(g.lonlat[2 * i], g.lonlat[2 * i + 1]) ?? NaN : NaN;
-        if (Number.isFinite(deck)) decked++;
-        const h = Number.isFinite(deck) ? deck : g.heights[i];
+        const h = Number.isFinite(own?.heights[i]) ? own.heights[i] : g.heights[i];
         if (!Number.isFinite(h)) return;
         if (d < APPROACH[0]) { nd.push(d); nh.push(h); } else { ds.push(d); hs.push(h); }
         if (d <= RISE_REACH) { rd.push(d); rh.push(h); }
@@ -1033,28 +1039,60 @@ export class TunnelSet {
       // Its own deck not in yet (5.17x, his words on 5.17w: "do you not see that the right tunnel
       // is under the rails?": by Giubiasco the Ceneri base tunnel's single-track portal runs straight onto its viaduct,
       // whose deck came after the floor was found on the ground under it, 7 m lower): from the ground for now, and
-      // again once decks come (#decksCame).
-      g.deckless = ownDeck && decked === 0 ? (this.vector.decks?.epoch ?? -1) : undefined;
-      g.bridge = ownDeck;
+      // again once more of it is (#frontsCame).
+      g.bridge = own !== null;
+      g.decked = own?.known ?? 0;
       if (!Number.isFinite(g.height)) g.state = 'failed';
     }
     return g;
   }
 
-  /* Decks came (or went): each portal floor found on the ground where its way goes on as a bridge whose deck was not
-   * in yet is found again, and the tubes with that portal are looked at again (5.17x). */
-  #decksCame() {
+  /* The decks' tops over points (lon, lat, …): `heights` (NaN where none is in), and how well they are known in all
+   * (`known`: more with more of them, and from finer tiles; 0 none). */
+  #decksOver(lonlat) {
+    const decks = this.vector.decks, heights = new Float64Array(lonlat.length / 2).fill(NaN);
+    let known = 0;
+    if (decks) {
+      const lons = lonlat.filter((v, i) => i % 2 === 0), lats = lonlat.filter((v, i) => i % 2 === 1);
+      const nodes = decks.near([Math.min(...lons), Math.min(...lats), Math.max(...lons), Math.max(...lats)]);
+      for (let i = 0; nodes.length && i < heights.length; i++) {
+        heights[i] = decks.heightAt(lons[i], lats[i], NaN, Infinity, nodes);
+        if (Number.isFinite(heights[i])) known += 1 / (1 + decks.best.error);
+      }
+    }
+    return { heights, known };
+  }
+
+  /* The ways out of the portals or the bridges' decks came (or went): each portal's floor found with less known of them
+   * than is now is found again, and the tubes with that portal are looked at again (5.17x: its bridge's deck; 5.18x: a
+   * long tunnel's far portal is found from its near one, where nothing of its way out is in: straight out of it, on the
+   * ground. Going from Solduno to the tunnel's other end, by the lake, its floor stayed 2.9 m under the bridge it opens
+   * onto, its tube standing 12 m out along it). How far one that moved had followed the road in front as drawn starts
+   * over. */
+  #frontsCame() {
     const again = new Set();
-    for (const g of this.ground.lists.values()) {
-      if (g.deckless === undefined || g.deckless === this.deckEpoch || g.state !== 'done') continue;
-      g.height = undefined;
-      g.deckless = undefined;
-      again.add(g.key);
+    for (const [key, g] of this.ground.lists) {
+      const { end, family, known } = g.pts, { height, bridge } = g;
+      if (!end || g.state !== 'done' || height === undefined) continue;
+      const out = this.#approachOf(end);
+      if (!out) continue;
+      if (!known) this.ground.lists.delete(key);
+      else if (out.bridge === true && this.#decksOver(g.lonlat).known > g.decked + 1e-6) {
+        g.height = undefined;
+        this.#portalFloor(end, family);
+        if (Math.abs(g.height - height) < FLOOR_SAME && g.bridge === bridge) continue;
+      } else continue;
+      again.add(key);
     }
     if (!again.size) return;
     for (const r of this.records.values()) {
-      const ends = r.whole && r.whole !== r.tube ? [...r.tube.ends, ...r.whole.ends] : r.tube.ends;
-      if (ends.some((e) => e.type === TUBE_END.PORTAL && again.has(`a|${r.tube.family}|${e.lon.toFixed(5)}|${e.lat.toFixed(5)}`))) r.settled = false;
+      const family = r.tube.family;
+      for (const e of r.whole && r.whole !== r.tube ? [...r.tube.ends, ...r.whole.ends] : r.tube.ends) {
+        if (e.type !== TUBE_END.PORTAL || !again.has(frontKey(this.#floorEnd(e, family), family))) continue;
+        this.lifts.delete(portalKey(e, family));
+        this.liftTries.delete(portalKey(e, family));
+        r.settled = false;
+      }
     }
   }
 
@@ -1176,7 +1214,7 @@ export class TunnelSet {
       // The room it takes, cut out of the terrain and of what is built (cuts.js): from its points before they go to
       // the decode thread; where the ground is far over its vault, nothing can reach into it.
       const coverAt = r.fit.floor ? coverAlong(r.fit.floor) : null;
-      const cut = boreCut(mp, sec, near.ends.map((e, i) => ({ type: ends[i], dirX: e.dirX, dirY: e.dirY, collar: f[i]?.collar ?? 0, rise: f[i]?.rise ?? 0 })), coverAt);
+      const cut = boreCut(mp, sec, near.ends.map((e, i) => ({ type: ends[i], dirX: e.dirX, dirY: e.dirY, collar: f[i]?.collar ?? 0, rise: f[i]?.rise ?? 0, deck: f[i]?.deck === true })), coverAt);
       // (The headroom it needs: ground lying gently over it that high over its floor stays as its roof, terrain.wgsl.)
       cut.clear = clearanceFor(near, r.kind);
       // APRON_OUT out of a railway's portal as mapped (5.17r, cuts.js addAprons): the ground near its floor there is
@@ -1674,6 +1712,11 @@ function crossingOf(pa, pb) {
 /* A portal's key (its family and place, to a metre or so): what its floor is moved by is kept under it. */
 function portalKey(end, family) {
   return `${family}|${end.lon.toFixed(5)}|${end.lat.toFixed(5)}`;
+}
+
+/* The key of the ground list in front of a portal (#portalFloor). */
+function frontKey(end, family) {
+  return `a|${portalKey(end, family)}`;
 }
 
 /* Metres between two ends (lon/lat). */

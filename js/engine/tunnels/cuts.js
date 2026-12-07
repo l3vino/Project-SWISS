@@ -82,10 +82,12 @@ const metresLon = (lat) => 111320 * Math.cos((lat * Math.PI) / 180);
  * @param mp       mesh.js meshPoints' answer (points: lon, lat, floor, s, …, the bore's middle right of the line, how wide)
  * @param sec      its cross-section (sections.js)
  * @param ends     per end: { type (MESH_END), dirX, dirY (out of it, east and north), collar, rise, open (metres of
- *                 open approach from the collar to the portal as mapped) } (collar, rise and open only for a portal)
+ *                 open approach from the collar to the portal as mapped), deck (whether its way goes on as a bridge) }
+ *                 (collar, rise, open and deck only for a portal)
  * @param coverAt  (s along the tube) => metres of ground over its vault there (NaN not known), or null
  * @returns { points: Float64Array (CUT_DOUBLES each), flags: Uint8Array, count, centre: [x, y, z], radius (a
- *          bounding sphere round it), kerb, lowR (outlineAt's: the same all along) }
+ *          bounding sphere round it), kerb, lowR (outlineAt's: the same all along), joins, decks (per end whether it
+ *          opens into another, whether its way goes on as a bridge) }
  */
 export function boreCut(mp, sec, ends, coverAt = null) {
   const p = mp.points, n = mp.count, out = [], flags = [];
@@ -156,7 +158,7 @@ export function boreCut(mp, sec, ends, coverAt = null) {
   }
   const o = outlineAt(sec, 1);
   return { points, flags: Uint8Array.from(flags), count, centre, radius: radius + reach, kerb: o.kerb, lowR: o.lowR,
-    joins: [ends[0]?.type === MESH_END.JOIN, ends[1]?.type === MESH_END.JOIN] };
+    joins: [ends[0]?.type === MESH_END.JOIN, ends[1]?.type === MESH_END.JOIN], decks: [ends[0]?.deck === true, ends[1]?.deck === true] };
 }
 
 /* The middle of a bore at point k of meshPoints' points: its offset right of the line (as the line runs there). */
@@ -310,7 +312,7 @@ export function sameList(a, b) {
  * @param cuts    boreCut answers
  * @param frame   { origin: [x, y, z] earth-centred, east, north, up: unit vectors }: the tile's
  * @param lo, size  the box in that frame (metres: its least corner and its size)
- * @param terrain  true: the terrain's (the bore not run on beyond its portals, nor past its ends)
+ * @param terrain  true: the terrain's (the bore not run on beyond its portals, nor past its ends); false: what is built's
  * @returns out
  */
 export function cutsInFrame(cuts, frame, lo, size, terrain, out = []) {
@@ -329,12 +331,13 @@ export function cutsInFrame(cuts, frame, lo, size, terrain, out = []) {
   for (const cut of cuts) {
     if (Math.hypot(cut.centre[0] - mid[0], cut.centre[1] - mid[1], cut.centre[2] - mid[2]) > cut.radius + reach) continue;
     const p = cut.points, f = cut.flags;
-    // The first and last points the terrain's cut runs between (not those beyond the portals).
+    // The first and last points it runs between: the terrain's not those beyond the portals; what is built's none past
+    // a mouth whose way goes on as a bridge (5.18x: the last 1.25 m of the deck were cut away in front of it with the
+    // walls it is for, a ditch across the road at the Mappo-Morettina tunnel's end by the lake, nothing to walk on).
+    const past = cut.decks.map((deck) => (terrain ? FLAG_BEYOND : deck ? FLAG_BEYOND | FLAG_MOUTH : 0));
     let first = 0, last = cut.count - 1;
-    if (terrain) {
-      while (first < last && f[first] & FLAG_BEYOND) first++;
-      while (last > first && f[last] & FLAG_BEYOND) last--;
-    }
+    while (first < last && f[first] & past[0]) first++;
+    while (last > first && f[last] & past[1]) last--;
     // (The piece past a mouth, the terrain's: see below.)
     const stripAt = (i) => i > first && i <= last && ((f[i - 1] | f[i]) & FLAG_MOUTH) !== 0;
     for (let i = first + 1; i <= last; i++) {
@@ -356,8 +359,9 @@ export function cutsInFrame(cuts, frame, lo, size, terrain, out = []) {
       // into it, as pieces do into the next (bore.wgsl cutAt), it cut the ground there from under the floor and left
       // out the open track, a slot 0.25 m wide across every track at the Ceneri north portal (5.18v's fix).
       const strip = terrain ? (stripAt(i) ? STRIP_FROM : 0) : null;
-      const endA = terrain && (i - 1 === first || (!stripAt(i) && stripAt(i - 1)));
-      const endB = terrain && (i === last || (!stripAt(i) && stripAt(i + 1)));
+      // (What is built's ends exactly at such a mouth too.)
+      const endA = terrain ? i - 1 === first || (!stripAt(i) && stripAt(i - 1)) : i - 1 === first && cut.decks[0];
+      const endB = terrain ? i === last || (!stripAt(i) && stripAt(i + 1)) : i === last && cut.decks[1];
       pushPiece(out, cut, pa, pb, a, b, endA, endB, false, terrain ? cut.clear ?? 0 : cut.kerb, strip);
     }
     // Its open approaches' floors and the ground in front of a road tunnel's (the terrain's only).

@@ -139,7 +139,10 @@ export function clipGrid(t, e, groundAt, missing = null) {
  *          short of where the ground between the kerb and the wall first rises to near the walkway's top (the terrain
  *          keeps it up to there); its mouth where that is not within FRONT_IN (open ground beside it: they run on);
  *   start  metres in from the portal the tube starts for a body (placed.js boreAt): where `bare`, a row short of where
- *          the ground over its floor first rises; else its mouth.
+ *          the ground over its floor first rises; else its mouth;
+ *   fade   metres past the line from where its left side starts to where its right does that the ground over its floor
+ *          has risen all across: its road looks as in the open up to there, and fades out inside (tunnel.wgsl tOpen; by
+ *          the lake the hillside's foot lies 3 m past that line half-way, and an edge followed it across the road).
  */
 function frontOf(t, e, g) {
   const sec = t.section, spine = t.spine, o = e ? spine.length - TUBE_POINT : 0, wide = boreWide(sec.half, spine[o + 4], sec.low ?? null);
@@ -152,15 +155,17 @@ function frontOf(t, e, g) {
     for (let i = 1; i <= last; i++) if (places.some((c) => rowValue(g.ground, g, i, c) >= level)) return Math.max(mouth, dOf(i - 1));
     return mouth;
   });
-  let bare = true, first = last + 1;
+  let bare = true, first = last + 1, fade = 0;
   for (let j = 0; j < g.cols; j++) {
-    if (Math.abs(g.c0 + j * g.cStep) > inner + g.cStep / 2) continue;
+    const c = g.c0 + j * g.cStep;
+    if (Math.abs(c) > inner + g.cStep / 2) continue;
     let i = 1;
     for (; i <= last && g.ground[i * g.cols + j] < FACE_LEVEL; i++) if (g.ground[i * g.cols + j] < -FRONT_UNDER) bare = false;
     if (i > last) bare = false;
+    else fade = Math.max(fade, dOf(i) - kerbs[0] - (kerbs[1] - kerbs[0]) * (0.5 - (0.5 * c) / g.c0));
     first = Math.min(first, i);
   }
-  return { bare, kerbs, start: bare ? Math.max(mouth, dOf(first - 1)) : mouth };
+  return { bare, kerbs, start: bare ? Math.max(mouth, dOf(first - 1)) : mouth, fade };
 }
 
 /* What the tube is drawn up to over a grid's ground (5.18v), and how far the ground there is its roof.

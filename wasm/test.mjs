@@ -2822,9 +2822,9 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   // wall and 5.5 m at its right one. The tube starts there (frontOf): the ground in front is its road (`bare`; its cells
   // carry −2 and the ground), each walkway starts a row (half a metre) short of the cliff on its side, a solid block
   // closed all round (2 cm in from its start, the walkway lapping over it), and nothing of the tube lies further out, no
-  // floor's end at the mouth. As by its other end, the
-  // ground 2 m lower left of its middle up to a face 7.9 m in there and 3.9 m in right of it: its floor runs on out to
-  // its mouth, its end, sides and underside closed, its walkways start by the face as before.
+  // floor's end at the mouth. As by its other end, the ground 2 m lower left of its middle up to a face 7.9 m in there and
+  // 3.9 m in right of it: its floor runs on out to its mouth, its end, sides and underside closed, its walkways start by
+  // the face as before. Its road looks as in the open to past the hillside's foot all across (5.18x's fourth fix).
   const { horseshoe } = await import('../js/engine/tunnels/sections.js');
   const hs = horseshoe({ width: 10.5, height: 7, spring: 3, walkway: 1, kerb: 0.25 });
   const roadTube = () => new PlacedTube({ key: 'road', family: 1, length: 35, points: boxPts, sig: 's', box: null, clear: 4.5, road: true,
@@ -2851,12 +2851,12 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
     for (let j = 0; j < cols; j++) for (let k = j; k < rows * cols && G[k] < 0.3; k += cols) marks = Math.max(marks, Math.abs(V[k] + 2 - G[k]));
   }
   const frontLine = [['a road tunnel 4 to 5.5 m in front of its cliff', solduno], ['one over ground 2 m lower on its left', lakeEnd]].map(([name, r]) =>
-    `${name}: ${r.f ? `${r.f.bare ? 'the ground its road' : 'its floor runs on'}, its walkways from ${r.f.kerbs.join(' and ')} m in, a body in it from ${r.f.start} m` : 'no front'}; ` +
+    `${name}: ${r.f ? `${r.f.bare ? 'the ground its road' : 'its floor runs on'}, its walkways from ${r.f.kerbs.join(' and ')} m in, its road as in the open ${r.f.fade.toFixed(2)} m past them, a body in it from ${r.f.start} m` : 'no front'}; ` +
     `its ends ${r.tris} triangles, ${r.facing} facing their normals, the first ${r.least.toFixed(2)} m in, the walkways' at ${r.walks.map((v) => v.toFixed(2)).join(' and ')} m, ` +
     `${r.end ? 'a' : 'no'} floor's end at its mouth, ${r.under ? 'closed' : 'open'} underneath`).join('; ') + `; its cells in front within ${(marks * 1000).toFixed(1)} mm of −2 and the ground`;
-  if (!(solduno.f?.bare && solduno.f.kerbs.join() === '3.5,5' && solduno.f.start === 4 && solduno.tris > 0 && solduno.facing === solduno.tris && near(solduno.least, 3.52) &&
+  if (!(solduno.f?.bare && solduno.f.kerbs.join() === '3.5,5' && near(solduno.f.fade, 0.969) && solduno.f.start === 4 && solduno.tris > 0 && solduno.facing === solduno.tris && near(solduno.least, 3.52) &&
         near(solduno.walks[0], 3.52) && near(solduno.walks[1], 5.02) && !solduno.end && !solduno.under && marks < 1e-5 &&
-        lakeEnd.f && !lakeEnd.f.bare && lakeEnd.f.kerbs.join() === '7.5,3.5' && lakeEnd.f.start === 0 && lakeEnd.tris > 0 && lakeEnd.facing === lakeEnd.tris && near(lakeEnd.least, 0) &&
+        lakeEnd.f && !lakeEnd.f.bare && lakeEnd.f.kerbs.join() === '7.5,3.5' && near(lakeEnd.f.fade, 2.25) && lakeEnd.f.start === 0 && lakeEnd.tris > 0 && lakeEnd.facing === lakeEnd.tris && near(lakeEnd.least, 0) &&
         near(lakeEnd.walks[0], 7.52) && near(lakeEnd.walks[1], 3.52) && lakeEnd.end && lakeEnd.under && grid?.front === null)) problems.push(frontLine);
   const missed = [];
   const unknown = clipGrid(boxCopy(), 0, (lon, lat) => ((lat - LAT) * my > 8 ? null : hillside(lon, lat)), (lon, lat) => missed.push([lon, lat]));
@@ -2971,8 +2971,12 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
     const fe = new Float64Array(3), fn = new Float64Array(3), fu = new Float64Array(3);
     enu(LON, LAT + 40 / my, fe, fn, fu);
     c.clear = 4;
-    const pieces = () => cutsInFrame([c], { origin: g2e(LON, LAT + 40 / my, 500), east: fe, north: fn, up: fu }, [-100, -100, -50], [200, 200, 100], true, []);
+    const pieces = (terrain = true) => cutsInFrame([c], { origin: g2e(LON, LAT + 40 / my, 500), east: fe, north: fn, up: fu }, [-100, -100, -50], [200, 200, 100], terrain, []);
     const tp = pieces();
+    // (5.18x's fourth fix) What is built is cut a metre past the mouth, and a quarter more; where its way goes on as a
+    // bridge, up to the mouth exactly, 3 m out (the bridge's deck stays in front of it).
+    const builtTo = (deck) => { c.decks[1] = deck; const b = pieces(false).slice(-CUT_FLOATS); return Math.round((b[5] + (b[12] < 0 ? 0 : 0.25)) * 100) / 100; };
+    const built = [builtTo(true), builtTo(false)];
     // (5.18x's third fix) The ground in front of a road tunnel's hillside (addFronts): one piece more, from its mouth 3 m
     // out of its portal to 16 m in from there, as wide as its walls, its markings' metres along it 11 to 27 under 0 (54,
     // three of their repeats, less than the tube's own), the metres in from its mouth, the floor's half-width and, its
@@ -2983,10 +2987,10 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
     const np = tp.length / CUT_FLOATS, lastPiece = tp.slice((np - 1) * CUT_FLOATS), beforeLast = tp.slice((np - 2) * CUT_FLOATS, (np - 1) * CUT_FLOATS);
     collarLine = `a tube running on 3 m out of its portal: the terrain's bore to ${terrainOut.toFixed(2)} m out (${terrainUp.toFixed(2)} m up), what is built to ${lastOut.toFixed(2)} m; ` +
       `the mouth ${mouthOut.toFixed(2)} m out, the piece past it cutting from ${lastPiece[16]} m over the floor (the one before from ${beforeLast[16]}, ` +
-      `${beforeLast[12] < 0 ? 'ending at the mouth' : 'running on past the mouth'}), the headroom ${lastPiece[18]} m; a road tunnel's ground in front: ${frontPiece}`;
+      `${beforeLast[12] < 0 ? 'ending at the mouth' : 'running on past the mouth'}), the headroom ${lastPiece[18]} m; a road tunnel's ground in front: ${frontPiece}; what is built cut to ${built[1]} m out, onto a bridge ${built[0]} m`;
     if (!(c.flags[c.count - 1] & 2) || c.flags[c.count - 2] & 2 || Math.abs(terrainOut - 3.4) > 0.01 || Math.abs(terrainUp - 0.068) > 0.005 || Math.abs(lastOut - 4) > 0.01 ||
         Math.abs(mouthOut - 3) > 0.01 || Math.abs(lastPiece[16] - STRIP_FROM) > 1e-6 || Math.abs(lastPiece[17] - STRIP_FROM) > 1e-6 || beforeLast[16] !== 0 || !(beforeLast[12] < 0) ||
-        lastPiece[18] !== 4 || frontPiece !== '3,-13,-11,-27,0,-16,-4' || Math.abs(fp[3] - o1.half) > 0.02 || Math.abs(fp[16] - o1.inner) > 0.02) problems.push(collarLine);
+        built.join() !== '3,4.25' || lastPiece[18] !== 4 || frontPiece !== '3,-13,-11,-27,0,-16,-4' || Math.abs(fp[3] - o1.half) > 0.02 || Math.abs(fp[16] - o1.inner) > 0.02) problems.push(collarLine);
   }
   console.log(`tubes meeting: ${pairs.join(', ')} (opening into: ${meetMains}); pieces main ${sMain.length / CUT_FLOATS}, branch ${sBranch.length / CUT_FLOATS}, side by side ${sA.length / CUT_FLOATS}/${sB.length / CUT_FLOATS}; ${joinLine}; ${clipLine}; ${frontLine}; ${endLine}; ${faceLine}; ${collarLine} — ${problems.length ? `WRONG: ${problems.join('; ')}` : 'as built'}`);
   if (problems.length) process.exitCode = 1;
