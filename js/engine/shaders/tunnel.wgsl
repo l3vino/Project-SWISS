@@ -446,6 +446,8 @@ fn tCeiling(p : TPx, grain : f32) -> vec3f {
     return T_PLASTER * (1.0 + 0.05 * grain) * (1.0 - 0.4 * vtBand(p.s - round(p.s / 1.2) * 1.2, 0.006, p.fw));
   }
   var c = T_CONCRETE * 1.3 * (1.0 + 0.2 * grain);
+  // (Over a ventilation ceiling's underside, the panel closing its duct where it starts: plain.)
+  if (tube.ceiling > 0.0 && p.h > tube.ceiling + 0.01) { return c; }
   c *= 1.0 - 0.4 * vtBand(p.s - round(p.s / 2.5) * 2.5, 0.008, p.fw);
   if (tube.ceiling > 0.0) {
     let g = tStation(p, 16.0, 8.0);

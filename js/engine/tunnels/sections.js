@@ -211,6 +211,25 @@ export function lookFor(tube, kind, sec, entry, length = tube.length) {
   };
 }
 
+/* Metres in from a portal a ventilation ceiling starts at least, and past where the ground first covers the tube. */
+const CEILING_IN = 18, CEILING_PAST = 6;
+
+/**
+ * Where a road tunnel's ventilation ceiling runs, metres along the tube [from, to]: from well inside each portal, so its
+ * mouth is the open arch (5.18x's fix, his words: "there is still the floating piece": from the portal as mapped, 4.5 m
+ * in front of the cliff at Solduno, the panel closing the duct over the ceiling hung in the open, a half-moon 5 to 7 m
+ * up), half-way between two lamps (each hangs from the ceiling or from the vault); past the tube's end where that is no
+ * portal.
+ * @param ends      fit.js's ends: null (not a portal) or { covered }
+ * @param length    the tube's length
+ * @param lampStep  metres between its lamps (0: none in its vault)
+ */
+export function ceilingSpan(ends, length, lampStep) {
+  const between = (s, round) => (lampStep > 0 ? (round(s / lampStep - 0.5) + 0.5) * lampStep : s);
+  const inside = (end) => Math.max(CEILING_IN, (end.covered ?? 0) + CEILING_PAST);
+  return [ends[0] ? between(inside(ends[0]), Math.ceil) : -1e9, ends[1] ? between(length - inside(ends[1]), Math.floor) : 1e9];
+}
+
 /**
  * The least height a tunnel of a tube's kind needs inside (metres): under it, a stretch the data calls a tunnel
  * has no room in the ground and is not built (fitUnder). Swiss practice, rounded down: main roads 4.5 m (4.0

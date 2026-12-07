@@ -25,7 +25,9 @@
  * runs on over the bridge at the height it has either side. And where another track runs nearly alongside, nearer
  * than the two beds' toes reach (a switch, a second track), the side of the bed towards it runs level to the line
  * midway between the two, at the higher of their tops there, with a lip on under the other's: one bed, where the two
- * overlapping showed each other's slopes through their tops.
+ * overlapping showed each other's slopes through their tops. Only at about one height (SHARE_HIGH, 5.18x's fix: by
+ * Giubiasco a line passing under a viaduct at a few degrees had the side of its bed pulled up to the viaduct's track,
+ * a slab of ballast 12 m high standing on edge).
  *
  * (5.18v's fix, his words: "rails don't actually really really connect") Where a piece ends at a pin of its line (the
  * ground pinned at a tunnel's mouth, PIN_BELOW under the tube's floor, or at a deck's end: pieces.js), its bed's top
@@ -73,6 +75,7 @@
 #define NEAR 1.5            /* an end this near another track's middle or end is at a switch: not closed */
 #define PARALLEL 0.966      /* tracks closer to parallel than this (the cosine of 15 degrees) can share one bed */
 #define APART_LEAST 0.05    /* metres apart their middles must be to share one (nearer: the same track twice) */
+#define SHARE_HIGH 0.2      /* metres apart in height their tops may be at most to share one (one over the other, or a step) */
 #define LIP 0.05            /* metres a shared bed's top runs on past the line midway, under the other's top, */
 #define LIP_DROP 0.01       /* falling this much on the way: no crack between the two, and no fight for the pixels */
 #define CROSS_MARGIN 0.5    /* metres past a road's level width the track is flush */
@@ -276,10 +279,11 @@ static void pin_ends(Piece *P, u32 n, const RoadPiece *roads, u32 roadCount, con
   }
 }
 
-/* The nearest track beside piece i at (x, y) (metres from the tile's corner), on its right (side > 0) or left:
- * nearly parallel to it, not a piece it goes on into, its middle nearer than the two beds' toes reach and more than
- * APART_LEAST off. Its middle's distance (metres; 0 none), its piece in *qi and the fraction along it in *qf. */
-static double beside(const Piece *P, u32 n, u32 i, double x, double y, int side, double mu, double mv, u32 *qi, double *qf) {
+/* The nearest track beside piece i at (x, y) (metres from the tile's corner), its bed's top there `top`, on its right
+ * (side > 0) or left: nearly parallel to it, not a piece it goes on into, its middle nearer than the two beds' toes
+ * reach and more than APART_LEAST off, its top within SHARE_HIGH of piece i's. Its middle's distance (metres; 0 none),
+ * its top in *theirs. */
+static double beside(const Piece *P, u32 n, u32 i, const Ground *gr, double x, double y, double top, int side, double mu, double mv, double *theirs) {
   const Piece *p = &P[i];
   const double rx = side > 0 ? p->ey : -p->ey, ry = side > 0 ? -p->ex : p->ex;
   double best = 0;
@@ -292,9 +296,10 @@ static double beside(const Piece *P, u32 n, u32 i, double x, double y, int side,
     if (t < 0 || t > q->len) continue;
     const double d = (qx + q->ex * t - x) * rx + (qy + q->ey * t - y) * ry;
     if (d <= APART_LEAST || d >= toe_half(p->gauge) + toe_half(q->gauge) || (best > 0 && d >= best)) continue;
+    const double h = full_top(q, gr, q->len > 0 ? t / q->len : 0, mu, mv);
+    if (m_abs(h - top) > SHARE_HIGH) continue;
     best = d;
-    *qi = j;
-    *qf = q->len > 0 ? t / q->len : 0;
+    *theirs = h;
   }
   return best;
 }
@@ -647,11 +652,10 @@ u32 track_build(const QmMesh *m, const QmGround *G, const TrackPiece *tp, u32 co
       if (fl <= 0.0) {
         const double x = u * mu, y = v * mv;
         for (int side = -1; side <= 1; side += 2) {
-          u32 qi = 0;
-          double qf = 0;
-          const double d = beside(P, n, i, x, y, side, mu, mv, &qi, &qf);
+          double theirs = top;
+          const double d = beside(P, n, i, &gr, x, y, top, side, mu, mv, &theirs);
           if (!(d > 0)) continue;
-          const double theirs = full_top(&P[qi], &gr, qf, mu, mv), h = top > theirs ? top : theirs, mid = 0.5 * d;
+          const double h = top > theirs ? top : theirs, mid = 0.5 * d;
           if (side < 0) { Wl[k] = mid; El[k] = h; Xl[k] = mid + LIP; Tl[k] = h - LIP_DROP; }
           else { Wr[k] = mid; Er[k] = h; Xr[k] = mid + LIP; Tr[k] = h - LIP_DROP; }
         }

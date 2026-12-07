@@ -36,9 +36,13 @@
  * A long road tunnel's ventilation ceiling (`ceiling` metres up, at that
  * height however wide the bore) is a slab across between the walls,
  * SLAB_THICK thick: the loop stays the whole vault, the air ducts above the
- * slab, closed where the slab ends at a portal or a junction by a bulkhead
- * from the slab up to the vault (5.17n: from outside, the slab's open edge
- * and the dark duct over it read as a roof floating in the mouth).
+ * slab, closed where the slab ends by a bulkhead from the slab up to the
+ * vault (5.17n: from outside, the slab's open edge and the dark duct over it
+ * read as a roof floating in the mouth). It runs from `ceilFrom` to `ceilTo`
+ * metres along (sections.js ceilingSpan): from well inside each portal
+ * (5.18x's fix: at the portal as mapped the bulkhead hung in the open, 4.5 m
+ * in front of the cliff the Mappo-Morettina tunnel runs into at Solduno), so
+ * a mouth is the open arch.
  *
  * Fittings (5.17n, MAT_FIXTURE): over each track of a railway tube its
  * overhead line, a rigid conductor rail as the Ceneri base tunnel has
@@ -102,7 +106,8 @@ typedef struct {
                            * 0: its bed drawn on the floor */
   float wallY;            /* metres up the middle of the circle its walls run on under its walkways (a bored tube's,
                            * sections.js wallRound), 0 upright walls: a walkway giving way slides down it (5.18m) */
-} TunnelSpec;             /* 160 bytes */
+  float ceilFrom, ceilTo; /* metres along the tube its ceiling runs from and to (5.18x's fix; past its ends: to them) */
+} TunnelSpec;             /* 168 bytes */
 
 enum { END_JOIN = 0, END_PORTAL = 1, END_WALL = 2, END_DARK = 3 };
 /* Metres past a JOIN end its cap stands, in the room it opens into (5 cm: past the other's pieces' end there, which is
@@ -357,6 +362,14 @@ static void ring_lerp(Ring *R, const Ring *A, const Ring *B, double f) {
   R->te = l > 1e-9 ? te / l : B->te; R->tn = l > 1e-9 ? tn / l : B->tn;
 }
 
+/* The ring `s` metres along, between the two of `rings` it lies between (two at least, in order along). */
+static void ring_at(Ring *R, const Ring *rings, u32 nring, double s) {
+  u32 r = 0;
+  while (r + 2u < nring && rings[r + 1u].s < s) r++;
+  const double ds = rings[r + 1u].s - rings[r].s, f = ds > 1e-9 ? (s - rings[r].s) / ds : 0.0;
+  ring_lerp(R, &rings[r], &rings[r + 1u], f < 0.0 ? 0.0 : f > 1.0 ? 1.0 : f);
+}
+
 /* A ring `d` metres beyond ring N along its way (d < 0: before it), its floor `dh` higher. */
 static void ring_beyond(Ring *R, const Ring *N, double d, double dh) {
   double latr = N->lat * DEG2RAD;
@@ -487,6 +500,8 @@ static void span_of(Span *S, const Ring *rings, u32 nring, u32 end, double len) 
 /* ---- the ceiling slab's ends and the fittings (5.17n) ---- */
 
 #define SLAB_THICK 0.3
+#define SLAB_LEAST 1.0      /* metres a ceiling runs at least, or there is none */
+#define LAMP_UNDER 0.05     /* metres under the vault a lamp's light is (tunnels.js lampAt), its housing hung from it */
 #define RAIL_HALF 0.06      /* half a conductor rail's width */
 #define RAIL_TALL 0.16      /* its height over its contact wire */
 #define ARM_HALF 0.04       /* half a drop arm's thickness */
@@ -572,6 +587,46 @@ static void bulkhead(Out *o, const Ring *R, double spring, double ceil, V3 n, u3
   }
   put_at(o, R, F, left, ceil, n, material, R->s);
   for (u32 i = mid + 1; i + 1 < o->nv; i++) tri_facing(o, mid, i, i + 1, n);
+}
+
+/* The ventilation ceiling `ceil` metres up, from `from` to `to` metres along (the tube's ends at most): at each of the
+ * tube's rings between them and at the two themselves, where the loop as drawn there crosses its underside and its top
+ * on the left and on the right, joined one to the next, its underside facing down and its top up (the duct's floor). The
+ * duct over it is closed by a bulkhead facing out where it starts or stops inside the tube, and at an end that is a
+ * portal or opens into another tube. */
+static void ceiling_slab(Out *o, const Ring *rings, u32 nring, double spring, double ceil, double from, double to, const u32 *ends) {
+  const double s0 = rings[0].s, s1 = rings[nring - 1u].s;
+  const int inside[2] = { from > s0, to < s1 };
+  if (!inside[0]) from = s0;
+  if (!inside[1]) to = s1;
+  if (to - from < SLAB_LEAST) return;
+  const u32 first = o->nv;
+  u32 count = 0;
+  Ring stop[2];
+  ring_at(&stop[0], rings, nring, from);
+  ring_at(&stop[1], rings, nring, to);
+  for (u32 r = 0; r < nring + 2u; r++) {
+    const Ring *R = r == 0 ? &stop[0] : r == nring + 1u ? &stop[1] : &rings[r - 1u];
+    if (r > 0 && r <= nring && (R->s < from + 1e-3 || R->s > to - 1e-3)) continue;
+    const Frame F = frame_of(R);
+    way = F.along; boreOff = R->off; boreWide = R->wide > 0.05 ? R->wide : 1.0;
+    for (u32 layer = 0; layer < 2; layer++) {
+      const double h = layer == 0 ? ceil : ceil + SLAB_THICK;
+      double left = R->off, right = R->off;
+      if (!crossings(R, spring, h, &left, &right)) { left = R->off; right = R->off; }
+      const V3 n = scale(F.up, layer == 0 ? -1.0 : 1.0);
+      put_at(o, R, F, left, h, n, MAT_CEILING, R->s);
+      put_at(o, R, F, right, h, n, MAT_CEILING, R->s);
+      if (!count) continue;
+      const u32 l0 = first + 4u * (count - 1u) + 2u * layer;
+      quad_facing(o, l0, l0 + 1u, l0 + 5u, l0 + 4u, n);
+    }
+    count++;
+  }
+  for (u32 end = 0; end < 2; end++) {
+    if (!inside[end] && ends[end] != END_PORTAL && ends[end] != END_JOIN) continue;
+    bulkhead(o, &stop[end], spring, ceil, scale(frame_of(&stop[end]).along, end == 0 ? -1.0 : 1.0), MAT_CEILING);
+  }
 }
 
 /* A thin upright box's sides round `a` metres across at frame F (ring R's), `hr` right and left, `hw` along, from h0 to
@@ -800,8 +855,9 @@ static void overhead(Out *o, const Ring *rings, u32 nring, double spring, double
 /* The housings of the luminaires (5.17p, his words on 5.17o: "more detailed tunnels"), where the lamps hang every
  * `step` metres (the shader's grid: tunnel.wgsl tLamps): 0.34 m across, `size` long, 0.16 m deep from the vault or the
  * ceiling down, their diffusers (MAT_LAMP) underneath. `a`, `h`: one line's lamp place, stretched with the bore (its
- * height over the springline by the root of its width, unless on a ceiling). */
-static void luminaires(Out *o, const Ring *rings, u32 nring, double spring, double ceil, double step, double a0, double h0, double size) {
+ * height over the springline by the root of its width, unless on a ceiling). Short of a ceiling's start or past its end
+ * (`from`, `to`), from the vault there. */
+static void luminaires(Out *o, const Ring *rings, u32 nring, double spring, double ceil, double from, double to, double step, double a0, double h0, double size) {
   if (step <= 0 || nring < 2) return;
   const double s0 = rings[0].s, s1 = rings[nring - 1].s;
   u32 r = 0;
@@ -813,7 +869,9 @@ static void luminaires(Out *o, const Ring *rings, u32 nring, double spring, doub
     ring_lerp(&R, A, B, ds > 1e-9 ? (s - A->s) / ds : 0);
     Frame F = frame_of(&R);
     way = F.along; boreOff = R.off; boreWide = R.wide > 0.05 ? R.wide : 1.0;
-    const double a = R.off + a0 * boreWide, h = ceil > 0 || h0 <= spring ? h0 : spring + (h0 - spring) * vault_up(boreWide);
+    const double a = R.off + a0 * boreWide;
+    const double h = ceil > 0 && (s < from || s > to) ? top_over(&R, spring, a, h0 + LAMP_UNDER) - LAMP_UNDER
+      : ceil > 0 || h0 <= spring ? h0 : spring + (h0 - spring) * vault_up(boreWide);
     box_sides(o, &R, F, a, 0.17, 0.5 * size, h - 0.11, h + 0.05, s);
     V3 down = scale(F.up, -1.0);
     const u32 b = o->nv;
@@ -1190,15 +1248,15 @@ EXPORT u32 tunnel_mesh(u32 specOff, u32 pointsOff, u32 profileOff, u32 resOff) {
   }
 
   /* Room: the tube; per portal its collar's face, outer side and its closed end, its threshold and wing walls; per
-   * cap its fan; the ceiling slab, its underside and top and a bulkhead per end; the conductor rails and their arms;
-   * the jet fans, two a place, each with its hanger. */
+   * cap its fan; the ceiling slab, its underside and top at every ring and where it starts and stops, and a bulkhead
+   * per end; the conductor rails and their arms; the jet fans, two a place, each with its hanger. */
   const double contact = spec->overhead > 0 ? spec->overhead : 0;
   double fanFirst = 0;
   const u32 fanCount = fan_places(rings, nring, spec->fanStep, &fanFirst);
   const u32 lampCount = spec->lampStep > 0.5f && nring > 1 ? (u32)((rings[nring - 1].s - rings[0].s) / spec->lampStep) + 2u : 0u;
   Out o;
   o.ox = spec->originX; o.oy = spec->originY; o.oz = spec->originZ;
-  o.capV = nring * nr + shellLoops * nr + 2u * (2u * 2u * nr) + 2u * (4u * nr + 8u) + 2u * (nr + 1u) + 2u * 32u + 4u * nring +
+  o.capV = nring * nr + shellLoops * nr + 2u * (2u * 2u * nr) + 2u * (4u * nr + 8u) + 2u * (nr + 1u) + 2u * 32u + 4u * (nring + 2u) +
     2u * (nr + 4u) + (contact > 0 ? nring * TRACKS_MOST * (8u + 32u) : 0) + (spec->gauge > 0 ? nring * TRACKS_MOST * 18u : 0) +
     fanCount * 2u * (16u + 18u + 16u) + lampCount * 20u + (spec->handrail > 0 ? nring * 16u : 0) + 16u;
   for (u32 e = 0; e < 2; e++) {
@@ -1206,7 +1264,7 @@ EXPORT u32 tunnel_mesh(u32 specOff, u32 pointsOff, u32 profileOff, u32 resOff) {
     if (n) o.capV += 2u * n + 26u * n + (nr + 2u * HEAD_N + 8u) * 4u + (spec->gauge > 0 ? n * TRACKS_MOST * 18u : 0) + 16u;
   }
   o.capI = (nring > 1 ? (nring - 1) * nr * 6u : 0) + shellLoops * nr * 6u + 2u * (2u * nr * 6u) + 2u * (6u * nr + 12u) +
-    2u * (nr * 3u) + 2u * 48u + nring * 12u + 2u * 3u * (nr + 3u) + (contact > 0 ? nring * TRACKS_MOST * (24u + 48u) : 0) +
+    2u * (nr * 3u) + 2u * 48u + (nring + 1u) * 12u + 2u * 3u * (nr + 3u) + (contact > 0 ? nring * TRACKS_MOST * (24u + 48u) : 0) +
     (spec->gauge > 0 ? nring * TRACKS_MOST * 54u : 0) +
     fanCount * 2u * (48u + 48u + 24u) + lampCount * 30u + (spec->handrail > 0 ? nring * 48u : 0) + 16u;
   for (u32 e = 0; e < 2; e++) {
@@ -1241,46 +1299,14 @@ EXPORT u32 tunnel_mesh(u32 specOff, u32 pointsOff, u32 profileOff, u32 resOff) {
     }
   }
 
-  /* The ceiling slab: per ring where the loop (as drawn there) crosses its underside and its top on the left and on
-   * the right, joined ring to ring, its underside facing down and its top up (the duct's floor); where it ends at a
-   * portal or where the tube opens into another, a bulkhead closes the duct over it. */
-  const double ceil = spec->ceiling;
-  if (ceil > 0) {
-    const u32 first = o.nv;
-    for (u32 r = 0; r < nring; r++) {
-      const Ring *R = &rings[r];
-      Frame F = frame_of(R);
-      way = F.along; boreOff = R->off; boreWide = R->wide > 0.05 ? R->wide : 1.0;
-      for (u32 layer = 0; layer < 2; layer++) {
-        const double h = layer == 0 ? ceil : ceil + SLAB_THICK;
-        double left = R->off, right = R->off;
-        if (!crossings(R, spring, h, &left, &right)) { left = R->off; right = R->off; }
-        V3 n = scale(F.up, layer == 0 ? -1.0 : 1.0);
-        put_at(&o, R, F, left, h, n, MAT_CEILING, R->s);
-        put_at(&o, R, F, right, h, n, MAT_CEILING, R->s);
-      }
-    }
-    for (u32 r = 0; r + 1 < nring; r++) {
-      Frame F = frame_of(&rings[r]);
-      for (u32 layer = 0; layer < 2; layer++) {
-        const u32 l0 = first + 4u * r + 2u * layer;
-        quad_facing(&o, l0, l0 + 1u, l0 + 5u, l0 + 4u, scale(F.up, layer == 0 ? -1.0 : 1.0));
-      }
-    }
-    for (u32 end = 0; end < 2; end++) {
-      const u32 type = end == 0 ? end0 : end1;
-      if (type != END_PORTAL && type != END_JOIN) continue;
-      const Ring *R = end == 0 ? &rings[0] : &rings[nring - 1];
-      Frame F = frame_of(R);
-      bulkhead(&o, R, spring, ceil, scale(F.along, end == 0 ? -1.0 : 1.0), type == END_PORTAL ? MAT_COLLAR : MAT_CEILING);
-    }
-  }
+  const double ceil = spec->ceiling, ceilFrom = spec->ceilFrom, ceilTo = spec->ceilTo;
+  if (ceil > 0 && nring > 1) ceiling_slab(&o, rings, nring, spring, ceil, ceilFrom, ceilTo, (const u32[2]){ end0, end1 });
 
   /* The fittings. */
   if (contact > 0) overhead(&o, rings, nring, spring, contact);
   /* (Where a cutting goes on out of a portal its tracks run on into it: not flush at the collar.) */
   if (spec->gauge > 0) rails(&o, rings, nring, spec->gauge, cutN[0] ? END_WALL : end0, cutN[1] ? END_WALL : end1);
-  if (spec->lampStep > 0) luminaires(&o, rings, nring, spring, ceil, spec->lampStep, spec->lampA, spec->lampH, spec->lampSize);
+  if (spec->lampStep > 0) luminaires(&o, rings, nring, spring, ceil, ceilFrom, ceilTo, spec->lampStep, spec->lampA, spec->lampH, spec->lampSize);
   if (spec->handrail > 0) handrails(&o, rings, nring, spring, spec->handrail);
   if (fanCount) fans(&o, rings, nring, spring, spec->fanStep);
 

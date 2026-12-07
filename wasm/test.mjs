@@ -1457,6 +1457,32 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
     if (d.st !== 0 || !n || d.outside || d.crossings) problems.push(`deck track: status ${d.st}, ${n} sections, ${d.outside} indices outside, ${d.crossings} crossings`);
     if (!(worstTop < 0.002 && worstRail < 0.002 && worstToe < 0.002)) problems.push(`deck track: top ${worstTop.toFixed(4)}, rails ${worstRail.toFixed(4)}, toes ${worstToe.toFixed(4)} m off`);
   }
+  // (a7a) A track passing over another at a few degrees (5.18x's fix: by Giubiasco a viaduct's over a line 12 m under
+  // it, that one's bed pulled up to it on one side, a slab of ballast on edge): one along the road's line, one on a deck
+  // 11 m over it crossing it at the tile's middle, 5 m either side of it at its ends. No bed shared: both beds' tops
+  // level across and 3.4 m wide everywhere, the lower one's toes at most a metre under its top.
+  {
+    const vAt = (u) => road[1] + (road[3] - road[1]) * ((u - road[0]) / (road[2] - road[0]));
+    const u0 = 0.3 * Qm, u1 = 0.7 * Qm, dv = (5 / mLat) * Qm, v0 = vAt(u0) - dv, v1 = vAt(u1) + dv;
+    const len = Math.hypot((u1 - u0) * mLon / Qm, (v1 - v0) * mLat / Qm);
+    const degrees = ((Math.atan2((v1 - v0) * mLat, (u1 - u0) * mLon) - Math.atan2((road[3] - road[1]) * mLat, (road[2] - road[0]) * mLon)) * 180) / Math.PI;
+    const deck = heightAt(after, Qm / 2, vAt(Qm / 2)) + 11;
+    const c = trackOver(road, new Float32Array([road[0], road[1], road[2], road[3], road[4], road[5], 0.7175, 0, 0, NaN, NaN,
+      u0, v0, u1, v1, 0, len, 0.7175, 0, 7, deck, deck]));
+    let tilt = 0, narrow = Infinity, toe = 0, above = 0, below = 0;
+    for (let k = 0; k + 12 <= c.nv; k += 12) {
+      const left = c.at(k + 1), right = c.at(k + 2), high = Math.abs(Math.max(left.height, right.height) - deck) < 0.5 && Math.abs(c.at(k + 5).height - deck) < 0.5;
+      if (high) above++; else below++;
+      tilt = Math.max(tilt, Math.abs(left.height - right.height));
+      narrow = Math.min(narrow, apart(left, right));
+      if (!high) toe = Math.max(toe, left.height - c.at(k).height, right.height - c.at(k + 3).height);
+    }
+    trackLine += `; one 11 m over another, crossing it at ${degrees.toFixed(1)} degrees: ${below} and ${above} sections, their beds' tops level within ` +
+      `${(tilt * 1000).toFixed(1)} mm and ${narrow.toFixed(2)} m wide at least, the lower one's toes ${toe.toFixed(2)} m under its top at most`;
+    if (c.st !== 0 || c.outside || !above || !below || !(degrees < 14 && tilt < 0.002 && narrow > 3.38 && toe < 1.01)) {
+      problems.push(`a track over another: status ${c.st}, ${below} and ${above} sections at ${degrees.toFixed(1)} degrees, tilt ${tilt.toFixed(3)} m, ${narrow.toFixed(3)} m wide, toes ${toe.toFixed(2)} m down`);
+    }
+  }
   // (a7b) A track ending at a pin of its line (5.18v's fix: a tunnel's mouth, the ground pinned 5 cm under the tube's
   // floor; portals.js): on a bench 1 m either side of the road's line, so its shoulders 1.7 m out stand on the hillside
   // rising 1 in 3.3 across it (as one did by the Ceneri base tunnel's north portal, its rails 8.6 cm over the tube's), a
@@ -1785,7 +1811,7 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   const { TOWN } = await import('../tools/mock-data.mjs');
   const { tunnelRuns, END } = await import('../js/engine/tunnels/runs.js');
   const { tubesFrom, TUBE_END } = await import('../js/engine/tunnels/groups.js');
-  const { horseshoe, circle, box, floorProfile, tableEntry, sectionFor, TUNNEL_TABLE } = await import('../js/engine/tunnels/sections.js');
+  const { horseshoe, circle, box, floorProfile, tableEntry, sectionFor, TUNNEL_TABLE, ceilingSpan } = await import('../js/engine/tunnels/sections.js');
   const { meshPoints, buildTunnelMesh, MESH_END } = await import('../js/engine/tunnels/mesh.js');
   const { ecefToGeodetic } = await import('../js/core/math.js');
   const core = new Core(new WebAssembly.Instance(mod, {}));
@@ -1935,31 +1961,47 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
       meshCap = `a JOIN end's cap ${capTris} triangles, ${gap?.toFixed(3)} m past it`;
       if (!capTris || capWrong || gap === null || Math.abs(gap - 0.05) > 0.005) problems.push(`a JOIN end's cap: ${capTris} triangles, ${capWrong} facing out, ${gap} m past the end`);
     }
-    // A road section with a ventilation ceiling: the slab faces down, everything else as before.
+    // A road section with a ventilation ceiling: the slab faces down, everything else as before. From 18 m in (5.18x's
+    // fix, sections.js ceilingSpan: from the portal, its end hung in the open in front of the cliff at Solduno), with
+    // lamps every 12 m: the first hangs from the vault, the others under the slab.
     const road = horseshoe({ width: 10.5, height: 7, spring: 3, walkway: 1, kerb: 0.25, ceiling: 5 });
-    const mr = buildTunnelMesh(core, { origin: [...origin], ends: [MESH_END.PORTAL, MESH_END.DARK], spring: road.spring, ringStep: 25, collar: 0.8, collarDepth: 6, ceiling: road.ceiling },
+    const spans = [[{ covered: 9 }, null], [{ covered: 20 }, { covered: 9 }], [{ covered: 5500 }, { covered: 5500 }]].map((e) => ceilingSpan(e, 5500, 12));
+    if (spans[0][0] !== 18 || !(spans[0][1] > 5500) || spans[1][0] !== 30 || spans[1][1] !== 5478 || spans[2][0] < spans[2][1]) problems.push(`ceilings from and to: ${JSON.stringify(spans)}`);
+    const mr = buildTunnelMesh(core, { origin: [...origin], ends: [MESH_END.PORTAL, MESH_END.DARK], spring: road.spring, ringStep: 25, collar: 0.8, collarDepth: 6, ceiling: road.ceiling,
+      ceilFrom: spans[0][0], ceilTo: spans[0][1], lampStep: 12, lampA: 0.4 * road.half, lampH: road.ceiling - 0.05, lampSize: 1.2 },
       meshPoints(t0, floor, road.half, 20).points, road.points);
     const rf = new Float32Array(mr.vertices.buffer, mr.vertices.byteOffset, mr.vertices.byteLength / 4);
     const ri = new Int16Array(mr.vertices.buffer, mr.vertices.byteOffset, mr.vertices.byteLength / 2);
     const rx = new Uint32Array(mr.indices.buffer, mr.indices.byteOffset, mr.indexCount);
-    // (5.17n) Its top 0.3 m over it faces up (the duct's floor), and a bulkhead closes the duct over it at the portal:
-    // the collar's concrete over the slab, facing out of the portal.
-    let slab = 0, slabTop = 0, slabWrong = 0, bulkhead = 0;
+    // (5.17n) Its top 0.3 m over it faces up (the duct's floor), and a bulkhead over the slab closes the duct where it
+    // starts, facing out of the portal.
+    let slab = 0, slabTop = 0, slabWrong = 0, bulkhead = 0, slabFrom = Infinity;
     for (let t = 0; t < mr.indexCount; t += 3) {
       const k = rx[t] * 26, mat = ri[k + 9];
       const a = [rf[rx[t] * 13], rf[rx[t] * 13 + 1], rf[rx[t] * 13 + 2]], b = [rf[rx[t + 1] * 13], rf[rx[t + 1] * 13 + 1], rf[rx[t + 1] * 13 + 2]], c = [rf[rx[t + 2] * 13], rf[rx[t + 2] * 13 + 1], rf[rx[t + 2] * 13 + 2]];
       const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
       const nx = u[1] * v[2] - u[2] * v[1], ny = u[2] * v[0] - u[0] * v[2], nz = u[0] * v[1] - u[1] * v[0];
       const h = [rx[t], rx[t + 1], rx[t + 2]].map((q) => rf[q * 13 + 7]);
-      if (mat === 5 && Math.min(...h) >= 5 - 1e-3 && Math.max(...h) > 5.5) bulkhead++;
       if (mat !== 7) continue;
+      const s = [rx[t], rx[t + 1], rx[t + 2]].map((q) => rf[q * 13 + 5]);
+      slabFrom = Math.min(slabFrom, ...s);
+      if (s.every((x) => x === spans[0][0])) {
+        // (Against its way: the vertices' along direction.)
+        bulkhead++;
+        if (Math.min(...h) < 5 - 1e-3 || nx * ri[k + 20] + ny * ri[k + 21] + nz * ri[k + 22] >= 0) slabWrong++;
+        continue;
+      }
       // Up at the origin: away from the earth's centre.
       const upward = nx * origin[0] + ny * origin[1] + nz * origin[2] > 0, top = Math.abs(h[0] - 5.3) < 1e-3;
       if (top) slabTop++; else slab++;
       if (upward !== top || nx * ri[k + 6] + ny * ri[k + 7] + nz * ri[k + 8] <= 0) slabWrong++;
       if (!top && Math.abs(h[0] - 5) > 1e-3) slabWrong++;
     }
-    if (!slab || slab !== slabTop || slabWrong || !bulkhead) problems.push(`ceiling slab: ${slab} triangles under it, ${slabTop} on it, ${slabWrong} wrong, ${bulkhead} of its bulkhead`);
+    if (!slab || slab !== slabTop || slabWrong || !bulkhead || slabFrom !== spans[0][0]) problems.push(`ceiling slab: ${slab} triangles under it, ${slabTop} on it, ${slabWrong} wrong, ${bulkhead} of its bulkhead, from ${slabFrom} m in`);
+    const hung = new Map();
+    for (let v = 0; v < mr.vertexCount; v++) if (ri[v * 26 + 9] === 11) hung.set(Math.round(rf[v * 13 + 5] / 12) * 12, rf[v * 13 + 7]);
+    const lampsHang = [...hung].filter(([at]) => at > 0).map(([at, h]) => (at < spans[0][0] ? h > 6 && h < 7 : Math.abs(h - 4.84) < 0.01));
+    if (!(hung.get(12) > 6) || lampsHang.length < 3 || lampsHang.includes(false)) problems.push(`lamps by a ceiling's start: ${JSON.stringify([...hung].slice(0, 4))}`);
     // Per end (5.17c): out of its portal by 2 m, its floor rising 10% out there (as its approach), the collar's outer
     // side 10 m back along the tube and closed there, no wing walls; the far end's collar at the portal itself, a 3 m
     // outer side.
@@ -2175,7 +2217,7 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
     if (looks.join() !== [LOOK.FOOT, LOOK.FOOT, LOOK.ROCK, LOOK.ROAD, LOOK.RAIL, LOOK.ROAD].join() || roadLook.ways !== 1 || !(roadLook.flags & LOOK_SAFETY) || railLook.flags & LOOK_SLAB) problems.push(`looks ${looks.join()}, ways ${roadLook.ways}, flags ${roadLook.flags}/${railLook.flags}`);
     const fitLineN = `fittings: a conductor rail ${rails.lo.toFixed(2)}..${rails.hi.toFixed(2)} m up (${rails.n} vertices), jet fans from ${fans.lo.toFixed(2)} m up (${fans.n / 64} pairs, every ${roadLook.fanStep} m), rails' heads ${railTop.toFixed(3)} m up (${railVerts} vertices, flush at the portals${railLine}${cutLine}), ${lampsDown} luminaires facing down, a handrail (${railsAt} vertices)`;
     meshLine = `stand-in tube ${m.rings} rings, ${m.vertexCount} vertices, ${m.indexCount / 3} triangles (${collars} of the collar and wing walls), floor within ${floorOff.toFixed(3)} m; ${fitLineN}; ` +
-      `as a road tunnel with a ventilation ceiling ${mr.indexCount / 3} triangles, ${slab} of the slab facing down at 5 m, ${slabTop} up on it, a bulkhead of ${bulkhead} over it at the portal; ` +
+      `as a road tunnel with a ventilation ceiling ${mr.indexCount / 3} triangles, ${slab} of the slab facing down at 5 m, ${slabTop} up on it, from ${slabFrom} m in, a bulkhead of ${bulkhead} over it there, the lamp 12 m in ${hung.get(12)?.toFixed(2)} m up, the next ${hung.get(24)?.toFixed(2)} m; ` +
       `per-end collars ${alongLo.toFixed(1)}..${alongHi.toFixed(1)} m and from ${nearHi.toFixed(1)} m, ${mc.indexCount / 3} triangles, the floor out of the portal ${outFloor.toFixed(2)} m up; ${meshCap}`;
   }
   // (f) Fitted to the ground (fit.js): a 17 m minor road under a 5 m embankment, a stretch with no room, a long

@@ -227,7 +227,8 @@ export function fitPoints(tube, short = false, section = null, overs = null) {
  *          earth laid to its front, 5.18x), rise, offset, outline, opening, over (the ways crossing over it to hold over
  *          its top: crossingsOver, or null), slope (faceSlope, or none), bevel (entranceOf), fill (the ground filled in
  *          over its half from this portal: a short tube's, fillOver, else its entrance's, entranceOf; or null), axis (the
- *          ground over the floor along its axis, a metre apart from AXIS_OUT out; NaN not known) } }
+ *          ground over the floor along its axis, a metre apart from AXIS_OUT out; NaN not known), covered (metres in
+ *          from it where the ground first covers the tube: coverStart) } }
  */
 export function fitTube({ tube, floorAt, section, clearance, kind = null, short, slopes = [0, 0], pts, heights, bare = null, spine = null }) {
   const p = tube.points, L = tube.length;
@@ -317,6 +318,7 @@ export function fitTube({ tube, floorAt, section, clearance, kind = null, short,
   const crownTop = (s) => outlineAt(sec, wideAt(ss, wides, s)).crown + collarWidth + OVER_SHELL;
   const covered = [0, 1].map((e) => (ends[e] ? coverStart(tube, e, fitted, crownTop, ss, gs, pts, heights) : 0));
   if (ends[0] && ends[1] && covered[0] + covered[1] > L - TUBE_LEAST) return null;
+  ends.forEach((f, e) => { if (f) f.covered = covered[e]; });
   // The terrain's opening from the tube's mouth in (its collar out of the portal), at least OPEN_LEAST past it.
   for (const f of ends) {
     if (!f) continue;

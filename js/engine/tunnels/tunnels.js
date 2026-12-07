@@ -49,7 +49,7 @@ import { geodeticToEcef } from '../../core/math.js';
 import { GroundPoints } from '../terrain/ground-points.js';
 import { TUBE_END, TUBE_POINT, LINE_FLOATS, LINE_MOST } from './groups.js';
 import { placeOn } from './trace.js';
-import { sectionFor, tableEntry, floorProfile, clearanceFor, outlineAt, wallRound, lookFor, vaultUp, LOOK, MATERIAL } from './sections.js';
+import { sectionFor, tableEntry, floorProfile, clearanceFor, outlineAt, wallRound, lookFor, ceilingSpan, vaultUp, LOOK, MATERIAL } from './sections.js';
 import { meshPoints, spineOf, boreWide, MESH_END, POINT_DOUBLES } from './mesh.js';
 import { fitPoints, fitTube, SHORT, COLLAR_WIDTH } from './fit.js';
 import { boreCut, addAprons, boreMeets } from './cuts.js';
@@ -1160,6 +1160,9 @@ export class TunnelSet {
       // walkways (5.17p, his words on 5.17o: "more detailed tunnels").
       const lampPlace = lampAt(sec, look.lamps.place);
       if (look.lamps.place === 'vault') Object.assign(spec, { lampStep: look.lamps.step, lampA: lampPlace[0], lampH: lampPlace[1], lampSize: look.lamps.size });
+      // Its ventilation ceiling from well inside its portals (5.18x's fix: the mouth is the open arch).
+      const ceiling = sec.ceiling ? ceilingSpan(f, near.length, spec.lampStep ?? 0) : null;
+      if (ceiling) [spec.ceilFrom, spec.ceilTo] = ceiling;
       if (look.look === LOOK.RAIL && sec.kerb > 0 && sec.walkway > 0) spec.handrail = sec.kerb + 1.0;
       // A railway's tracks stay a sleeper's half and more in from its kerbs (5.17q: tunnel.c TRACK_EDGE), and its
       // walkways give way where the bore is stretched for a line beside it (tunnel.c walkway_at; sections.js
@@ -1202,7 +1205,7 @@ export class TunnelSet {
       // The box round it (the bodies' questions start with it) and the copy of the tube as placed that the render
       // thread keeps for them (placed.js), made with the floor the mesh is made with.
       const box = meshBox(near.points);
-      const copy = placedCopy(r, box, this.#portalState(r));
+      const copy = placedCopy(r, box, this.#portalState(r), ceiling);
       const points = mp.points, profile = Float32Array.from(sec.points);
       const m = await this.client.run('tunnel-mesh', { spec, points, profile }, { cls: VIEW, cost: 1, transfer: [points.buffer, profile.buffer] });
       if (this.records.get(near.key) !== r || r.sig !== sig) return;

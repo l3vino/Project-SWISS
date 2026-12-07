@@ -597,5 +597,21 @@ const tunnel = (high) => (lon, lat, feet) => {
     `${east.toFixed(1)} m east (the tunnel's wall at 4 m), at most ${widest.toFixed(2)} m off the branch's middle (its walls at 2.5 m)`);
 }
 
+{
+  // A road tunnel's ventilation ceiling from 18 m in (5.18x's fix: sections.js ceilingSpan): short of it the room up to
+  // the vault (7 m over the floor in the middle), under it up to the ceiling (5 m).
+  const M_LAT = 111195, points = Float64Array.of(LON, LAT, 0, 0, 0, LON, LAT + 200 / M_LAT, 200, 0, 0);
+  const query = new TubeQuery();
+  query.tubes = [new PlacedTube({
+    key: 'ceiling', family: 1, length: 200, points, sig: '', collarWidth: 0, portals: [null, null], fit: [null, null],
+    ends: [{ type: 1, lon: LON, lat: LAT, dirX: 0, dirY: -1 }, { type: 1, lon: LON, lat: LAT + 200 / M_LAT, dirX: 0, dirY: 1 }],
+    box: [LON - 0.001, LAT - 0.001, LON + 0.001, LAT + 0.003], floor: Float32Array.of(GROUND, GROUND), floorStep: 200,
+    section: { half: 5.25, spring: 3, low: { top: 3, half: 5.25 }, arch: { r: 4, y: 3 }, ceiling: 5, ceilingRuns: [18, 1e9], kerb: 0, walkway: 0 },
+  })];
+  const room = (s) => (query.boreAt(LON, LAT + s / M_LAT, GROUND)?.top ?? NaN) - GROUND;
+  report('a road tunnel\'s headroom: the vault short of its ventilation ceiling, the ceiling under it', Math.abs(room(10) - 7) < 0.01 && Math.abs(room(30) - 5) < 0.01,
+    `${room(10).toFixed(2)} m 10 m in, ${room(30).toFixed(2)} m 30 m in`);
+}
+
 console.log(failures ? `${failures} FAILED` : 'all passed');
 process.exitCode = failures ? 1 : 0;

@@ -25,8 +25,9 @@ const BORE_HOLD_IN = 0.8;
  * @param r         the tube's record (tunnels.js): its tube, signature, fit, section and floor
  * @param box       the box round its mesh, degrees [west, south, east, north]
  * @param portals   per end, what the portals' checks need: { key, lift, tries } or null (not a portal)
+ * @param ceiling   where its ventilation ceiling runs, metres along [from, to] (sections.js ceilingSpan), or null (none)
  */
-export function placedCopy(r, box, portals) {
+export function placedCopy(r, box, portals, ceiling = null) {
   const t = r.tube, L = t.length, count = Math.min(FLOOR_MOST, Math.max(2, Math.ceil(L / FLOOR_STEP) + 1));
   const step = L / (count - 1), floor = new Float32Array(count);
   for (let i = 0; i < count; i++) floor[i] = r.floorAt(Math.min(L, i * step));
@@ -46,7 +47,7 @@ export function placedCopy(r, box, portals) {
     collarWidth: r.fit?.collarWidth ?? 0,
     // (The headroom its kind needs and its cross-section's points: its lining's end round its mouths, clips.js.)
     clear: clearanceFor(t, r.kind),
-    section: { half: s.half, spring: s.spring, ceiling: s.ceiling ?? 0, kerb: s.kerb ?? 0, walkway: s.walkway ?? 0,
+    section: { half: s.half, spring: s.spring, ceiling: s.ceiling ?? 0, ceilingRuns: ceiling, kerb: s.kerb ?? 0, walkway: s.walkway ?? 0,
       low: { top: s.low.top, half: s.low.half, inner: s.low.inner ?? s.low.half, full: s.low.full ?? s.low.half },
       arch: s.arch ? { r: s.arch.r, y: s.arch.y } : null,
       points: s.points ? Float32Array.from(s.points) : null },
@@ -134,9 +135,10 @@ export class TubeQuery {
       const archA = sec.arch ? sec.arch.r * wide : 0, archH = sec.arch ? sec.arch.r * root : 0;
       const archY = sec.arch ? sec.spring + (sec.arch.y - sec.spring) * root : 0;
       // The vault over the point: the arch where it is over the point, else the walls' top (a flat roof); a
-      // ventilation ceiling at its own height.
-      const xa = archA > 0 ? Math.abs(a) / archA : 1;
-      const top = floor + (sec.ceiling ? sec.ceiling : xa < 1 ? Math.max(wallTop, archY + archH * Math.sqrt(1 - xa * xa)) : wallTop);
+      // ventilation ceiling at its own height where it runs.
+      const xa = archA > 0 ? Math.abs(a) / archA : 1, runs = sec.ceilingRuns;
+      const under = sec.ceiling > 0 && !(runs && (s < runs[0] || s > runs[1]));
+      const top = floor + (under ? sec.ceiling : xa < 1 ? Math.max(wallTop, archY + archH * Math.sqrt(1 - xa * xa)) : wallTop);
       if (feet < floor - 2 || feet > top + 0.5) continue;
       const inside = half - Math.abs(a);
       if (inside <= best) continue;

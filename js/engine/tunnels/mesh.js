@@ -262,7 +262,8 @@ function smoothed(points, half) {
  *                 evenly out to len, feet: the same of their feet (under the floor; CUT_FOOT under it by default,
  *                 5.17v), head: Float32Array(HEAD_N), its headwall's top over the floor across, wall to wall }),
  *                 bedTop (metres a railway's ballast bed stands over the floor, as the open track's, 5.18c; 0 drawn on
- *                 the floor) }
+ *                 the floor), ceilFrom, ceilTo (metres along the tube its ventilation ceiling runs from and to,
+ *                 sections.js ceilingSpan; from end to end by default) }
  * @param points   meshPoints' points
  * @param profile  the cross-section (sections.js points)
  * @param copy     (Uint8Array) => a copy that can be handed over
@@ -341,6 +342,8 @@ export function buildTunnelMesh(core, spec, points, profile, copy = (u8) => u8.s
   }
   dv.setFloat32(152, spec.bedTop ?? 0, true);
   dv.setFloat32(156, spec.wallY ?? 0, true);
+  dv.setFloat32(160, spec.ceilFrom ?? -1e9, true);
+  dv.setFloat32(164, spec.ceilTo ?? 1e9, true);
   const status = core.exports.tunnel_mesh(specOff, pointsOff, profileOff, resOff);
   core.sync();
   if (status !== 0) throw new Error(`tunnel mesh failed (${status})`);
