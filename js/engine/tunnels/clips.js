@@ -15,6 +15,7 @@
  * notches filled (pushGrid), no gaps or bits of ring under a metre, its outer edge moved out edge by edge (ringPoints).
  * And "make it like real tunnel entrances" (5.18w): the lining ends on one plane along the slope in front of the portal,
  * earth filled in up to it over the tube (fit.js entranceOf), so the ring is a clean bevel and the tube stays closed.
+ * A road tunnel starts where its hillside does (5.18x's third fix: frontOf): in front of that its road is the ground.
  *
  * Per portal, the ground as drawn over the floor on a grid in the tube's own terms: rows CLIP_STEP metres apart along
  * it, from just past its mouth in until the ground stays over its vault (CLIP_CLEAR over its crown at every column for
@@ -34,6 +35,7 @@ import { geodeticToEcef, enuBasis } from '../../core/math.js';
 import { TUBE_END, TUBE_POINT } from './groups.js';
 import { spineOf, boreWide } from './mesh.js';
 import { AXIS_OUT, FACE_LEVEL } from './fit.js';
+import { FRONT_IN } from './cuts.js';
 import { vaultUp, MATERIAL } from './sections.js';
 
 /* Rows: metres apart, at most so many; metres out past the mouth the first lies. Columns: metres apart at most, at most
@@ -46,6 +48,11 @@ const CLIP_MS = 2, CLIP_STAMP_IN = 12;
 /* tunnel.wgsl CLIP_SLACK: metres a pixel may stand over the grid's ground and still be drawn. What a grid's cell in
  * front of where the ground rises is drawn up to (pushGrid): under the floor, so only what the way runs on. */
 const CLIP_SLACK = 0.1, APRON = -1;
+/* In a road tunnel's grid (frontOf) such a cell carries FRONT (tunnel.wgsl CLIP_FRONT) and the ground over the floor on
+ * it, FRONT_MOST either way at most. Metres under the floor that ground may lie anywhere and still be the road all across
+ * (lower, the floor runs on over it); metres under its walkways' top the ground beside the floor counts as risen; metres
+ * a walkway runs on over its own end (ringMesh: no hairline between the two). */
+const FRONT = -2, FRONT_MOST = 0.5, FRONT_UNDER = 0.1, KERB_UNDER = 0.05, KERB_LAP = 0.02;
 /* The lining's end (5.18v): metres it stands out of the ground (up from it, and out of a face along the tube: a row of
  * the grid); its thickness, the tube's roof's (fit.js collarWidth) within these; rows along its outer side. Where the
  * ground over the tube is its roof (it lies the tube's headroom and ROOF_UNDER over the floor and under ROOF_SLOPE:
@@ -77,8 +84,9 @@ const STRIDE = 52;
  * portal of its first row: out of it negative), step, rows, c0 (metres right of the bore's middle of its first column),
  * cStep, cols, values: Float32Array (rows × cols, row by row: what the tube is drawn up to, metres over the floor: the
  * ground pushed out by its lining's end, pushGrid), ground (the same of the ground itself), roof (Float32Array: how far
- * the ground is the tube's roof there, 0 to 1), low (the ground with its peaks shaved off, never over it) }, or null
- * where the ground at one of its places is not known (that place handed to `missing`).
+ * the ground is the tube's roof there, 0 to 1), low (the ground with its peaks shaved off, never over it), front (a road
+ * tunnel's: frontOf, else null) }, or null where the ground at one of its places is not known (that place handed to
+ * `missing`).
  * @param groundAt  (lon, lat) => the ground as drawn there, or null
  * @param missing   (lon, lat) => told the first place whose ground is not known, or null
  */
@@ -112,8 +120,47 @@ export function clipGrid(t, e, groundAt, missing = null) {
   }
   if (rows < 2) return null;
   const g = rows < most ? ground.slice(0, rows * cols) : ground;
-  const { values, roof, low } = pushGrid(g, rows, cols, d0, CLIP_STEP, cStep, t.clear ?? 0, f.bevel ?? null);
-  return { d0, step: CLIP_STEP, rows, c0, cStep, cols, values, ground: g, roof, low };
+  const { values, roof, low } = pushGrid(g, rows, cols, d0, CLIP_STEP, cStep, t.clear ?? 0, f.bevel ?? null, Boolean(t.road));
+  const grid = { d0, step: CLIP_STEP, rows, c0, cStep, cols, values, ground: g, roof, low, front: null };
+  if (t.road) grid.front = frontOf(t, e, grid);
+  return grid;
+}
+
+/**
+ * Where a road tunnel starts by portal e, from its grid (5.18x's third fix, his words on 5.18x: "in locarno there is
+ * this weird 'floating' piece at the entrance": Solduno's portal is mapped 4 to 5.5 m in front of the cliff, and the
+ * tube's floor lay there on the road, its kerbs beside it with nothing behind them, a black slit). It starts where its
+ * hillside does; in front of that the ground is its road (cuts.js addFronts, terrain.wgsl: the same ground, as drawn).
+ *   bare   whether that ground is the road all across its floor: from its mouth in to where it rises, within FRONT_IN,
+ *          nowhere more than FRONT_UNDER under the floor (the floor is left out over it: tunnel.wgsl tOverGround). Else
+ *          the ground drops away beside it (the tunnel's other end, by the lake, off a bridge), and the floor runs on
+ *          over it out to its mouth;
+ *   kerbs  metres in from the portal its sides start, left and right as the tube runs, and its walkways with them: a row
+ *          short of where the ground between the kerb and the wall first rises to near the walkway's top (the terrain
+ *          keeps it up to there); its mouth where that is not within FRONT_IN (open ground beside it: they run on);
+ *   start  metres in from the portal the tube starts for a body (placed.js boreAt): where `bare`, a row short of where
+ *          the ground over its floor first rises; else its mouth.
+ */
+function frontOf(t, e, g) {
+  const sec = t.section, spine = t.spine, o = e ? spine.length - TUBE_POINT : 0, wide = boreWide(sec.half, spine[o + 4], sec.low ?? null);
+  const half = sec.half * wide, kerb = sec.kerb > 0 && sec.walkway > 0 ? sec.kerb : 0, inner = kerb > 0 ? (sec.low.inner ?? sec.low.half) * wide : half;
+  // (The grid's second row is at its mouth; as far in as the terrain keeps that ground, cuts.js addFronts.)
+  const dOf = (i) => g.d0 + i * g.step, mouth = dOf(1), last = Math.min(g.rows - 1, Math.floor(Math.min(FRONT_IN, t.length / 2 - mouth) / g.step));
+  const level = kerb > 0 ? kerb - KERB_UNDER : FACE_LEVEL;
+  const kerbs = [-1, 1].map((side) => {
+    const places = [inner, (inner + half) / 2, half].map((c) => side * c);
+    for (let i = 1; i <= last; i++) if (places.some((c) => rowValue(g.ground, g, i, c) >= level)) return Math.max(mouth, dOf(i - 1));
+    return mouth;
+  });
+  let bare = true, first = last + 1;
+  for (let j = 0; j < g.cols; j++) {
+    if (Math.abs(g.c0 + j * g.cStep) > inner + g.cStep / 2) continue;
+    let i = 1;
+    for (; i <= last && g.ground[i * g.cols + j] < FACE_LEVEL; i++) if (g.ground[i * g.cols + j] < -FRONT_UNDER) bare = false;
+    if (i > last) bare = false;
+    first = Math.min(first, i);
+  }
+  return { bare, kerbs, start: bare ? Math.max(mouth, dOf(first - 1)) : mouth };
 }
 
 /* What the tube is drawn up to over a grid's ground (5.18v), and how far the ground there is its roof.
@@ -129,10 +176,11 @@ export function clipGrid(t, e, groundAt, missing = null) {
  * from the mouth in, nothing of the tube until the ground has risen FACE_LEVEL over the floor (APRON: only what the way
  * runs on, which is never left out): its lining starts where the hillside does (5.18x: Solduno's portal is mapped
  * 4.5 m in front of the cliff the tube runs into, the cliff's foot oblique to it, and its lining stood out of the flat
- * road before it, a slice of its vault and its ring loose there). And `low`: the ground with its peaks shaved off the
- * same way (never over it), which the ring's outer side runs in under.
+ * road before it, a slice of its vault and its ring loose there); in a road tunnel's (`road`) those cells say how high
+ * the ground lies (FRONT: its floor and walkways start there too, frontOf). And `low`: the ground with its peaks shaved
+ * off the same way (never over it), which the ring's outer side runs in under.
  * `plane`: { a, b } (a + b d over the floor d metres in, level across) or null. { values, roof, low } as clipGrid's. */
-function pushGrid(G, rows, cols, d0, step, cStep, clear, plane) {
+function pushGrid(G, rows, cols, d0, step, cStep, clear, plane, road) {
   const n = G.length, mask = new Float32Array(n);
   for (let i = 0; i < rows; i++) {
     const i0 = Math.max(0, i - 1), i1 = Math.min(rows - 1, i + 1);
@@ -158,7 +206,7 @@ function pushGrid(G, rows, cols, d0, step, cStep, clear, plane) {
     for (let j = 0; j < cols; j++) values[i * cols + j] = Math.max(values[i * cols + j], p);
   }
   for (let j = 0; j < cols; j++) {
-    for (let k = j; k < n && G[k] < FACE_LEVEL; k += cols) values[k] = APRON;
+    for (let k = j; k < n && G[k] < FACE_LEVEL; k += cols) values[k] = road ? FRONT + Math.min(FRONT_MOST, Math.max(-FRONT_MOST, G[k])) : APRON;
   }
   for (let k = 0; k < n; k++) values[k] += (G[k] - CLIP_SLACK - values[k]) * roof[k];
   return { values, roof, low };
@@ -393,7 +441,8 @@ function ringPointAt(run, sec, p, w) {
  * its end face along where the tube is drawn up to (the grid's pushed ground) and its outer side from there in to where
  * the ground is RING_BURY over that, round the cross-section's walls and vault as the mesh stretches them for the bore
  * where each point ends (tunnel.c placed), as thick as its roof, its corners shared and shaded smooth; none where the
- * ground there is the tube's roof (closed where it stops), and under it the end of the floor and the walkways.
+ * ground there is the tube's roof (closed where it stops), and under it the end of the floor and the walkways (a road
+ * tunnel's where each starts: frontOf).
  * { vertices: ArrayBuffer (STRIDE each, positions from the mesh's origin), indices: Uint32Array }, or null.
  * @param origin  the tube's mesh's origin (earth-centred, metres)
  */
@@ -517,14 +566,39 @@ export function ringMesh(t, e, g, origin) {
     }
   }
   // Under it, the end of the floor and the walkways where the way runs out to (the mouth), down RING_FOOT under the
-  // floor as its foot reaches, facing out of the tube.
-  const wm = wideAt(-collar);
+  // floor as its foot reaches, facing out of the tube. A road tunnel's where each starts (frontOf): a walkway a solid
+  // block there, its outer side closed up to where its wall starts and its kerb run on down; its floor, where it runs on
+  // over lower ground, a slab, its sides closed up to the walkways (or the walls) and underneath.
+  const panel = (corners, facing) => {
+    const at = corners.map(([d, c, y]) => place(d, c, y)), nrm = facing(at[0]);
+    quad(...at.map((pl, k) => vertex(pl, nrm, corners[k][1], corners[k][2])), nrm);
+  };
+  const outward = (pl) => pl.out, down = (pl) => scale(pl.up, -1), aside = (side) => (pl) => scale(pl.right, side);
+  // (A metre at a time along the tube, so it follows its bends.)
+  const alongIt = (from, to, strip) => {
+    const n = to - from > 0.01 ? Math.ceil(to - from) : 0;
+    for (let k = 0; k < n; k++) strip(from + ((to - from) * k) / n, from + ((to - from) * (k + 1)) / n);
+  };
+  const sideOf = (from, to, c, y, side) => alongIt(from, to, (a, b) => panel([[a, c, y], [b, c, y], [b, c, -RING_FOOT], [a, c, -RING_FOOT]], aside(side)));
+  const wm = wideAt(-collar), front = g.front ?? null;
   for (let i = 0; i + 1 < bottom.length; i++) {
     const [c0, y0] = drawnPoint(sec, bottom[i][0], bottom[i][1], wm), [c1, y1] = drawnPoint(sec, bottom[i + 1][0], bottom[i + 1][1], wm);
     if (Math.abs(c1 - c0) < 1e-3) continue;
-    const p0 = place(-collar, c0, y0), nrm = p0.out;
-    quad(vertex(p0, nrm, c0, y0), vertex(place(-collar, c1, y1), nrm, c1, y1), vertex(place(-collar, c1, -RING_FOOT), nrm, c1, -RING_FOOT),
-      vertex(place(-collar, c0, -RING_FOOT), nrm, c0, -RING_FOOT), nrm);
+    const walkway = y0 > 1e-3, side = c0 + c1 > 0 ? 1 : -1, d = front && walkway ? front.kerbs[side > 0 ? 1 : 0] + KERB_LAP : -collar;
+    if (front?.bare && !walkway) continue;
+    panel([[d, c0, y0], [d, c1, y1], [d, c1, -RING_FOOT], [d, c0, -RING_FOOT]], outward);
+    if (!front) continue;
+    const wallFrom = (c, y) => reachOf(g.values, g, c, y, CLIP_SLACK).d;
+    if (walkway) {
+      const [kerb, wall] = side > 0 ? [Math.min(c0, c1), Math.max(c0, c1)] : [Math.max(c0, c1), Math.min(c0, c1)], to = wallFrom(wall, y0);
+      sideOf(d, to, wall, y0, side);
+      sideOf(d, to, kerb, 0, -side);
+    } else {
+      const c = Math.max(c0, c1), ends = [-1, 1].map((s, k) => (sec.kerb > 0 && sec.walkway > 0 ? front.kerbs[k] : wallFrom(s * c, 0)));
+      sideOf(d, ends[0], -c, 0, -1);
+      sideOf(d, ends[1], c, 0, 1);
+      alongIt(d, Math.max(...ends), (a, b) => panel([[a, -c, -RING_FOOT], [b, -c, -RING_FOOT], [b, c, -RING_FOOT], [a, c, -RING_FOOT]], down));
+    }
   }
   if (!idx.length) return null;
   // Into the vertex layout (tunnel.c put_vertex: the material in the normal's w, the bore's middle and width).

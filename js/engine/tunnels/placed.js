@@ -26,14 +26,15 @@ const BORE_HOLD_IN = 0.8;
  * @param box       the box round its mesh, degrees [west, south, east, north]
  * @param portals   per end, what the portals' checks need: { key, lift, tries } or null (not a portal)
  * @param ceiling   where its ventilation ceiling runs, metres along [from, to] (sections.js ceilingSpan), or null (none)
+ * @param road      whether it is a road tunnel (sections.js LOOK.ROAD: it starts where its hillside does, clips.js frontOf)
  */
-export function placedCopy(r, box, portals, ceiling = null) {
+export function placedCopy(r, box, portals, ceiling = null, road = false) {
   const t = r.tube, L = t.length, count = Math.min(FLOOR_MOST, Math.max(2, Math.ceil(L / FLOOR_STEP) + 1));
   const step = L / (count - 1), floor = new Float32Array(count);
   for (let i = 0; i < count; i++) floor[i] = r.floorAt(Math.min(L, i * step));
   const s = r.section;
   return {
-    key: t.key, family: t.family, length: L, sig: r.sig, box,
+    key: t.key, family: t.family, length: L, sig: r.sig, box, road,
     points: Float64Array.from(t.points),
     ends: t.ends.map((e) => ({ type: e.type, lon: e.lon, lat: e.lat, dirX: e.dirX, dirY: e.dirY })),
     // Per portal: metres its tube runs on out of it, the floor's rise out there, its outline at the mouth (the walls'
@@ -88,7 +89,8 @@ export class TubeQuery {
   }
 
   /**
-   * The tube a point is inside (from the collar out of the hillside at a portal to its far end), or null: its
+   * The tube a point is inside (from the collar out of the hillside at a portal, or where a road tunnel's hillside
+   * starts behind ground that is its road: clips.js frontOf, to its far end), or null: its
    * floor there and the ground to stand on (a walkway is a kerb higher), its vault over the point, how far right of
    * the bore's middle the point is and how far it may go, which way right is, and its outline as drawn (wallHalf,
    * wallTop, archY/A/H: bore.js boreHalfAt). Flying, walking and the airplane ask it every physics step
@@ -120,10 +122,10 @@ export class TubeQuery {
         t.lastK = at.k;
         s = at.s; across = at.across; middle = at.middle; extra = at.extra; rightX = at.dirY; rightY = -at.dirX;
       }
-      // Only where the tube is (from its mouth, its collar out of a portal).
-      const f = t.fit;
-      const lo = f[0] ? -f[0].collar - past : 0, hi = f[1] ? L + f[1].collar + past : L;
-      if (s < lo || s > hi) continue;
+      // Only where the tube is (from its mouth, its collar out of a portal; a road tunnel's from its hillside's foot on,
+      // but for what is built, cut away from its mouth on: `past`).
+      const f = t.fit, e = s < L / 2 ? 0 : 1, front = t.clips?.[e]?.front ?? null, d = e ? L - s : s;
+      if (d < (f[e] ? (front && !past ? front.start : -f[e].collar - past) : 0)) continue;
       const sec = t.section, half = sec.half + extra, a = across - middle;
       if (Math.abs(a) > half + 0.5) continue;
       // Out of a portal (its collar's stretch) the floor runs on as the approach does.
@@ -144,7 +146,8 @@ export class TubeQuery {
       if (inside <= best) continue;
       best = inside;
       // The ground to stand on: a walkway's kerb higher beside the floor.
-      const kerbFrom = sec.kerb > 0 && sec.walkway > 0 ? (sec.arch && sec.low.top < sec.spring ? sec.low.half : sec.half - sec.walkway) * wide : Infinity;
+      const kerbFrom = sec.kerb > 0 && sec.walkway > 0 && !(front && d < front.kerbs[a > 0 ? 1 : 0])
+        ? (sec.arch && sec.low.top < sec.spring ? sec.low.half : sec.half - sec.walkway) * wide : Infinity;
       out.record = t; out.s = s; out.floor = floor; out.top = top; out.across = a; out.half = half;
       out.ground = floor + (Math.abs(a) > kerbFrom ? sec.kerb : 0);
       out.wallHalf = sec.low.half * wide; out.wallTop = wallTop; out.archY = archY; out.archA = archA; out.archH = archH;

@@ -52,7 +52,7 @@ import { placeOn } from './trace.js';
 import { sectionFor, tableEntry, floorProfile, clearanceFor, outlineAt, wallRound, lookFor, ceilingSpan, vaultUp, LOOK, MATERIAL } from './sections.js';
 import { meshPoints, spineOf, boreWide, MESH_END, POINT_DOUBLES } from './mesh.js';
 import { fitPoints, fitTube, SHORT, COLLAR_WIDTH } from './fit.js';
-import { boreCut, addAprons, boreMeets } from './cuts.js';
+import { boreCut, addAprons, addFronts, boreMeets } from './cuts.js';
 import { placedCopy } from './placed.js';
 import { railFloors, stationFloor, gradeLimit, steepest } from './junctions.js';
 import { floorKey } from '../vector/portals.js';
@@ -1201,11 +1201,15 @@ export class TunnelSet {
         }
       }
       addAprons(cut, aprons, sec);
+      // A road tunnel starts where its hillside does: the ground in front of that stays, as its road (cuts.js addFronts,
+      // clips.js frontOf).
+      const road = look.look === LOOK.ROAD;
+      if (road) addFronts(cut, near.ends.map((end, i) => (end.type === TUBE_END.PORTAL && f[i] ? { ways: look.ways, length: near.length, collar: f[i].collar ?? 0 } : null)));
       const sphere = meshSphere(mp, sec, r.fit.collarWidth ?? COLLAR_WIDTH);
       // The box round it (the bodies' questions start with it) and the copy of the tube as placed that the render
       // thread keeps for them (placed.js), made with the floor the mesh is made with.
       const box = meshBox(near.points);
-      const copy = placedCopy(r, box, this.#portalState(r), ceiling);
+      const copy = placedCopy(r, box, this.#portalState(r), ceiling, road);
       const points = mp.points, profile = Float32Array.from(sec.points);
       const m = await this.client.run('tunnel-mesh', { spec, points, profile }, { cls: VIEW, cost: 1, transfer: [points.buffer, profile.buffer] });
       if (this.records.get(near.key) !== r || r.sig !== sig) return;

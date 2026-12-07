@@ -111,7 +111,7 @@ fn fsTrack(in : TrackOut) -> @location(0) vec4f {
   // a bed as high as this one), so the two meet where the tube begins instead of lying one over the other. (All of the
   // bore from the tube's mouth in: no track is the tube's roof, terrain.wgsl roofOver, and the bore's piece past the
   // mouth is not the tube's: 5.18v, up to then the track stopped 0.4 m short of it.)
-  if ((tile.mask & TRACK_MASK_BORES) != 0u && inBore(in.rel, false, true) == 1u) { discard; }
+  if ((tile.mask & TRACK_MASK_BORES) != 0u && inBore(in.rel, false, true).what == BORE_CUT) { discard; }
 
   let up = localUp(in.world);
   // The face's own normal, turned to the eye (back faces are culled: what shows faces it).

@@ -33,11 +33,11 @@ import { CLIP_FLOATS } from '../tunnels/clips.js';
 const MAX_TUBES = 128;
 const SLOT_STRIDE = 256;
 const SLOT_FLOATS = SLOT_STRIDE / 4;
-const SLOT_BYTES = 176;
+const SLOT_BYTES = 192;
 /* Portals' grids of the ground kept on the GPU at once (two a mesh drawn near enough to have them), and the slot
- * fields' first float (tunnel.wgsl Tube clipA, clipB). */
+ * fields' first floats (tunnel.wgsl Tube clipA, clipB; kerbs). */
 const CLIP_SLOTS = 48;
-const CLIP_AT = 28;
+const CLIP_AT = 28, KERBS_AT = 44;
 /* Slots for the meshes another bore reaches into (5.17m), in one uniform buffer made once; slot 0 is empty, for all
  * the others. A mesh's pieces are put nearest the camera first again once it has moved MEET_RESORT metres (where
  * more than CUT_MOST reach into it). */
@@ -202,13 +202,15 @@ export class TunnelsPass {
       w[o + 25] = m.flags;
       w[o + 26] = m.ways;
       d[o + 27] = m.crown ?? 0;
-      // Its portals' grids of the ground as drawn (5.18u, tunnel.wgsl tOverGround): per end clipA, then per end clipB.
+      // Its portals' grids of the ground as drawn (5.18u, tunnel.wgsl tOverGround): per end clipA, then per end clipB;
+      // and where a road tunnel's walkways start by each (clips.js frontOf).
       let clipped = false;
       for (let e = 0; e < 2; e++) {
         const g = m.tube?.clips?.[e], slot = g ? this.#clipSlot(g) : -1, a = o + CLIP_AT + 4 * e, b = o + CLIP_AT + 8 + 4 * e;
         if (slot < 0) { d.fill(0, a, a + 4); d.fill(0, b, b + 4); continue; }
         d[a] = g.d0; d[a + 1] = g.step; d[a + 2] = g.c0; d[a + 3] = g.cStep;
-        d[b] = g.rows; d[b + 1] = g.cols; d[b + 2] = slot * CLIP_FLOATS; d[b + 3] = 1;
+        d[b] = g.rows; d[b + 1] = g.cols; d[b + 2] = slot * CLIP_FLOATS; d[b + 3] = g.front ? (g.front.bare ? 3 : 2) : 1;
+        if (g.front) d.set(g.front.kerbs, o + KERBS_AT + 2 * e);
         clipped = true;
       }
       this.clipped[this.draws.length] = clipped ? 1 : 0;

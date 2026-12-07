@@ -376,6 +376,55 @@ fn vtBand(d : f32, w : f32, fw : f32) -> f32 {
   return saturate((w - d) / fw + 0.5) - saturate((-w - d) / fw + 0.5);
 }
 
+// ---- a road tunnel's road ----
+
+const VT_PAINT_RGB : vec3f = vec3f(0.70, 0.70, 0.68);   // road markings
+
+// The markings of a road tunnel's road (5.17p, his words on 5.17o: "make turns and lines smooth", "lanes are messed up
+// and conjunctions too": 5.17o drew them from the data's own lines, which kink at their points and cross where two lines
+// meet; the tube's line is smoothed and its rings follow its curves), their share of a pixel: edge lines 0.4 m in from
+// its edges, a solid line on its middle where it is 6 m wide or more both ways (no overtaking in a tunnel with traffic
+// both ways), one way (the data's oneway) its lanes of 3.5 m or more dashed apart, 6 m lines 12 m apart where 8 m wide
+// or more, else 3 m 6 m apart; 15 cm wide. `x` metres from its middle, `s` metres along it, `half` half its width,
+// `ways` 1 or 2, `fa` and `fw` metres the pixel spans across and along it. On the tube's floor (tunnel.wgsl) and on the
+// ground in front of it (terrain.wgsl).
+fn vtRoadMarks(x : f32, s : f32, half : f32, ways : u32, fa : f32, fw : f32) -> f32 {
+  let lw = 0.075;
+  let width = 2.0 * half;
+  let edges = vtBand(abs(x) - (half - 0.4), lw, fa);
+  if (ways == 2u) { return max(edges, select(0.0, vtBand(x, lw, fa), width >= 6.0)); }
+  let usable = width - 0.8;
+  let lanes = max(1.0, floor(usable / 3.5));
+  let lane = usable / lanes;
+  let rel = x + half - 0.4;
+  let k = round(rel / lane);
+  let dash = select(3.0, 6.0, width >= 8.0);
+  let on = vtBand(fract(s / (3.0 * dash)) * 3.0 * dash - 0.5 * dash, 0.5 * dash, fw);
+  return max(edges, select(0.0, 1.0, k >= 1.0 && k <= lanes - 1.0) * vtBand(rel - k * lane, lw, fa) * on);
+}
+
+// The road in front of a road tunnel, from its mouth as mapped to where the hillside starts (5.18x's third fix: the
+// tunnel starts at the cliff's foot, and the photo shows what stands over the real road there): asphalt as bright as
+// the photo's road VT_FRONT_AHEAD metres in front of the mouth, so the one runs on into the other, with `paint` of
+// markings on it. The same on the ground there (terrain.wgsl) and on the tube's floor where the ground lies under it
+// (tunnel.wgsl). `ahead`: metres east and north from the pixel to that place, on the road's middle; `fp` metres the
+// pixel spans at most. Its colour, and w the share of it that is the photo's light already (frame.wgsl photoLight).
+const VT_FRONT_AHEAD : f32 = 4.0;
+const VT_FRONT_BLUR  : f32 = 3.0;
+fn vtFrontRoad(merc : vec2f, ahead : vec2f, paint : f32, fp : f32) -> vec4f {
+  let mpr = vtMetresPerRef();
+  let photo = photoBlur(merc + vec2f(ahead.x, -ahead.y) / mpr, VT_FRONT_BLUR / mpr);
+  let own = vtLuminance(VT_ASPHALT_RGB);
+  let bright = select(1.6 * own, clamp(vtLuminance(photo.rgb), 0.4 * own, 3.5 * own), photo.w > 0.0);
+  // Its grain, anchored to the map (wrapped every 65536 reference pixels), gone where the pixel is wider than it.
+  let whole = floor(merc);
+  let p = (vec2f((vtInfo.anchor + vec2u(vec2i(whole))) & vec2u(65535u)) + (merc - whole)) * mpr;
+  let grain = (1.0 - smoothstep(0.03, 0.12, fp)) * 0.3 * (vtNoise(p * 14.0, 65536u) - 0.5) +
+    (1.0 - smoothstep(0.2, 0.8, fp)) * 0.12 * (vtNoise(p * 2.0, 65536u) - 0.5);
+  let asphalt = VT_ASPHALT_RGB * (bright / own) * (1.0 + grain);
+  return vec4f(mix(asphalt, min(VT_PAINT_RGB, vec3f(2.4 * bright)) * (1.0 + 0.5 * grain), paint), photo.w);
+}
+
 // One kind's pieces under the pixel, gathered (see vectorRoads).
 struct RoadGroup {
   kind    : u32,

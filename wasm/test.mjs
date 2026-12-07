@@ -2728,6 +2728,18 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
     const near = v[i] + (v[i + 1] - v[i]) * fc, far = v[i + g.cols] + (v[i + g.cols + 1] - v[i + g.cols]) * fc;
     return h > near + (far - near) * (rr - r0) + 0.1;
   };
+  // A ring's mesh read back: its vertices, its triangles (three vertices each), how many are turned towards their normal.
+  const readRing = (mesh) => {
+    const dv = new DataView(mesh?.vertices ?? new ArrayBuffer(0)), I = mesh?.indices ?? [], f = (i, o) => dv.getFloat32(i * 52 + o, true), q = (i, o) => dv.getInt16(i * 52 + o, true) / 32767;
+    const verts = Array.from({ length: dv.byteLength / 52 }, (_, i) => ({ p: [f(i, 0), f(i, 4), f(i, 8)], n: [q(i, 12), q(i, 14), q(i, 16)],
+      material: dv.getInt16(i * 52 + 18, true), s: f(i, 20), a: f(i, 24), h: f(i, 28) }));
+    const tris = Array.from({ length: I.length / 3 }, (_, k) => [verts[I[3 * k]], verts[I[3 * k + 1]], verts[I[3 * k + 2]]]);
+    const facing = tris.filter(([a, b, c]) => {
+      const ab = b.p.map((v, k) => v - a.p[k]), ac = c.p.map((v, k) => v - a.p[k]);
+      return (ab[1] * ac[2] - ab[2] * ac[1]) * a.n[0] + (ab[2] * ac[0] - ab[0] * ac[2]) * a.n[1] + (ab[0] * ac[1] - ab[1] * ac[0]) * a.n[2] > 0;
+    }).length;
+    return { verts, tris, facing };
+  };
   const boxTube = boxCopy(), grid = clipGrid(boxTube, 0, hillside);
   const lastIn = grid ? grid.d0 + (grid.rows - 1) * grid.step : NaN;
   const clipAt = grid ? [overGround(grid, 4, 0, 2.5), overGround(grid, 4, 0, 2.7), overGround(grid, 4, 2, 3.1), overGround(grid, 4, 2, 3.3), overGround(grid, 20, 0, 6)] : [];
@@ -2739,37 +2751,25 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   // its feet run on down to 0.5 m under the floor, and the floor's end goes down as far across the mouth. (5.18v's second
   // fix) Ground lying evenly: the cut as it was (its notches filled, of which a plane has none).
   const { geodeticToEcef: toEcef } = await import('../js/core/math.js');
-  const boxOrigin = toEcef(LON, LAT, 500), ring = ringMesh(boxTube, 0, grid, boxOrigin);
-  let ringTris = 0, ringMat = true, ringFacing = 0, cornerE = NaN, cornerW = NaN, outerE = -Infinity, inner = 0, offCut = 0, footE = Infinity, footW = Infinity, floorEnd = false;
-  if (ring) {
-    const dv = new DataView(ring.vertices), I = ring.indices, V = (i) => [dv.getFloat32(i * 52, true), dv.getFloat32(i * 52 + 4, true), dv.getFloat32(i * 52 + 8, true)];
-    const nrm = (i) => [dv.getInt16(i * 52 + 12, true) / 32767, dv.getInt16(i * 52 + 14, true) / 32767, dv.getInt16(i * 52 + 16, true) / 32767];
-    const ah = (i) => [dv.getFloat32(i * 52 + 24, true), dv.getFloat32(i * 52 + 28, true)];
-    ringTris = I.length / 3;
-    for (let i = 0; i < ring.vertices.byteLength / 52; i++) {
-      if (dv.getInt16(i * 52 + 18, true) !== 5) ringMat = false;
-      const s = dv.getFloat32(i * 52 + 20, true), [a, h] = ah(i);
-      if (Math.abs(a - 3) < 1e-3 && Math.abs(h - 6) < 1e-3) cornerE = s;
-      if (Math.abs(a + 3) < 1e-3 && Math.abs(h - 6) < 1e-3) cornerW = s;
-      if (a > 3.2 && h > 6.2) outerE = Math.max(outerE, s);
-      if (Math.abs(a - 3) < 1e-3) footE = Math.min(footE, h);
-      if (Math.abs(a + 3) < 1e-3) footW = Math.min(footW, h);
-      // An inner corner of its end face past the mouth: where the tube is drawn up to, the cut.
-      const onWall = Math.abs(Math.abs(a) - 3) < 1e-3 && h > -1e-3 && h < 6 + 1e-3, onRoof = Math.abs(h - 6) < 1e-3 && Math.abs(a) < 3 + 1e-3;
-      if ((onWall || onRoof) && s > 0.05) {
-        inner++;
-        if (overGround(grid, s, a, h - 0.02) || !overGround(grid, s, a, h + 0.02)) offCut++;
-      }
-    }
-    for (let k = 0; k < I.length; k += 3) {
-      const [a, b, c] = [V(I[k]), V(I[k + 1]), V(I[k + 2])], n = nrm(I[k]);
-      const ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-      const cr = [ab[1] * ac[2] - ab[2] * ac[1], ab[2] * ac[0] - ab[0] * ac[2], ab[0] * ac[1] - ab[1] * ac[0]];
-      if (cr[0] * n[0] + cr[1] * n[1] + cr[2] * n[2] > 0) ringFacing++;
-      const across = [I[k], I[k + 1], I[k + 2]].map(ah);
-      if (across.some(([x]) => Math.abs(x + 3) < 1e-3) && across.some(([x]) => Math.abs(x - 3) < 1e-3) && across.every(([, y]) => y < 1e-3)) floorEnd = true;
+  const boxOrigin = toEcef(LON, LAT, 500), ring = readRing(ringMesh(boxTube, 0, grid, boxOrigin));
+  const ringTris = ring.tris.length, ringMat = ring.verts.every((v) => v.material === 5), near = (x, to) => Math.abs(x - to) < 1e-3;
+  let cornerE = NaN, cornerW = NaN, outerE = -Infinity, inner = 0, offCut = 0, footE = Infinity, footW = Infinity;
+  for (const { s, a, h } of ring.verts) {
+    if (near(a, 3) && near(h, 6)) cornerE = s;
+    if (near(a, -3) && near(h, 6)) cornerW = s;
+    if (a > 3.2 && h > 6.2) outerE = Math.max(outerE, s);
+    if (near(a, 3)) footE = Math.min(footE, h);
+    if (near(a, -3)) footW = Math.min(footW, h);
+    // An inner corner of its end face past the mouth: where the tube is drawn up to, the cut.
+    const onWall = near(Math.abs(a), 3) && h > -1e-3 && h < 6 + 1e-3, onRoof = near(h, 6) && Math.abs(a) < 3 + 1e-3;
+    if ((onWall || onRoof) && s > 0.05) {
+      inner++;
+      if (overGround(grid, s, a, h - 0.02) || !overGround(grid, s, a, h + 0.02)) offCut++;
     }
   }
+  // (A face under a floor from one side of it to the other.)
+  const acrossFloor = (tri, half) => tri.some((v) => near(v.a, -half)) && tri.some((v) => near(v.a, half)) && tri.every((v) => v.h < 1e-3);
+  const floorEnd = ring.tris.some((tri) => acrossFloor(tri, 3));
   // (5.18v) Over flat ground 9 m over the floor past a face 2 m long (as over the Ceneri north portal, a tube needing
   // 4.6 m of headroom): the ground there is its roof (the lining goes on under it, drawn up to the ground exactly: the
   // shader's 0.1 m of slack taken back), the face's pushed out. (5.18w) Only where it surely is the terrain's roof too
@@ -2812,38 +2812,52 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   // the ground pushed out there), every face turned towards its normal.
   const bevelTube = boxCopy();
   bevelTube.fit[0] = { ...bevelTube.fit[0], bevel: { a: 1.5, b: 1 } };
-  const bevelRing = ringMesh(bevelTube, 0, clipGrid(bevelTube, 0, hillside), boxOrigin);
-  let bevelE = NaN, bevelW = NaN, bevelTris = 0, bevelFacing = 0;
-  if (bevelRing) {
-    const dv = new DataView(bevelRing.vertices), I = bevelRing.indices, V = (i) => [dv.getFloat32(i * 52, true), dv.getFloat32(i * 52 + 4, true), dv.getFloat32(i * 52 + 8, true)];
-    const nrm = (i) => [dv.getInt16(i * 52 + 12, true) / 32767, dv.getInt16(i * 52 + 14, true) / 32767, dv.getInt16(i * 52 + 16, true) / 32767];
-    bevelTris = I.length / 3;
-    for (let i = 0; i < bevelRing.vertices.byteLength / 52; i++) {
-      const s = dv.getFloat32(i * 52 + 20, true), a = dv.getFloat32(i * 52 + 24, true), h = dv.getFloat32(i * 52 + 28, true);
-      if (Math.abs(a - 3) < 1e-3 && Math.abs(h - 6) < 1e-3) bevelE = s;
-      if (Math.abs(a + 3) < 1e-3 && Math.abs(h - 6) < 1e-3) bevelW = s;
-    }
-    for (let k = 0; k < I.length; k += 3) {
-      const [a, b, c] = [V(I[k]), V(I[k + 1]), V(I[k + 2])], n = nrm(I[k]);
-      const ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-      if ((ab[1] * ac[2] - ab[2] * ac[1]) * n[0] + (ab[2] * ac[0] - ab[0] * ac[2]) * n[1] + (ab[0] * ac[1] - ab[1] * ac[0]) * n[2] > 0) bevelFacing++;
-    }
+  const bevel = readRing(ringMesh(bevelTube, 0, clipGrid(bevelTube, 0, hillside), boxOrigin));
+  const [bevelE, bevelW] = [3, -3].map((a) => bevel.verts.findLast((v) => near(v.a, a) && near(v.h, 6))?.s ?? NaN);
+  const bored = readRing(ringMesh(circleTube, 0, clipGrid(circleTube, 0, hillside), boxOrigin));
+  const boredFoot = Math.min(...bored.verts.filter((v) => near(Math.abs(v.a), Math.abs(wx))).map((v) => v.h));
+  // (5.18x's third fix, his words on 5.18x: "in locarno there is this weird 'floating' piece at the entrance") A road
+  // tunnel mapped in front of its hillside, as Solduno's: 10.5 m wide, a walkway 1 m wide and 0.25 m high either side,
+  // the ground 5 cm under its floor at its mouth and 14 cm over it at the foot of a cliff 12.4 m high, 4 m in at its left
+  // wall and 5.5 m at its right one. The tube starts there (frontOf): the ground in front is its road (`bare`; its cells
+  // carry −2 and the ground), each walkway starts a row (half a metre) short of the cliff on its side, a solid block
+  // closed all round (2 cm in from its start, the walkway lapping over it), and nothing of the tube lies further out, no
+  // floor's end at the mouth. As by its other end, the
+  // ground 2 m lower left of its middle up to a face 7.9 m in there and 3.9 m in right of it: its floor runs on out to
+  // its mouth, its end, sides and underside closed, its walkways start by the face as before.
+  const { horseshoe } = await import('../js/engine/tunnels/sections.js');
+  const hs = horseshoe({ width: 10.5, height: 7, spring: 3, walkway: 1, kerb: 0.25 });
+  const roadTube = () => new PlacedTube({ key: 'road', family: 1, length: 35, points: boxPts, sig: 's', box: null, clear: 4.5, road: true,
+    ends: [{ type: TUBE_END.PORTAL, lon: LON, lat: LAT, dirX: 0, dirY: -1 }, { type: TUBE_END.PORTAL, lon: LON, lat: LAT + 35 / my, dirX: 0, dirY: 1 }],
+    fit: [{ collar: 0, rise: 0, half: 5.25, crown: 7, side: 5.25, crossed: false, axis: boxAxis }, null], collarWidth: 0.5,
+    section: { half: hs.half, spring: hs.spring, kerb: hs.kerb, walkway: hs.walkway, low: { ...hs.low }, arch: { ...hs.arch }, points: hs.points },
+    floor: Float32Array.of(500, 500), floorStep: 35, portals: [{ key: 'p0', lift: 0, tries: 0 }, null] });
+  const roadFront = (over) => {
+    const t = roadTube(), g = clipGrid(t, 0, (lon, lat) => 500 + over((lat - LAT) * my, (lon - LON) * mx)), r = readRing(ringMesh(t, 0, g, boxOrigin)), f = g?.front ?? null;
+    const up = toEcef(LON, LAT, 1).map((v, k) => v - toEcef(LON, LAT, 0)[k]);
+    return { g, f, tris: r.tris.length, facing: r.facing, least: Math.min(...r.verts.map((v) => v.s)),
+      // Each walkway's end: its least metres in, left and right (its corners 0.25 m up, between kerb and wall).
+      walks: [-1, 1].map((side) => Math.min(...r.verts.filter((v) => near(v.h, 0.25) && side * v.a > 4.2 && side * v.a < 5.3).map((v) => v.s))),
+      end: r.tris.some((tri) => acrossFloor(tri, 4.25) && tri.every((v) => near(v.s, 0))),
+      under: r.tris.some((tri) => acrossFloor(tri, 4.25) && tri.every((v) => v.n.reduce((sum, x, k) => sum + x * up[k], 0) < -0.99)) };
+  };
+  const cliff = (d, c) => { const foot = 4.75 + (0.75 * c) / 5.25; return d >= foot ? 12.4 : -0.05 + 0.19 * Math.max(0, d / foot); };
+  const lake = (d, c) => (d >= (c < 0 ? 7.9 : 3.9) ? 12 : c < 0 ? -2 : 0.1);
+  const solduno = roadFront(cliff), lakeEnd = roadFront(lake);
+  let marks = Infinity;
+  if (solduno.g) {
+    const { ground: G, values: V, cols, rows } = solduno.g;
+    marks = 0;
+    for (let j = 0; j < cols; j++) for (let k = j; k < rows * cols && G[k] < 0.3; k += cols) marks = Math.max(marks, Math.abs(V[k] + 2 - G[k]));
   }
-  const bored = ringMesh(circleTube, 0, clipGrid(circleTube, 0, hillside), boxOrigin);
-  let boredTris = 0, boredFacing = 0, boredFoot = Infinity;
-  if (bored) {
-    const dv = new DataView(bored.vertices), I = bored.indices, V = (i) => [dv.getFloat32(i * 52, true), dv.getFloat32(i * 52 + 4, true), dv.getFloat32(i * 52 + 8, true)];
-    const nrm = (i) => [dv.getInt16(i * 52 + 12, true) / 32767, dv.getInt16(i * 52 + 14, true) / 32767, dv.getInt16(i * 52 + 16, true) / 32767];
-    boredTris = I.length / 3;
-    for (let i = 0; i < bored.vertices.byteLength / 52; i++) {
-      if (Math.abs(Math.abs(dv.getFloat32(i * 52 + 24, true)) - Math.abs(wx)) < 1e-3) boredFoot = Math.min(boredFoot, dv.getFloat32(i * 52 + 28, true));
-    }
-    for (let k = 0; k < I.length; k += 3) {
-      const [a, b, c] = [V(I[k]), V(I[k + 1]), V(I[k + 2])], n = nrm(I[k]);
-      const ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-      if ((ab[1] * ac[2] - ab[2] * ac[1]) * n[0] + (ab[2] * ac[0] - ab[0] * ac[2]) * n[1] + (ab[0] * ac[1] - ab[1] * ac[0]) * n[2] > 0) boredFacing++;
-    }
-  }
+  const frontLine = [['a road tunnel 4 to 5.5 m in front of its cliff', solduno], ['one over ground 2 m lower on its left', lakeEnd]].map(([name, r]) =>
+    `${name}: ${r.f ? `${r.f.bare ? 'the ground its road' : 'its floor runs on'}, its walkways from ${r.f.kerbs.join(' and ')} m in, a body in it from ${r.f.start} m` : 'no front'}; ` +
+    `its ends ${r.tris} triangles, ${r.facing} facing their normals, the first ${r.least.toFixed(2)} m in, the walkways' at ${r.walks.map((v) => v.toFixed(2)).join(' and ')} m, ` +
+    `${r.end ? 'a' : 'no'} floor's end at its mouth, ${r.under ? 'closed' : 'open'} underneath`).join('; ') + `; its cells in front within ${(marks * 1000).toFixed(1)} mm of −2 and the ground`;
+  if (!(solduno.f?.bare && solduno.f.kerbs.join() === '3.5,5' && solduno.f.start === 4 && solduno.tris > 0 && solduno.facing === solduno.tris && near(solduno.least, 3.52) &&
+        near(solduno.walks[0], 3.52) && near(solduno.walks[1], 5.02) && !solduno.end && !solduno.under && marks < 1e-5 &&
+        lakeEnd.f && !lakeEnd.f.bare && lakeEnd.f.kerbs.join() === '7.5,3.5' && lakeEnd.f.start === 0 && lakeEnd.tris > 0 && lakeEnd.facing === lakeEnd.tris && near(lakeEnd.least, 0) &&
+        near(lakeEnd.walks[0], 7.52) && near(lakeEnd.walks[1], 3.52) && lakeEnd.end && lakeEnd.under && grid?.front === null)) problems.push(frontLine);
   const missed = [];
   const unknown = clipGrid(boxCopy(), 0, (lon, lat) => ((lat - LAT) * my > 8 ? null : hillside(lon, lat)), (lon, lat) => missed.push([lon, lat]));
   const axisOnly = axisGrid(boxTube, 0);
@@ -2862,22 +2876,22 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   const clipLine = `a box going into a hillside 1 in 2 (and 0.3 to its east): its ground's grid ${grid ? `${grid.rows} rows from ${grid.d0} to ${lastIn} m in, ` +
     `${grid.cols} columns ${grid.cStep.toFixed(2)} m apart` : 'none'}; 4 m in over its middle 2.5 m up ${clipAt[0] ? 'left out' : 'drawn'}, 2.7 m ${clipAt[1] ? 'left out' : 'drawn'}, ` +
     `2 m east 3.1 m ${clipAt[2] ? 'left out' : 'drawn'}, 3.3 m ${clipAt[3] ? 'left out' : 'drawn'}, 20 m in ${clipAt[4] ? 'left out' : 'drawn'}; ` +
-    `its lining's end ${ringTris} triangles${ringMat ? '' : ' (not all concrete)'}, ${ringFacing} facing their normals, the roof's corners ${cornerE.toFixed(2)} and ${cornerW.toFixed(2)} m in, ` +
+    `its lining's end ${ringTris} triangles${ringMat ? '' : ' (not all concrete)'}, ${ring.facing} facing their normals, the roof's corners ${cornerE.toFixed(2)} and ${cornerW.toFixed(2)} m in, ` +
     `the east one's outer side to ${outerE.toFixed(2)} m, ${inner} inner corners past the mouth (${offCut} off the cut), its feet down to ${footE.toFixed(2)} and ${footW.toFixed(2)} m, ` +
     `${floorEnd ? 'the floor\'s end under the mouth' : 'no floor\'s end'}; flat ground 9 m up past a 2 m face: roof ${roofAt(3).toFixed(2)} there (pushed ${pushAt(3).toFixed(2)} m), ` +
     `${roofAt(2.5).toFixed(2)} half a metre on from its top, ${roofAt(0.5).toFixed(2)} on the face (pushed ${pushAt(0.5).toFixed(2)} m); ground about a roof's height, every other column 0.24 m higher: ` +
-    `roof ${wavyRoof.toFixed(2)} at most, the cut stepping ${wavyStep.toFixed(3)} m between columns at most; a bored tube ${csWide.toFixed(2)} times as wide: its ring ${boredTris} triangles, ` +
-    `${boredFacing} facing their normals, its feet down to ${boredFoot.toFixed(2)} m; ending on a plane rising 1 in 1: its roof's corners ${bevelE.toFixed(2)} and ` +
-    `${bevelW.toFixed(2)} m in, ${bevelFacing} of ${bevelTris} faces turned towards their normals; ` +
+    `roof ${wavyRoof.toFixed(2)} at most, the cut stepping ${wavyStep.toFixed(3)} m between columns at most; a bored tube ${csWide.toFixed(2)} times as wide: its ring ${bored.tris.length} triangles, ` +
+    `${bored.facing} facing their normals, its feet down to ${boredFoot.toFixed(2)} m; ending on a plane rising 1 in 1: its roof's corners ${bevelE.toFixed(2)} and ` +
+    `${bevelW.toFixed(2)} m in, ${bevel.facing} of ${bevel.tris.length} faces turned towards their normals; ` +
     `ground not known 8 m in: ${unknown ? 'a grid' : 'none'} (${missed.length} tile asked for); from its axis till then ${axisOnly ? `${axisOnly.rows} rows` : 'none'}; ` +
     `run: ${first ? 'made' : 'none'}, ${kept ? 'kept' : 'made again'} with the same ground, ${again ? 'made again' : 'kept'} once it changed`;
   if (!(grid && grid.rows === 37 && grid.d0 === -0.5 && Math.abs(lastIn - 17.5) < 1e-9 && grid.cols === 11 && Math.abs(grid.cStep - 0.7) < 1e-9 &&
         Math.abs(grid.ground[0] - (-0.25 - 0.3 * 3.5)) < 0.01 && grid.values[0] === -1 && clipAt.join() === 'false,true,false,true,false' &&
-        ringTris > 0 && ringMat && ringFacing === ringTris && Math.abs(cornerE - 9) < 0.05 && Math.abs(cornerW - 12.6) < 0.05 && Math.abs(outerE - 11.36) < 0.1 &&
+        ringTris > 0 && ringMat && ring.facing === ringTris && Math.abs(cornerE - 9) < 0.05 && Math.abs(cornerW - 12.6) < 0.05 && Math.abs(outerE - 11.36) < 0.1 &&
         inner >= 60 && offCut === 0 && Math.abs(footE + 0.5) < 1e-3 && Math.abs(footW + 0.5) < 1e-3 && floorEnd &&
         roofAt(3) === 1 && Math.abs(pushAt(3) + 0.1) < 1e-4 && roofAt(2.5) === 0 && roofAt(0.5) === 0 && pushAt(0.5) >= 0.5 - 1e-6 &&
-        wavyGrid && wavyRoof < 0.5 && wavyStep < 0.13 && boredTris > 0 && boredFacing === boredTris && Math.abs(boredFoot + 0.5) < 1e-3 &&
-        Math.abs(bevelE - 4.4) < 0.05 && Math.abs(bevelW - 4.4) < 0.05 && bevelTris > 0 && bevelFacing === bevelTris &&
+        wavyGrid && wavyRoof < 0.5 && wavyStep < 0.13 && bored.tris.length > 0 && bored.facing === bored.tris.length && Math.abs(boredFoot + 0.5) < 1e-3 &&
+        Math.abs(bevelE - 4.4) < 0.05 && Math.abs(bevelW - 4.4) < 0.05 && bevel.tris.length > 0 && bevel.facing === bevel.tris.length &&
         unknown === null && missed.length === 1 && axisOnly?.rows === 25 && axisOnly.cols === 2 && axisOnly.coarse && ringMesh(boxTube, 0, axisOnly, boxOrigin) === null &&
         first && !first.coarse && kept && again && !wanted.length)) problems.push(clipLine);
   // (5.18m) A portal's first piece runs a metre in the way the mesh's first ring faces (its line's first stretch), so
@@ -2951,21 +2965,30 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
     // over it), the one before from under the floor, ending exactly at the mouth (5.18v's fix: running on a quarter
     // metre into the piece past it, it cut a slot there across the open track); the terrain's pieces carry the tube's
     // headroom.
-    const { cutsInFrame, STRIP_FROM } = await import('../js/engine/tunnels/cuts.js');
+    const { cutsInFrame, addFronts, STRIP_FROM } = await import('../js/engine/tunnels/cuts.js');
+    const { outlineAt } = await import('../js/engine/tunnels/sections.js');
     const { enuBasis: enu, geodeticToEcef: g2e } = await import('../js/core/math.js');
     const fe = new Float64Array(3), fn = new Float64Array(3), fu = new Float64Array(3);
     enu(LON, LAT + 40 / my, fe, fn, fu);
     c.clear = 4;
-    const tp = cutsInFrame([c], { origin: g2e(LON, LAT + 40 / my, 500), east: fe, north: fn, up: fu }, [-100, -100, -50], [200, 200, 100], true, []);
+    const pieces = () => cutsInFrame([c], { origin: g2e(LON, LAT + 40 / my, 500), east: fe, north: fn, up: fu }, [-100, -100, -50], [200, 200, 100], true, []);
+    const tp = pieces();
+    // (5.18x's third fix) The ground in front of a road tunnel's hillside (addFronts): one piece more, from its mouth 3 m
+    // out of its portal to 16 m in from there, as wide as its walls, its markings' metres along it 11 to 27 under 0 (54,
+    // three of their repeats, less than the tube's own), the metres in from its mouth, the floor's half-width and, its
+    // road both ways, −4.
+    addFronts(c, [null, { ways: 2, length: 40, collar: 3 }]);
+    const fp = pieces().slice(tp.length), o1 = outlineAt(sec, 1);
+    const frontPiece = fp.length === CUT_FLOATS ? [fp[1], fp[5], fp[9], fp[13], fp[11], fp[15], fp[18]].map((v) => Math.round(v * 100) / 100).join() : `${fp.length / CUT_FLOATS} pieces`;
     const np = tp.length / CUT_FLOATS, lastPiece = tp.slice((np - 1) * CUT_FLOATS), beforeLast = tp.slice((np - 2) * CUT_FLOATS, (np - 1) * CUT_FLOATS);
     collarLine = `a tube running on 3 m out of its portal: the terrain's bore to ${terrainOut.toFixed(2)} m out (${terrainUp.toFixed(2)} m up), what is built to ${lastOut.toFixed(2)} m; ` +
       `the mouth ${mouthOut.toFixed(2)} m out, the piece past it cutting from ${lastPiece[16]} m over the floor (the one before from ${beforeLast[16]}, ` +
-      `${beforeLast[12] < 0 ? 'ending at the mouth' : 'running on past the mouth'}), the headroom ${lastPiece[18]} m`;
+      `${beforeLast[12] < 0 ? 'ending at the mouth' : 'running on past the mouth'}), the headroom ${lastPiece[18]} m; a road tunnel's ground in front: ${frontPiece}`;
     if (!(c.flags[c.count - 1] & 2) || c.flags[c.count - 2] & 2 || Math.abs(terrainOut - 3.4) > 0.01 || Math.abs(terrainUp - 0.068) > 0.005 || Math.abs(lastOut - 4) > 0.01 ||
         Math.abs(mouthOut - 3) > 0.01 || Math.abs(lastPiece[16] - STRIP_FROM) > 1e-6 || Math.abs(lastPiece[17] - STRIP_FROM) > 1e-6 || beforeLast[16] !== 0 || !(beforeLast[12] < 0) ||
-        lastPiece[18] !== 4) problems.push(collarLine);
+        lastPiece[18] !== 4 || frontPiece !== '3,-13,-11,-27,0,-16,-4' || Math.abs(fp[3] - o1.half) > 0.02 || Math.abs(fp[16] - o1.inner) > 0.02) problems.push(collarLine);
   }
-  console.log(`tubes meeting: ${pairs.join(', ')} (opening into: ${meetMains}); pieces main ${sMain.length / CUT_FLOATS}, branch ${sBranch.length / CUT_FLOATS}, side by side ${sA.length / CUT_FLOATS}/${sB.length / CUT_FLOATS}; ${joinLine}; ${clipLine}; ${endLine}; ${faceLine}; ${collarLine} — ${problems.length ? `WRONG: ${problems.join('; ')}` : 'as built'}`);
+  console.log(`tubes meeting: ${pairs.join(', ')} (opening into: ${meetMains}); pieces main ${sMain.length / CUT_FLOATS}, branch ${sBranch.length / CUT_FLOATS}, side by side ${sA.length / CUT_FLOATS}/${sB.length / CUT_FLOATS}; ${joinLine}; ${clipLine}; ${frontLine}; ${endLine}; ${faceLine}; ${collarLine} — ${problems.length ? `WRONG: ${problems.join('; ')}` : 'as built'}`);
   if (problems.length) process.exitCode = 1;
 }
 

@@ -195,6 +195,56 @@ export function addAprons(cut, aprons, sec) {
   return cut;
 }
 
+/* The ground in front of a road tunnel (addFronts): metres in from its mouth it is looked for at most (clips.js frontOf
+ * starts its walkways before that); how high over the floor its pieces reach; their kerb field less their ways
+ * (terrain.wgsl tells them by it); the metres along after which its markings repeat (vector.wgsl vtRoadMarks). */
+export const FRONT_IN = 16;
+const FRONT_TOP = 0.6, FRONT_KIND = -2, FRONT_REPEAT = 18;
+
+/**
+ * The ground in front of where a road tunnel's hillside starts, which stays (5.18x's third fix, his words on 5.18x: "in
+ * locarno there is this weird 'floating' piece at the entrance": the terrain was cut from the portal as mapped in, 4 to
+ * 5.5 m in front of the cliff at Solduno, and the tube's floor and kerbs lay there instead): pieces of the terrain's
+ * slot along the bore from its mouth FRONT_IN in (half its tube at most), as wide as its walls. Pixel by pixel
+ * terrain.wgsl keeps there what lies at the floor's height, drawn as the road, and under the kerbs' top beside it: only
+ * ground with nothing over it (it is one surface) ever does. A piece's outline fields carry what that road is drawn
+ * from: archY the metres along the tube (whole FRONT_REPEATs less, under 0), archH the metres in from the mouth (under
+ * 0 too: how far a piece reaches up is reckoned from the two, cutsReach), its kerb field FRONT_KIND less the road's
+ * ways, its lowR field the walkways' height. Kept on the cut (`fronts`).
+ * @param cut     boreCut's answer
+ * @param fronts  per end null (no road tunnel's portal) or { ways (1 or 2), length (the tube's), collar (metres it runs on
+ *                out of the portal) }
+ */
+export function addFronts(cut, fronts) {
+  const D = CUT_DOUBLES, p = cut.points;
+  cut.fronts = [];
+  fronts.forEach((q, e) => {
+    if (!q) return;
+    const step = e ? -1 : 1, to = Math.min(FRONT_IN, q.collar + q.length / 2), most = e ? q.length + q.collar : to - q.collar;
+    const shift = FRONT_REPEAT * Math.ceil((most + 1) / FRONT_REPEAT), out = [];
+    // The point `f` of the way from point o to point i, d metres in from the mouth.
+    const put = (o, i, f, d) => {
+      const at = (k) => p[o * D + k] + (p[i * D + k] - p[o * D + k]) * f;
+      out.push(at(0), at(1), at(2), at(3), FRONT_TOP, (e ? q.length + q.collar - d : d - q.collar) - shift, 0, -d, at(8));
+    };
+    // From the mouth in (past the points out in front of it).
+    let i = e ? cut.count - 1 : 0, d = 0;
+    while (i >= 0 && i < cut.count && cut.flags[i] & (FLAG_BEYOND | FLAG_MOUTH)) i += step;
+    if (i < 0 || i >= cut.count) return;
+    put(i, i, 0, 0);
+    for (let o = i; d < to - 0.01 && o + step >= 0 && o + step < cut.count; o += step) {
+      const j = o + step, l = Math.hypot(p[j * D] - p[o * D], p[j * D + 1] - p[o * D + 1], p[j * D + 2] - p[o * D + 2]);
+      if (!(l > 1e-6)) continue;
+      const f = Math.min(1, (to - d) / l);
+      d += l * f;
+      put(o, j, f, d);
+    }
+    const chain = thin(out, new Uint8Array(out.length / D)), count = chain.points.length / D;
+    if (count >= 2) cut.fronts.push({ points: Float64Array.from(chain.points), count, kerb: FRONT_KIND - q.ways, lowR: cut.kerb });
+  });
+  return cut;
+}
+
 /* A bore's points without those it runs straight through (5.17k): a point goes where it lies within MERGE_OFF of the
  * line between the points kept either side of it (5 cm: the terrain is cut within that of the bore), its outline within
  * MERGE_OUT of that line's, with the same flags as
@@ -310,8 +360,8 @@ export function cutsInFrame(cuts, frame, lo, size, terrain, out = []) {
       const endB = terrain && (i === last || (!stripAt(i) && stripAt(i + 1)));
       pushPiece(out, cut, pa, pb, a, b, endA, endB, false, terrain ? cut.clear ?? 0 : cut.kerb, strip);
     }
-    // Its open approaches' floors (the terrain's only).
-    for (const ap of terrain ? cut.aprons ?? [] : []) {
+    // Its open approaches' floors and the ground in front of a road tunnel's (the terrain's only).
+    for (const ap of terrain ? [...(cut.aprons ?? []), ...(cut.fronts ?? [])] : []) {
       const q = ap.points;
       for (let i = 1; i < ap.count; i++) {
         const pa = (i - 1) * CUT_DOUBLES, pb = i * CUT_DOUBLES;

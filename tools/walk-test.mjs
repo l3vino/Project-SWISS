@@ -613,5 +613,23 @@ const tunnel = (high) => (lon, lat, feet) => {
     `${room(10).toFixed(2)} m 10 m in, ${room(30).toFixed(2)} m 30 m in`);
 }
 
+{
+  // A road tunnel whose hillside starts in front of its portal as mapped (5.18x's third fix: clips.js frontOf, as at
+  // Solduno): up to its foot the ground is the road, no bore (its walls hold nobody there); past it the floor; a walkway
+  // where each starts, not before. What is built is still cut away from its mouth on (roomAt).
+  const M_LAT = 111195, mLon = 111320 * Math.cos(LAT * DEG), points = Float64Array.of(LON, LAT, 0, 0, 0, LON, LAT + 200 / M_LAT, 200, 0, 0);
+  const query = new TubeQuery(), end = { collar: 0, rise: 0 };
+  query.tubes = [new PlacedTube({
+    key: 'front', family: 1, length: 200, points, sig: '', collarWidth: 0, portals: [null, null], fit: [end, end], clips: [{ front: { bare: true, kerbs: [3.5, 5], start: 4 } }, null],
+    ends: [{ type: 1, lon: LON, lat: LAT, dirX: 0, dirY: -1 }, { type: 1, lon: LON, lat: LAT + 200 / M_LAT, dirX: 0, dirY: 1 }],
+    box: [LON - 0.001, LAT - 0.001, LON + 0.001, LAT + 0.003], floor: Float32Array.of(GROUND, GROUND), floorStep: 200,
+    section: { half: 5.25, spring: 3, low: { top: 3, half: 5.25 }, arch: { r: 4, y: 3 }, ceiling: 0, kerb: 0.25, walkway: 1 },
+  })];
+  const at = (s, a) => { const b = query.boreAt(LON + a / mLon, LAT + s / M_LAT, GROUND); return b ? (b.ground - GROUND).toFixed(2) : 'none'; };
+  const found = [at(3, 0), at(4.3, 0), at(4.3, -4.8), at(4.3, 4.8), at(6, 4.8), at(199, 4.8)].join(' ');
+  report('a road tunnel starts at its hillside\'s foot', found === 'none 0.00 0.25 0.00 0.25 0.25' && query.roomAt(LON, LAT + 1 / M_LAT, GROUND),
+    `the floor 3 m in, 4.3 m in, there on its left, on its right, 6 m in on its right, by its other end: ${found} m up`);
+}
+
 console.log(failures ? `${failures} FAILED` : 'all passed');
 process.exitCode = failures ? 1 : 0;

@@ -168,7 +168,7 @@ fn fs(in : VSOut, @builtin(front_facing) front : bool) -> @location(0) vec4f {
   let facet = facetOf(in.world);
   var seen = in;
   if (!front) { seen.normal = -in.normal; }
-  return shade(seen, dmx, dmy, !front, facet, false);
+  return shade(seen, dmx, dmy, !front, facet, noBore());
 }
 
 // How lit the ground met from beneath is: half lit, as by a tunnel's mouth (fsPortal, fsCut); set lower for the
@@ -189,7 +189,7 @@ fn fsMasked(in : VSOut, @builtin(front_facing) front : bool) -> @location(0) vec
   if (((in.mask >> quarter) & 1u) != 0u) { discard; }
   var seen = in;
   if (!front) { seen.normal = -in.normal; }
-  return shade(seen, dmx, dmy, !front, facet, false);
+  return shade(seen, dmx, dmy, !front, facet, noBore());
 }
 
 // The ground over a tunnel's tube that stays as its roof (5.18u: a tube is the air through the hill, his words on
@@ -252,7 +252,7 @@ fn fsPortal(in : VSOut, @builtin(front_facing) front : bool) -> @location(0) vec
   if (((in.mask >> 9u) & 1u) != 0u && inPortal(tile.portals[1], in.world, gentle)) { discard; }
   var seen = in;
   if (!front) { seen.normal = -in.normal; }
-  return shade(seen, dmx, dmy, !front, facet, false);
+  return shade(seen, dmx, dmy, !front, facet, noBore());
 }
 
 // Whether a point of the ground is inside a tunnel's bore (the slot's pieces): within its walls up to their top,
@@ -267,16 +267,63 @@ fn fsPortal(in : VSOut, @builtin(front_facing) front : bool) -> @location(0) vec
 // mouth cuts from its low.x over the floor (cuts.js STRIP_FROM, 5.18v; the terrain's other pieces carry 0 there: from
 // FLOOR_UNDER under it), so the ground the way runs on stays between the mouth and the way out; and for the open track
 // (`track`: track.wgsl) it is no part of the bore, which it runs on up to the tube's own.
+//
+// In front of where a road tunnel's hillside starts (5.18x's third fix, his words on 5.18x: "in locarno there is this
+// weird 'floating' piece at the entrance": Solduno's portal is mapped 4 to 5.5 m in front of the cliff, and from there
+// on its floor and kerbs lay on the road, the ground under them cut away) the ground stays (cuts.js addFronts: pieces
+// with a kerb of −3 or −4 along the bore from its mouth in): across its floor what lies under the floor, and what lies
+// gently up to FRONT_LEVEL over it, as the road (BORE_ROAD: the photo shows what stands over the real one there), and
+// beside it what lies under its kerbs' top. The tube starts where the ground rises over that (clips.js, from the ground
+// as drawn: the same ground).
 const FLOOR_UNDER : f32 = 0.3;
 const APRON_TOP : f32 = 0.6;
 const APRON_RGB : vec3f = vec3f(0.16, 0.15, 0.13);   // ballast, a road's shoulder
-fn inBore(rel : vec3f, gentle : bool, track : bool) -> u32 {
+const FRONT_LEVEL : f32 = 0.3;                       // clips.js, fit.js FACE_LEVEL
+const FRONT_EDGE : f32 = 0.05;                       // metres past the road's edge it is drawn, fading out
+const BORE_NONE  : u32 = 0u;
+const BORE_CUT   : u32 = 1u;   // inside a bore: left out
+const BORE_APRON : u32 = 2u;   // the floor of a railway's open approach
+const BORE_ROAD  : u32 = 3u;   // the road in front of a road tunnel
+struct Bore {
+  what : u32,
+  ways : u32,     // BORE_ROAD: the road's ways, 1 or 2
+  road : vec4f,   // and the point on it: metres from its middle (right of `way`), along it (as its tube's), in from the
+                  // tube's mouth, half its width
+  way  : vec2f,   // the way in, east and north
+};
+fn inBore(rel : vec3f, gentle : bool, track : bool) -> Bore {
+  var out : Bore;
   let q = slotPoint(rel);
-  if (q.w == 0.0) { return 0u; }
+  if (q.w == 0.0) { return out; }
   let last = min(cutSlot.count, CUT_MOST);
-  var found = 0u;
+  var found = BORE_NONE;
+  var stays = false;
   for (var i = 0u; i < last; i++) {
     var c = cutSlot.list[i];
+    if (c.low.z < -1.5) {
+      // The ground in front of a road tunnel: along the piece (as cutAt: on into the next one at a bend), across it
+      // and over its floor.
+      let ab = c.b.xy - c.a.xy;
+      let len = max(length(ab), 1e-3);
+      let way = ab / len;
+      let at = q.xy - c.a.xy;
+      let along = dot(at, way);
+      let t = clamp(along / len, 0.0, 1.0);
+      let x = dot(at, vec2f(way.y, -way.x));
+      let h = q.z - mix(c.a.z, c.b.z, t);
+      let inner = mix(c.low.x, c.low.y, t);
+      let within = !track && along >= select(-0.25, 0.0, c.outA.x < 0.0) && along <= len + select(0.25, 0.0, c.outB.x < 0.0) &&
+        abs(x) <= mix(c.halfA, c.halfB, t) + 0.02;
+      let level = h < 0.02 || (gentle && h <= FRONT_LEVEL);
+      stays = stays || (within && select(h <= max(c.low.w, 0.02), level, abs(x) <= inner));
+      if (within && abs(x) <= inner + FRONT_EDGE && abs(h) <= FRONT_LEVEL) {
+        out.what = BORE_ROAD;
+        out.ways = u32(round(-2.0 - c.low.z));
+        out.road = vec4f(x, mix(c.outA.y, c.outB.y, t), -mix(c.outA.w, c.outB.w, t), inner);
+        out.way = way;
+      }
+      continue;
+    }
     let apron = c.low.z < 0.0;
     let clear = max(c.low.z, 0.0);
     let strip = !apron && c.low.x > 0.0;
@@ -287,10 +334,11 @@ fn inBore(rel : vec3f, gentle : bool, track : bool) -> u32 {
     let r = cutAt(c, q.xyz, select(0.02, 0.0, apron), 1.0, true);
     // (No early way out of the loop: one count of steps for every pixel.)
     let inside = r.y > 0.0 && !(strip && track);
-    if (inside && !apron && r.x >= lowest && !roofOver(r.x, clear, gentle)) { found = 1u; }
-    if (inside && apron && r.x >= -APRON_TOP && found == 0u) { found = 2u; }
+    if (inside && !apron && r.x >= lowest && !roofOver(r.x, clear, gentle)) { found = BORE_CUT; }
+    if (inside && apron && r.x >= -APRON_TOP && found == BORE_NONE) { found = BORE_APRON; }
   }
-  return found;
+  if (!(stays && out.what == BORE_ROAD)) { out.what = select(found, BORE_NONE, stays); }
+  return out;
 }
 
 // For a tile a tunnel's bore reaches (5.17k): the ground inside the bore is left out, all along it, so the tunnel
@@ -305,20 +353,23 @@ fn fsCut(in : VSOut, @builtin(front_facing) front : bool) -> @location(0) vec4f 
   let quarter = select(0u, 1u, in.uv.x >= 0.5) | select(0u, 2u, in.uv.y >= 0.5);
   if (((in.mask >> quarter) & 1u) != 0u) { discard; }
   let bore = inBore(in.rel, gentle, false);
-  if (bore == 1u) { discard; }
+  if (bore.what == BORE_CUT) { discard; }
   var seen = in;
   if (!front) { seen.normal = -in.normal; }
-  return shade(seen, dmx, dmy, !front, facet, bore == 2u);
+  return shade(seen, dmx, dmy, !front, facet, bore);
 }
+
+// The ground where no bore reaches (fs, fsMasked, fsPortal).
+fn noBore() -> Bore { var out : Bore; return out; }
 
 // The triangle's own normal (unnormalised, either way round), from how the position changes across the pixel.
 fn facetOf(world : vec3f) -> vec3f {
   return cross(dpdx(world), dpdy(world));
 }
 
-// `under`: the ground met from beneath (fsPortal, fsCut). `facet`: facetOf, its triangle's own normal. `apron`: the
-// floor of an open approach in front of a tunnel's tube (fsCut, inBore).
-fn shade(in : VSOut, dmx : vec2f, dmy : vec2f, under : bool, facet : vec3f, apron : bool) -> vec4f {
+// `under`: the ground met from beneath (fsPortal, fsCut). `facet`: facetOf, its triangle's own normal. `bore`: where it
+// lies against the tunnels' bores (fsCut, inBore): the floor of an open approach in front of a tube, the road there.
+fn shade(in : VSOut, dmx : vec2f, dmy : vec2f, under : bool, facet : vec3f, bore : Bore) -> vec4f {
   let photo = sampleImagery(in.merc, dmx, dmy);
 
   let n = normalize(in.normal);
@@ -343,7 +394,20 @@ fn shade(in : VSOut, dmx : vec2f, dmy : vec2f, under : bool, facet : vec3f, apro
     // The earth beside a tunnel's mouth, from inside it: rock, half lit (deep in a tunnel, hardly: UNDER_LIGHT).
     albedo = faceLook(in.merc, in.height, n, vec4f(0.0), 1.0);
     light = modelledLight(up) * UNDER_LIGHT;
-  } else if (apron) {
+  } else if (bore.what == BORE_ROAD) {
+    // The road in front of a road tunnel (vector.wgsl vtFrontRoad), fading in from the photo's at the tube's mouth.
+    let mpr = vtMetresPerRef();
+    let dx = vec2f(dmx.x, -dmx.y) * mpr;
+    let dy = vec2f(dmy.x, -dmy.y) * mpr;
+    let right = vec2f(bore.way.y, -bore.way.x);
+    let fa = max(abs(dot(dx, right)) + abs(dot(dy, right)), 1e-3);
+    let fw = max(abs(dot(dx, bore.way)) + abs(dot(dy, bore.way)), 1e-3);
+    let paint = vtRoadMarks(bore.road.x, bore.road.y, bore.road.w, bore.ways, fa, fw);
+    let road = vtFrontRoad(in.merc, -bore.way * (bore.road.z + VT_FRONT_AHEAD) - right * bore.road.x, paint, max(fa, fw));
+    let cover = saturate((bore.road.w - abs(bore.road.x)) / fa + 0.5) * smoothstep(0.0, 0.6, bore.road.z);
+    albedo = mix(mix(groundColour(in.height, slope), photo.colour, photo.found), road.rgb, cover);
+    light = mix(modelled, photoLight(n), mix(photo.found, road.w, cover));
+  } else if (bore.what == BORE_APRON) {
     // The open approach in front of a tube (5.17n): the photo there shows the hillside over the real portal; its floor
     // as the tube's, ballast, the tunnel's own roads and tracks on it (vector.wgsl, as in the tube).
     let grain = vtNoise(in.merc * 1.5 + vec2f(1024.0), 65536u) - 0.5;

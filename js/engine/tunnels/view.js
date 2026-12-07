@@ -200,7 +200,8 @@ export class TunnelView {
    * The tunnels for the probe: the thread's report of its tubes (tunnels.js report), with what only this thread
    * knows: whether the camera is in its mesh, what of it near each portal stands over the ground as drawn (clips.js:
    * the grid's rows, columns and reach, whether it is the fit's coarse one, how many of its places stand under the
-   * vault and how many are its roof) and its lining's ends (their triangles); the portals; the bore the camera is in.
+   * vault and how many are its roof, where a road tunnel starts) and its lining's ends (their triangles); the portals;
+   * the bore the camera is in.
    * @param camera    { lon, lat, height }
    */
   async report(camera) {
@@ -215,7 +216,8 @@ export class TunnelView {
       t.clips = m ? (m.tube.clips ?? [null, null]).map((g, e) => g && {
         rows: g.rows, cols: g.cols, from: r2(g.d0), to: r2(g.d0 + (g.rows - 1) * g.step), coarse: Boolean(g.coarse),
         open: g.ground.reduce((n, v) => n + (v < (m.tube.fit[e]?.crown ?? 0) ? 1 : 0), 0),
-        roof: g.roof ? g.roof.reduce((n, v) => n + (v >= 0.5 ? 1 : 0), 0) : 0 }) : null;
+        roof: g.roof ? g.roof.reduce((n, v) => n + (v >= 0.5 ? 1 : 0), 0) : 0,
+        front: g.front ? { bare: g.front.bare, kerbs: g.front.kerbs.map(r2), start: r2(g.front.start) } : null }) : null;
       // (Its lining's ends round its mouths: their triangles, 5.18v.)
       t.rings = m ? (m.tube.rings ?? [null, null]).map((r) => (r ? r.indexCount / 3 : 0)) : null;
     }

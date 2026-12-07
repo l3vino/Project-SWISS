@@ -93,9 +93,13 @@ struct Tube {
   crown      : f32,     // metres up its vault's crown is, one line's section (the bore lifts it as it does the lamps)
   // Per portal (5.18u, tunnels/clips.js): its grid of the ground as drawn over the floor: its first row's metres in from
   // the portal (out of it negative), metres between rows, its first column's metres right of the bore's middle, metres
-  // between columns (clipA); its rows, its columns, where its values start in clipGround, whether it has one (clipB).
+  // between columns (clipA); its rows, its columns, where its values start in clipGround, what it is (clipB): 0 none, 1 a
+  // grid, 2 a road tunnel's with its front marked (CLIP_FRONT), 3 one whose floor is left out over lower ground there.
   clipA      : array<vec4f, 2>,
   clipB      : array<vec4f, 2>,
+  // Metres in from each portal its sides start, its walkways' ends there (a road tunnel's: clips.js frontOf): its first
+  // end's left and right one (as the tube runs), its last end's.
+  kerbs      : vec4f,
 };
 
 @group(1) @binding(0) var<uniform> tube : Tube;
@@ -151,7 +155,7 @@ const T_CONCRETE : vec3f = vec3f(0.30, 0.29, 0.27);
 const T_BALLAST  : vec3f = vec3f(0.16, 0.15, 0.13);
 const T_GRIME    : vec3f = vec3f(0.10, 0.095, 0.085);  // road spray
 const T_RUST     : vec3f = vec3f(0.13, 0.075, 0.045);  // brake dust
-const T_PAINT    : vec3f = vec3f(0.70, 0.70, 0.68);    // road markings
+const T_PAINT    : vec3f = VT_PAINT_RGB;               // road markings
 const T_NICHE    : vec3f = vec3f(0.06, 0.06, 0.06);
 const T_ORANGE   : vec3f = vec3f(0.80, 0.20, 0.03);    // an SOS niche's door
 const T_DOOR     : vec3f = vec3f(0.22, 0.24, 0.23);
@@ -335,32 +339,36 @@ fn tDrains(p : TPx, c : vec3f) -> vec3f {
   return c * (1.0 - 0.7 * vtBand(abs(p.x) - (p.floorHalf - 0.08), 0.02, p.fa));
 }
 
-// The road's markings along the tube (5.17p, his words on 5.17o: "make turns and lines smooth", "lanes are messed up
-// and conjunctions too": 5.17o drew them from the data's own lines, which kink at their points and cross where two
-// lines meet; the tube's line is smoothed and its rings follow its curves): edge lines 0.4 m in from the kerbs, a
-// solid line on its middle where it is 6 m wide or more both ways (no overtaking in a tunnel with traffic both ways),
-// one way (the data's oneway) its lanes of 3.5 m or more dashed apart, 6 m lines 12 m apart where 8 m wide or more,
-// else 3 m 6 m apart; 15 cm wide. None where the floor runs on inside another tube (tNoMarks: a junction).
+// The road's markings along the tube (vector.wgsl vtRoadMarks). None where the floor runs on inside another tube
+// (tNoMarks: a junction).
 var<private> tNoMarks : bool;
 
+fn tMarks(p : TPx) -> f32 {
+  return select(vtRoadMarks(p.x, p.s, p.floorHalf, tube.ways, p.fa, p.fw), 0.0, tNoMarks);
+}
+
 fn tRoadMarks(p : TPx, c : vec3f, grain : f32) -> vec3f {
-  if (tNoMarks) { return c; }
-  let lw = 0.075;
-  let width = 2.0 * p.floorHalf;
-  var paint = vtBand(abs(p.x) - (p.floorHalf - 0.4), lw, p.fa);
-  if (tube.ways == 2u) {
-    if (width >= 6.0) { paint = max(paint, vtBand(p.x, lw, p.fa)); }
-  } else {
-    let usable = width - 0.8;
-    let lanes = max(1.0, floor(usable / 3.5));
-    let lane = usable / lanes;
-    let rel = p.x + p.floorHalf - 0.4;
-    let k = round(rel / lane);
-    let dash = select(3.0, 6.0, width >= 8.0);
-    let on = vtBand(fract(p.s / (3.0 * dash)) * 3.0 * dash - 0.5 * dash, 0.5 * dash, p.fw);
-    paint = max(paint, select(0.0, 1.0, k >= 1.0 && k <= lanes - 1.0) * vtBand(rel - k * lane, lw, p.fa) * on);
-  }
-  return mix(c, T_PAINT * (0.85 + 0.25 * grain), paint);
+  return mix(c, T_PAINT * (0.85 + 0.25 * grain), tMarks(p));
+}
+
+// How far a pixel of a road tunnel's floor or kerbs looks as in the open (tOverGround, from its portal's grid): 1 in
+// front of where its hillside starts, 0 in the tube, but for its floor, which runs on as the road in front does:
+// T_ROAD_SHADE of it at the hillside's foot, in its shade, fading out over T_ROAD_IN metres inwards (a third of it left
+// there), so no edge stands between the bright road and the dark floor. And the metres in from its mouth there.
+var<private> tOpen : f32;
+var<private> tOpenIn : f32;
+const T_ROAD_SHADE : f32 = 0.65;
+const T_ROAD_IN : f32 = 5.0;
+
+// Its colour there, lit: the floor as the road on the ground beside it (terrain.wgsl BORE_ROAD, vtFrontRoad), the kerbs
+// as the concrete round the mouth.
+fn tFront(in : VSOut, p : TPx, n : vec3f, albedo : vec3f) -> vec3f {
+  if (in.material != T_FLOOR) { return albedo * tOpenLight(n, in.world); }
+  let way = normalize(in.way);
+  let out = select(way, -way, in.along - tube.portals.x < tube.portals.y - in.along);
+  let ahead = out * (tOpenIn + VT_FRONT_AHEAD) - normalize(cross(way, localUp(in.world))) * p.x;
+  let road = vtFrontRoad(in.merc, vec2f(dot(ahead, frame.east), dot(ahead, frame.north)), tMarks(p), max(p.fa, p.fw));
+  return road.rgb * mix(modelledLight(n), photoLight(n), road.w);
 }
 
 // ---- railways ----
@@ -677,27 +685,49 @@ fn fs(in : VSOut) -> @location(0) vec4f {
 // fans) goes where the vault over it goes: it is tested at the crown, not at its own height (5.18w: where the Ceneri base
 // tunnel's north portal ends on its steep bevel, the conductor rails ran on a metre past the vault cut over them, beams
 // hanging in the open; the vault right over one is lower than the crown, so it stands a little further out than they).
+// A road tunnel starts where its hillside does (5.18x's third fix: clips.js frontOf): in front of it (the grid's cells
+// there carry CLIP_FRONT and the ground over the floor) its walkways are left out up to where each starts, `kerbs`, and
+// where the ground in front is the road all across (clipB 3), its floor wherever that ground lies under it (over it the
+// floor runs on beneath, so no gap shows from inside at the ground's edge).
 const CLIP_SLACK : f32 = 0.1;
+const CLIP_FRONT : f32 = -2.0;
+const CLIP_OUT : f32 = 0.5;     // metres out of its mouth a portal's grid starts (clips.js)
 
 fn tOverGround(in : VSOut) -> bool {
   let m = in.material;
-  if (m == T_FLOOR || m == T_BED || m == T_RAIL || m == T_WALKWAY || m == T_COLLAR) { return false; }
+  tOpen = 0.0;
+  if (m == T_BED || m == T_RAIL || m == T_COLLAR) { return false; }
   let d0 = in.along - tube.portals.x;
   let d1 = tube.portals.y - in.along;
   let e = select(0u, 1u, d1 < d0);
   let a = tube.clipA[e];
   let b = tube.clipB[e];
-  if (b.w < 0.5) { return false; }
-  let r = (select(d0, d1, e == 1u) - a.x) / a.y;
+  let way = m == T_FLOOR || m == T_WALKWAY;
+  if (b.w < 0.5 || (way && b.w < 1.5)) { return false; }
+  let d = select(d0, d1, e == 1u);
+  let x = in.ah.x - in.bore.x;
+  if (way) { tOpenIn = d - a.x - CLIP_OUT; }
+  if (m == T_FLOOR) {
+    // Metres in from the hillside's foot (a row past where the sides start, straight from one to the other); none of it
+    // left half-way through a short tube, where the other portal's road begins.
+    let foot = mix(tube.kerbs[2u * e], tube.kerbs[2u * e + 1u], saturate(0.5 - 0.5 * x / a.z)) + a.y;
+    tOpen = T_ROAD_SHADE * exp(-max(d - foot, 0.0) / T_ROAD_IN) * min(0.25 * abs(d1 - d0), 1.0);
+  }
+  let r = (d - a.x) / a.y;
   if (r >= b.x - 1.0) { return false; }
   let rr = max(r, 0.0);
-  let cc = clamp((in.ah.x - in.bore.x - a.z) / a.w, 0.0, b.y - 1.0);
+  let cc = clamp((x - a.z) / a.w, 0.0, b.y - 1.0);
   let r0 = min(floor(rr), b.x - 2.0);
   let c0 = min(floor(cc), b.y - 2.0);
   let n = u32(b.y);
   let i = u32(b.z) + u32(r0) * n + u32(c0);
   let fc = cc - c0;
   let g = mix(mix(clipGround[i], clipGround[i + 1u], fc), mix(clipGround[i + n], clipGround[i + n + 1u], fc), rr - r0);
+  if (way) {
+    tOpen = max(tOpen, 1.0 - smoothstep(CLIP_FRONT + 0.5, 0.5, g));
+    if (m == T_WALKWAY) { return d < tube.kerbs[2u * e + select(0u, 1u, x > 0.0)]; }
+    return b.w > 2.5 && g < CLIP_FRONT - 0.02;
+  }
   let hung = (m == T_FIXTURE || m == T_INSULATOR || m == T_LAMP) && in.ah.y > tube.spring && tube.crown > tube.spring;
   let h = select(in.ah.y, tube.spring + (tube.crown - tube.spring) * vaultUp(in.bore.y), hung);
   return h > g + CLIP_SLACK;
@@ -825,6 +855,8 @@ fn tShade(in : VSOut, dmx : vec2f, dmy : vec2f, fw : f32, fa : f32) -> vec4f {
     colour = s.albedo * ((lit.diffuse + spill + vec3f(0.003) + tube.lampColour * 0.004) * tube.interior + tDaylight(in, n)) +
       (s.ks * lit.glint + s.glow + tLuminaire(in, fw, fa)) * tube.interior;
   }
+  // (In front of a road tunnel's hillside its floor and kerbs lie in the open, and its floor runs on in as that: tFront.)
+  if (tOpen > 0.01) { colour = mix(colour, tFront(in, p, n, tWalkway(p, n, localUp(in.world), 0.0)), tOpen); }
   if (tube.inside < 0.5) { colour = applyAtmosphere(colour, in.world, in.clip.xy); }
   return present(colour, in.clip.xy);
 }
