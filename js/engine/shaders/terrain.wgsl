@@ -272,7 +272,9 @@ fn fsPortal(in : VSOut, @builtin(front_facing) front : bool) -> @location(0) vec
 // weird 'floating' piece at the entrance": Solduno's portal is mapped 4 to 5.5 m in front of the cliff, and from there
 // on its floor and kerbs lay on the road, the ground under them cut away) the ground stays (cuts.js addFronts: pieces
 // with a kerb of −3 or −4 along the bore from its mouth in): across its floor what lies under the floor, and what lies
-// gently up to FRONT_LEVEL over it, as the road (BORE_ROAD: the photo shows what stands over the real one there), and
+// gently up to FRONT_LEVEL over it (however it slopes up to where its hillside starts, its outline's archA metres in
+// from the mouth: cuts.js withFrontFlat; at Solduno a 10 cm step in it was left out as a hillside's foot, a hole in
+// the road at the mouth), as the road (BORE_ROAD: the photo shows what stands over the real one there), and
 // beside it what lies under its kerbs' top. The tube starts where the ground rises over that (clips.js, from the ground
 // as drawn: the same ground).
 const FLOOR_UNDER : f32 = 0.3;
@@ -314,7 +316,7 @@ fn inBore(rel : vec3f, gentle : bool, track : bool) -> Bore {
       let inner = mix(c.low.x, c.low.y, t);
       let within = !track && along >= select(-0.25, 0.0, c.outA.x < 0.0) && along <= len + select(0.25, 0.0, c.outB.x < 0.0) &&
         abs(x) <= mix(c.halfA, c.halfB, t) + 0.02;
-      let level = h < 0.02 || (gentle && h <= FRONT_LEVEL);
+      let level = h < 0.02 || ((gentle || -mix(c.outA.w, c.outB.w, t) < c.outA.z) && h <= FRONT_LEVEL);
       stays = stays || (within && select(h <= max(c.low.w, 0.02), level, abs(x) <= inner));
       if (within && abs(x) <= inner + FRONT_EDGE && abs(h) <= FRONT_LEVEL) {
         out.what = BORE_ROAD;

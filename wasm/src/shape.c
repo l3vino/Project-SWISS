@@ -86,7 +86,12 @@
  * the ground steps to its own over END_SHARP there, so the level does not
  * round on into the hill over the tube (it laid the ground over a tube's
  * first metres flat at the road's height). Side ±3 pins the same way
- * without that: an open cutting's points between its ends. Side 4 (Stage
+ * without that: an open cutting's points between its ends. Since 5.18v a
+ * way out of a portal is pinned as a deck's road is; its side ±1.25 (5.18x:
+ * MOUTH_SIDE) also ends it square at the tube's mouth, so nothing of the
+ * hillside behind that is dug (a road's level rounded on 4 m and more into
+ * it: before the Gotthard road tunnel two round bites in its cliff, which
+ * the lining's end followed). Side 4 (Stage
  * 5.18n) is a floor: a way crossing over a tunnel's tube near its portal,
  * where the bare ground under it has the tunnel's cut (the elevation model
  * leaves out what bridges it: a road over an underpass's mouth dipped 5.6 m
@@ -156,6 +161,7 @@
 #define GIVEN_TOL 0.05            /* metres a piece's ground may stray from its given height and be left as it is */
 #define PORTAL_HOLD 3.0           /* metres out of a tunnel's portal its pin holds the line, against a junction's height */
 #define FLOOR_SIDE 3.5            /* a pin's side beyond this is a floor (side 4: see the top), ±2 and ±3 a portal's */
+#define MOUTH_SIDE 1.1            /* and one from this to 1.5 a deck's whose line ends square there (a tunnel's mouth) */
 #define END_SHARP 0.3             /* metres beyond a square end the ground is its own again (a line there) */
 #define SPREAD 6.0                /* metres: a face is made steeper (up to FACE_MOST) rather than reach out further than this */
 #define BORDER_FADE 8.0           /* metres from the tile's edge over which the cut gives way to the edge rule */
@@ -678,7 +684,7 @@ typedef struct {
   double fa[4], fb[4];      /* over this stretch along it (where the level width lies on the edge) */
   u32 k0, k1;               /* its line's profile samples that cover it */
   u32 gFirst, gCount;       /* its line's given profile points (Stage 5.18d; gCount 0: none) */
-  u32 sq0, sq1;             /* its start, its end square (Stage 5.17f: at a tunnel's portal pin, side ±2, on its line) */
+  u32 sq0, sq1;             /* its start, its end square (Stage 5.17f: at a tunnel's portal pin on its line, side ±2 or ±1.25) */
   u32 cuts;                 /* bits: its run's square start, its square end near enough that its width or faces would
                              * reach past them; nothing beyond such an end (the plane across it) is in them */
   double cx[2], cy[2];      /* each such end, quantized units, */
@@ -1088,7 +1094,7 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
     pinL[npins] = lineIndex[(u32)pieces[i].line];
     pinF[npins] = side > FLOOR_SIDE;                    /* a floor over a tube (its grade: its hold; see the top) */
     pinP[npins] = side > 1.5 && !pinF[npins];          /* a tunnel's portal (see the top) */
-    pinQ[npins] = pinP[npins] && side < 2.5;           /* and a piece ending there ends square */
+    pinQ[npins] = (pinP[npins] && side < 2.5) || (side > MOUTH_SIDE && side < 1.5);   /* a piece ending there ends square */
     if (pinP[npins]) linePortal[pinL[npins]] = 1;
     npins++;
   }
@@ -1635,7 +1641,7 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
        * bridge's road, climbing its hill, lost its pin). A deck far off at
        * both is not this road's. */
       const int portal = m_abs(R->half) > 1.5;
-      double sp = R->s0, dir = portal ? (R->half > 0 ? 1.0 : -1.0) : R->half, delta = R->s1 - profile_at(L, ps, pz, sp);
+      double sp = R->s0, dir = R->half > 0.5 ? 1.0 : R->half < -0.5 ? -1.0 : 0.0, delta = R->s1 - profile_at(L, ps, pz, sp);
       double off = m_abs(delta);
       if (m_abs(dir) > 0.5) {
         double look = R->s1 + R->grade * dir * PIN_LOOK - profile_at(L, ps, pz, sp + dir * PIN_LOOK);

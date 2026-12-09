@@ -40,6 +40,7 @@ export const ATTR = {
 export const LINK = {
   line: (l) => l & 0xffff, degreeA: (l) => (l >>> 16) & 7, degreeB: (l) => (l >>> 19) & 7,
   cutA: (l) => (l >>> 22) & 1, cutB: (l) => (l >>> 23) & 1, endA: (l) => (l >>> 24) & 1, endB: (l) => (l >>> 25) & 1,
+  intoA: (l) => (l >>> 26) & 1, intoB: (l) => (l >>> 27) & 1,
 };
 
 const ROLES = ['class', 'subclass', 'brunnel', 'layer', 'surface', 'service', 'oneway', 'ramp', 'sac'];

@@ -629,12 +629,16 @@ fn vectorRoads(merc : vec2f, dmx : vec2f, dmy : vec2f, base : vec3f, drawn : vec
       let b = vec2f(bitcast<f32>(vtPool[o + 2u]), bitcast<f32>(vtPool[o + 3u]));
       let ab = b - a;
       let len2 = max(dot(ab, ab), 1e-12);
-      let t = clamp(dot(spot.p - a, ab) / len2, 0.0, 1.0);
+      let u = dot(spot.p - a, ab) / len2;
+      let t = clamp(u, 0.0, 1.0);
       let q = (spot.p - a - ab * t) * h.metres;
       let d = length(q);
       let code = a32 >> 28u;
       var w = min(select(kind.half, vtInfo.widths[code >> 2u][code & 3u], code != 0u), kind.maxHalf);
       if (d > w + 4.0 * px.fp * px.mpr + 0.5) { continue; }
+      // Round at its ends, but straight across where it goes into a tunnel (mvt.c LINK_INTO_A, _B; 5.18x's fifth fix:
+      // past the portal its round end lay on the hillside over the mouth).
+      if (u != t && ((vtPool[o + 7u] >> select(26u, 27u, u > 1.0)) & 1u) != 0u) { continue; }
       let tg = ab * inverseSqrt(len2);
       let s = mix(bitcast<f32>(vtPool[o + 4u]), bitcast<f32>(vtPool[o + 5u]), t);
       let n = vec2f(-tg.y, tg.x);

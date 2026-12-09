@@ -211,8 +211,9 @@ const FRONT_TOP = 0.6, FRONT_KIND = -2, FRONT_REPEAT = 18;
  * terrain.wgsl keeps there what lies at the floor's height, drawn as the road, and under the kerbs' top beside it: only
  * ground with nothing over it (it is one surface) ever does. A piece's outline fields carry what that road is drawn
  * from: archY the metres along the tube (whole FRONT_REPEATs less, under 0), archH the metres in from the mouth (under
- * 0 too: how far a piece reaches up is reckoned from the two, cutsReach), its kerb field FRONT_KIND less the road's
- * ways, its lowR field the walkways' height. Kept on the cut (`fronts`).
+ * 0 too: how far a piece reaches up is reckoned from the two, cutsReach), archA how far in from the mouth that ground
+ * is its road however it slopes (withFrontFlat; 0 until its tube's grid there is made), its kerb field FRONT_KIND less
+ * the road's ways, its lowR field the walkways' height. Kept on the cut (`fronts`, each with its `end`).
  * @param cut     boreCut's answer
  * @param fronts  per end null (no road tunnel's portal) or { ways (1 or 2), length (the tube's), collar (metres it runs on
  *                out of the portal) }
@@ -242,9 +243,24 @@ export function addFronts(cut, fronts) {
       put(o, j, f, d);
     }
     const chain = thin(out, new Uint8Array(out.length / D)), count = chain.points.length / D;
-    if (count >= 2) cut.fronts.push({ points: Float64Array.from(chain.points), count, kerb: FRONT_KIND - q.ways, lowR: cut.kerb });
+    if (count >= 2) cut.fronts.push({ points: Float64Array.from(chain.points), count, kerb: FRONT_KIND - q.ways, lowR: cut.kerb, end: e });
   });
   return cut;
+}
+
+/**
+ * A cut whose ground in front of its road tunnel's portal e is its road however it slopes up to `flat` metres in from
+ * the mouth (clips.js frontOf: where its hillside starts; terrain.wgsl keeps it there up to FRONT_LEVEL over the floor,
+ * steep or not: at Solduno a 10 cm step in that ground was cut as a hillside's foot, a hole in the road at the mouth): a
+ * new cut, so the slots holding it are made again, or this one where its pieces carry that already.
+ */
+export function withFrontFlat(cut, e, flat) {
+  const k = cut.fronts ? cut.fronts.findIndex((f) => f.end === e) : -1, f = k >= 0 ? cut.fronts[k] : null;
+  if (!f || Math.abs(f.points[6] - flat) < 0.01) return cut;
+  const points = Float64Array.from(f.points), fronts = cut.fronts.slice();
+  for (let i = 0; i < f.count; i++) points[i * CUT_DOUBLES + 6] = flat;
+  fronts[k] = { ...f, points };
+  return { ...cut, fronts };
 }
 
 /* A bore's points without those it runs straight through (5.17k): a point goes where it lies within MERGE_OFF of the

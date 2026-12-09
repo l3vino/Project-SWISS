@@ -13,8 +13,9 @@
  * What is left here, per detail tile, from the portals' floors the tunnels placed:
  *   - the road or railway out of a portal meets its floor at the tube's mouth (5.18v, his words: "make sure that rails
  *     and everything connects as it should"; on 5.17c: "base of tunnel must be base of road in front of it"): a pin
- *     there as a bridge's deck has one (its side ±1, the ground beyond it: eased onto the way's own height over a ramp,
- *     not met where it lies more than PIN_MOST off it, shape.c). The mouth is where the floor meets the ground (fit.js,
+ *     there as a bridge's deck has one (the ground beyond it: eased onto the way's own height over a ramp, not met where
+ *     it lies more than PIN_MOST off it, shape.c), its level ending square there (MOUTH_PIN, 5.18x's fifth fix: rounded,
+ *     it dug 4 m and more into the hillside over the tube, and the lining's end followed it). The mouth is where the floor meets the ground (fit.js,
  *     5.18u), so it moves the way by the step there, a few decimetres (5.18u left 0.3 to 2.9 m at 6 of 14 portals by
  *     the Ceneri north portal); up to 5.18t a portal's pin was always met, at the portal as mapped, with square ends,
  *     and a portal mapped inside the hill had its road cut metres down to its floor;
@@ -51,6 +52,8 @@ const FILL_PAST = 0.3;
  * and be on it. */
 export const INSIDE_FLOATS = 3;
 const FLOOR_PIN = 4, ON_WAY = 1.5;
+/* A mouth's pin's side, either way along its line (shape.c MOUTH_SIDE). */
+const MOUTH_PIN = 1.25;
 
 /**
  * Whether a portal's floor lies within `metres` of a detail tile (its z, x, y, extent and metres per unit): a tile
@@ -155,11 +158,11 @@ export function portalPinsFor(runs, floors, tile = { z: 0, x: 0, y: 0, extent: 0
       // crossing over its mouth), the road's metres up to there are in the tube.
       const collar = Math.max(0, best.collar ?? 0);
       if (collar > 0) inTube(pin.line, pin.s, pin.s + pin.dir * collar);
-      // Its way meets the floor at the mouth (see the top): pinned there, the ground beyond it (a bridge's deck's side).
+      // Its way meets the floor at the mouth (see the top): pinned there, the ground beyond it, its level ending square.
       if (Number.isFinite(best.height)) {
         const rise = Math.max(-RISE_MOST, Math.min(RISE_MOST, best.rise ?? 0)), z = pinnedRoadAt(best.height, rise, collar);
         const px = pin.x + ((best.outX ?? 0) * collar) / mpu, py = pin.y - ((best.outY ?? 0) * collar) / mpu, ps = pin.s + pin.dir * collar;
-        out.push(px, py, ps, z, pin.dir * rise, pin.line, pin.dir);
+        out.push(px, py, ps, z, pin.dir * rise, pin.line, pin.dir * MOUTH_PIN);
         h = Math.imul(h ^ (pin.line * 31 + Math.round(ps * 2)), 16777619);
         h = Math.imul(h ^ Math.round(z * 10), 16777619);
       }

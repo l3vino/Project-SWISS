@@ -33,10 +33,10 @@
 
 import { geodeticToEcef, enuBasis } from '../../core/math.js';
 import { TUBE_END, TUBE_POINT } from './groups.js';
-import { spineOf, boreWide } from './mesh.js';
+import { spineOf, boreWide, walkwayAt } from './mesh.js';
 import { AXIS_OUT, FACE_LEVEL } from './fit.js';
 import { FRONT_IN } from './cuts.js';
-import { vaultUp, MATERIAL } from './sections.js';
+import { vaultUp, wallRound, MATERIAL } from './sections.js';
 
 /* Rows: metres apart, at most so many; metres out past the mouth the first lies. Columns: metres apart at most, at most
  * so many (odd: one over the middle), metres past the tube's widest the outer ones lie. The ground stays over the
@@ -140,6 +140,8 @@ export function clipGrid(t, e, groundAt, missing = null) {
  *          keeps it up to there); its mouth where that is not within FRONT_IN (open ground beside it: they run on);
  *   start  metres in from the portal the tube starts for a body (placed.js boreAt): where `bare`, a row short of where
  *          the ground over its floor first rises; else its mouth;
+ *   flat   metres in from its mouth to there: up to there the ground is its road however it slopes (cuts.js
+ *          withFrontFlat: a step in it is no hillside's foot);
  *   fade   metres past the line from where its left side starts to where its right does that the ground over its floor
  *          has risen all across: its road looks as in the open up to there, and fades out inside (tunnel.wgsl tOpen; by
  *          the lake the hillside's foot lies 3 m past that line half-way, and an edge followed it across the road).
@@ -165,7 +167,8 @@ function frontOf(t, e, g) {
     else fade = Math.max(fade, dOf(i) - kerbs[0] - (kerbs[1] - kerbs[0]) * (0.5 - (0.5 * c) / g.c0));
     first = Math.min(first, i);
   }
-  return { bare, kerbs, start: bare ? Math.max(mouth, dOf(first - 1)) : mouth, fade };
+  const start = bare ? Math.max(mouth, dOf(first - 1)) : mouth;
+  return { bare, kerbs, start, flat: start - mouth, fade };
 }
 
 /* What the tube is drawn up to over a grid's ground (5.18v), and how far the ground there is its roof.
@@ -302,10 +305,11 @@ function reachOf(vals, g, c, y, slack) {
 /* The cross-section's run round its walls and vault, from the right wall's foot over to the left's (the profile's points
  * whose edge on is a wall's, the vault's or a box's roof, and the point that edge ends at), each foot run on straight
  * down to RING_FOOT under the floor; and its bottom, from the left wall's foot round over the walkways and the floor to
- * the right one's: { run: [[a, h], …], bottom: [[a, h], …] } in the section's own terms, or null. */
-function ringOutline(prof) {
-  const n = prof.length / 4, ringy = (k) => { const m = prof[((k + n) % n) * 4 + 2]; return m === MATERIAL.WALL || m === MATERIAL.VAULT || m === MATERIAL.CEILING; };
-  const point = (k) => [prof[(k % n) * 4], prof[(k % n) * 4 + 1]];
+ * the right one's: { run: [[a, h], …], bottom: [[a, h], …] } in the section's own terms where the bore is `w` times its
+ * width (its walkways given way there: givenWay), or null. */
+function ringOutline(sec, w) {
+  const prof = sec.points, n = prof.length / 4, ringy = (k) => { const m = prof[((k + n) % n) * 4 + 2]; return m === MATERIAL.WALL || m === MATERIAL.VAULT || m === MATERIAL.CEILING; };
+  const point = (k) => givenWay(sec, prof[(k % n) * 4], prof[(k % n) * 4 + 1], w);
   let k0 = -1;
   for (let k = 0; k < n; k++) if (ringy(k) && !ringy(k - 1)) { k0 = k; break; }
   if (k0 < 0) return null;
@@ -318,6 +322,17 @@ function ringOutline(prof) {
   run.unshift([run[0][0], -RING_FOOT]);
   run.push([run[run.length - 1][0], -RING_FOOT]);
   return { run, bottom };
+}
+
+/* A point of the cross-section where the bore is `w` times its width, a railway's walkways given way there (tunnel.c
+ * placed: lowered with them, a bored tube's walls' foot down along its circle). (5.18x's fifth fix: round the Ceneri base
+ * tunnel's north portal the lining's end stood on the walkways' height beside the tube's wall, and the walkway's own end
+ * 0.45 m high across the left track, no walkway behind it.) */
+function givenWay(sec, a, h, w) {
+  const inner = sec.low?.inner ?? sec.low?.half ?? 0;
+  if (!sec.rail || !(sec.kerb > 0 && sec.walkway > 0) || Math.abs(a) < inner - 1e-3 || h < 1e-4 || h > sec.kerb + 1e-3) return [a, h];
+  const y = h * walkwayAt(w), c = wallRound(sec);
+  return [c > 0 && Math.abs(a) > inner + 1e-3 ? Math.sign(a) * Math.sqrt(Math.max(0, a * a + (c - h) ** 2 - (c - y) ** 2)) : a, y];
 }
 
 /* A point of the cross-section as the mesh draws it for a bore `w` times the section's width (tunnel.c placed): across
@@ -453,9 +468,6 @@ function ringPointAt(run, sec, p, w) {
  */
 export function ringMesh(t, e, g, origin) {
   if (!g || g.coarse || !g.ground || !t.section?.points) return null;
-  const outline = ringOutline(t.section.points);
-  if (!outline) return null;
-  const { run, bottom } = outline;
   const end = t.ends[e], f = t.fit[e], L = t.length, sec = t.section, low = sec.low ?? null;
   const spine = t.spine ??= spineOf(t, sec.half), n = spine.length / TUBE_POINT, o = e ? (n - 1) * TUBE_POINT : 0;
   const T = Math.min(RING_MOST, Math.max(RING_LEAST, t.collarWidth || RING_MOST)), collar = Math.max(0, f.collar ?? 0);
@@ -465,7 +477,9 @@ export function ringMesh(t, e, g, origin) {
   const rX = e ? end.dirY : -end.dirY, rY = e ? -end.dirX : end.dirX;
   const frame = (d) => (d < 0 ? [mouth[0] - (end.dirX * d) / mouth[2], mouth[1] - (end.dirY * d) / 111132, mouth[2], rX, rY, spine[o + 3], spine[o + 4]]
     : frameOf(spine, n, Math.min(L, Math.max(0, e ? L - d : d)), at));
-  const wideAt = (d) => boreWide(sec.half, frame(d)[6], low), W = wideAt(-1);
+  const wideAt = (d) => boreWide(sec.half, frame(d)[6], low), W = wideAt(-1), outline = ringOutline(sec, W);
+  if (!outline) return null;
+  const { run, bottom } = outline;
   const E = new Float64Array(3), Nn = new Float64Array(3), U = new Float64Array(3), q3 = new Float64Array(3);
   const place = (d, c, y) => {
     const s = e ? L - d : d, q = frame(d);

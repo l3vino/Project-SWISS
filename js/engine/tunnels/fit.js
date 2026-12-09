@@ -514,8 +514,11 @@ function blockingWay(tube, e, ways, d0, d1, walls, band, reach) {
  *   fill: the earth filled in over the tube from its foot in, wherever the bare ground across it lies FILL_LEAST or more
  *     under the slope (the plane less RING_OUT, no steeper than BEVEL_LEAST from the foot: where the plane rises more
  *     steeply the lining's end stands out over the earth) or under its lining and SOIL over that (or up to a front's
- *     top, to bury it): one line along the bore's middle a point a metre, from the foot (square there, its foot at the
- *     floor) to the last place needing any, as high as the place across needing the most (shape.c raises the ground
+ *     top, to bury it); in a cliff (no plane) only where the bare ground lies FILL_LEAST under its lining itself, from
+ *     where the cliff has risen half as high all across the tube, none in front of it (5.18x's fifth fix: before the
+ *     Gotthard road tunnel's north portal earth stood 8.9 m high from 3 m in beside its two roads and between them, what
+ *     the bore left of it hanging over its arch, and behind the cliff 0.5 m over ground covering the tube): one line along the bore's middle a point a metre, from there (square, the slope's foot at the floor) to
+ *     the last place needing any, as high as the place across needing the most (shape.c raises the ground
  *     only, and makes its sides fall 1:1.5); as fillOver's lines, its half-width to the tube's walls' outer faces and
  *     ENTRANCE_PAST: [{ points, mouth: true, half }] or null.
  */
@@ -558,24 +561,34 @@ function entranceOf(tube, e, f, floorAt, collarWidth, pts, ground) {
       bevel = { a: RING_OUT - b * foot, b, from: foot };
     }
   }
-  // Per metre in from its foot: the height the place across needing the most needs, or null.
-  const rows = [], most = f.slope ? f.slope.top : 0;
+  // What covers the tube at each place across it (0 beside it), and where the earth starts: at its foot, in a cliff
+  // where that has risen half as high at the last place across it (those it does not rise at within FACE_FARTHEST, the
+  // tube standing out of its side there, left aside).
+  const covers = Array.from({ length: A.cols }, (_, j) => { const top = outlineTop(o, cOf(j)); return top > 0 ? Math.max(top + collarWidth + SOIL, f.slope ? f.slope.top : 0) : 0; });
+  let start = foot;
+  for (let j = 0; !bevel && j < A.cols; j++) {
+    for (let i = 0; covers[j] > 0 && i < A.rows && dOf(i) <= Math.min(L, foot + FACE_FARTHEST); i++) {
+      if (dOf(i) >= foot && groundAt(i, j) >= covers[j] / 2) { start = Math.max(start, dOf(i)); break; }
+    }
+  }
+  // Per metre in from there: the height the place across needing the most needs, or null.
+  const rows = [];
   for (let i = 0; i < A.rows; i++) {
     const d = dOf(i);
-    if (d < foot || d > L) continue;
+    if (d < start || d > L) continue;
     let need = -Infinity;
     for (let j = 0; j < A.cols; j++) {
-      const c = cOf(j), top = outlineTop(o, c), g = groundAt(i, j);
-      if (!(top > 0) || !Number.isFinite(g)) continue;
+      const g = groundAt(i, j);
+      if (!(covers[j] > 0) || !Number.isFinite(g)) continue;
       // (Its front no steeper than earth stands, rising from the foot: where the plane rises more steeply, the
       // lining's end stands out over it, its outer side showing, as a real portal's tube does.)
       const slope = bevel ? Math.min(bevel.a + bevel.b * d - RING_OUT, BEVEL_LEAST * (d - foot)) : Infinity;
-      const want = Math.min(slope, Math.max(top + collarWidth + SOIL, most));
-      if (want >= g + FILL_LEAST) need = Math.max(need, want);
+      const want = Math.min(slope, covers[j]);
+      if ((bevel ? want : want - SOIL) >= g + FILL_LEAST) need = Math.max(need, want);
     }
     rows.push([d, need > -Infinity ? need : null]);
   }
-  // One line along the bore's middle, from the foot (square there: the earth ends on the plane its lining starts on,
+  // One line along the bore's middle, from its start (square there: the earth ends on the plane its lining starts on,
   // nothing of it in front over the way out; rounded, its slopes spread out over the open track) to the last place
   // needing any: before the first such place the slope from the foot (at the floor there), between two of them their
   // heights' line. (Raising the ground only, it changes nothing where that lies higher.)

@@ -15,7 +15,7 @@
  */
 
 import { enuBasis } from '../../core/math.js';
-import { meetsInFrame } from './cuts.js';
+import { meetsInFrame, withFrontFlat } from './cuts.js';
 import { PlacedTube, TubeQuery } from './placed.js';
 import { PortalChecks } from './portal-checks.js';
 import { TubeClips, ringMesh } from './clips.js';
@@ -112,14 +112,26 @@ export class TunnelView {
   /**
    * The portals checked against the ground as drawn (portal-checks.js; what is found goes to the thread), and what of
    * each tube near them stands over it (clips.js: each tube's `clips`, which the pass hands to the shader) with its
-   * lining's end standing out of the ground round its mouths (5.18v: each tube's `rings`, drawn by the pass).
+   * lining's end standing out of the ground round its mouths (5.18v: each tube's `rings`, drawn by the pass), and how
+   * far in front of a road tunnel's hillside the ground is its road however it slopes (#frontFlat).
    * @param ground  { groundAt, shapedAt } (portal-checks.js run) and { drawnGround, drawnEntry, wantDrawn } (clips.js run)
    */
   checkPortals(ground) {
     if (!this.enabled || !this.query.tubes.length) return;
     const corrections = this.checks.run(this.query.tubes, ground);
     if (corrections.length) this.thread.send('checks', { corrections });
-    this.clips.run(this.query.tubes, ground, (t, e, grid) => this.#ring(t, e, grid));
+    this.clips.run(this.query.tubes, ground, (t, e, grid) => { this.#ring(t, e, grid); this.#frontFlat(t, e, grid); });
+  }
+
+  /* Where the ground in front of a road tunnel's portal e is its road however it slopes, from the grid made there
+   * (clips.js frontOf `flat`): onto its cut (cuts.js withFrontFlat), the terrain's slots holding it made again. */
+  #frontFlat(t, e, grid) {
+    const m = t.mesh, k = m?.cut ? this.cuts.indexOf(m.cut) : -1;
+    if (k < 0) return;
+    const cut = withFrontFlat(m.cut, e, grid.front?.flat ?? 0);
+    if (cut === m.cut) return;
+    m.cut = this.cuts[k] = cut;
+    this.cutVersion++;
   }
 
   /* A tube's lining's end round portal e, from the grid made there (clips.js ringMesh): its buffers, the old ones
@@ -217,7 +229,7 @@ export class TunnelView {
         rows: g.rows, cols: g.cols, from: r2(g.d0), to: r2(g.d0 + (g.rows - 1) * g.step), coarse: Boolean(g.coarse),
         open: g.ground.reduce((n, v) => n + (v < (m.tube.fit[e]?.crown ?? 0) ? 1 : 0), 0),
         roof: g.roof ? g.roof.reduce((n, v) => n + (v >= 0.5 ? 1 : 0), 0) : 0,
-        front: g.front ? { bare: g.front.bare, kerbs: g.front.kerbs.map(r2), start: r2(g.front.start) } : null }) : null;
+        front: g.front ? { bare: g.front.bare, kerbs: g.front.kerbs.map(r2), start: r2(g.front.start), flat: r2(g.front.flat) } : null }) : null;
       // (Its lining's ends round its mouths: their triangles, 5.18v.)
       t.rings = m ? (m.tube.rings ?? [null, null]).map((r) => (r ? r.indexCount / 3 : 0)) : null;
     }

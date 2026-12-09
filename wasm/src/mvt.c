@@ -133,6 +133,8 @@ typedef struct {
 #define LINK_CUT_B        (1u << 23)
 #define LINK_END_A        (1u << 24)   /* a is an end of its line */
 #define LINK_END_B        (1u << 25)
+#define LINK_INTO_A       (1u << 26)   /* at a it goes into a tunnel: drawn straight across there, not round (vector.wgsl) */
+#define LINK_INTO_B       (1u << 27)
 
 #define LINE_LOOP     1u
 #define LINE_CUT_START 2u
@@ -369,6 +371,13 @@ static u32 node_find(Node *nodes, u32 *table, u32 mask, u32 *used, i32 x, i32 y)
     if (nodes[n].x == x && nodes[n].y == y) return n;
     h = (h + 1) & mask;
   }
+}
+
+/* Whether a piece (its attributes) runs in a tunnel, and whether one of those meeting at a node (its first end) does. */
+static int in_tunnel(u32 attr) { return ((attr >> ATTR_BRUNNEL_SHIFT) & 3u) == 2u; }
+static int tunnel_at(u32 first, const u32 *nextEnd, const u32 *partAttr) {
+  for (u32 e = first; e != 0xFFFFFFFFu; e = nextEnd[e]) if (in_tunnel(partAttr[e >> 1])) return 1;
+  return 0;
 }
 
 /* The free end at the same node that end e would join: of its kind, another
@@ -793,6 +802,13 @@ __attribute__((minsize)) EXPORT u32 mvt_decode(u32 srcOff, u32 srcLen, u32 schem
     Segment *a = &segs[L->first], *b = &segs[L->first + L->count - 1];
     if (!(a->link & LINK_CUT_A)) a->link |= LINK_END_A | (d0 > 7 ? 7u : d0) << LINK_DEG_A_SHIFT;
     if (!(b->link & LINK_CUT_B)) b->link |= LINK_END_B | (d1 > 7 ? 7u : d1) << LINK_DEG_B_SHIFT;
+    /* Where it goes into a tunnel (LINK_INTO_*, 5.18x: a road's round end lay painted on the hillside over the mouth):
+     * from a piece not in one into one that is, and at an end of it where one starts. */
+    for (Segment *s = a; s <= b; s++) {
+      if (in_tunnel(s->attr)) continue;
+      if (s > a ? in_tunnel(s[-1].attr) : tunnel_at(nodes[endNode[e0]].first, nextEnd, partAttr)) s->link |= LINK_INTO_A;
+      if (s < b ? in_tunnel(s[1].attr) : tunnel_at(nodes[endNode[e1]].first, nextEnd, partAttr)) s->link |= LINK_INTO_B;
+    }
   }
 
   /* In town: buildings per hectare round the segment's middle, over the

@@ -47,9 +47,10 @@ export function placedCopy(r, box, portals, ceiling = null, road = false) {
       side: f.outline ? (f.outline.lowR > 0 ? f.outline.archA : f.outline.half) : 0, crossed: Boolean(f.over?.length),
       axis: f.axis ?? null, bevel: f.bevel ?? null, deck: f.deck === true }),
     collarWidth: r.fit?.collarWidth ?? 0,
-    // (The headroom its kind needs and its cross-section's points: its lining's end round its mouths, clips.js.)
+    // (The headroom its kind needs and its cross-section's points, and whether its walkways give way where the bore is
+    // stretched, a railway's: its lining's end round its mouths, clips.js.)
     clear: clearanceFor(t, r.kind),
-    section: { half: s.half, spring: s.spring, ceiling: s.ceiling ?? 0, ceilingRuns: ceiling, kerb: s.kerb ?? 0, walkway: s.walkway ?? 0,
+    section: { half: s.half, spring: s.spring, ceiling: s.ceiling ?? 0, ceilingRuns: ceiling, kerb: s.kerb ?? 0, walkway: s.walkway ?? 0, rail: s.rail === true,
       low: { top: s.low.top, half: s.low.half, inner: s.low.inner ?? s.low.half, full: s.low.full ?? s.low.half },
       arch: s.arch ? { r: s.arch.r, y: s.arch.y } : null,
       points: s.points ? Float32Array.from(s.points) : null },
