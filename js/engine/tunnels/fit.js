@@ -819,7 +819,9 @@ function portalFit(tube, e, floorAt, sec, slope, collarWidth, pts, heights, spin
   const crown = outline.crown;
   // The terrain's opening (passes/terrain.js): from the mapped portal until the ground there is known.
   const early = { from: 0, depth: Math.min(L, 20), bend: 0, rise: slope, offset: way.offset, outline, slack: 0 };
-  const fallback = { face: 0, collar: 0, rise: slope, offset: way.offset, outline, opening: early };
+  // (Its mouth out at least as far as a line beside its spine comes out of the hill: groups.js `past`.)
+  const past = tube.ends[e].past ?? 0;
+  const fallback = { face: 0, collar: past, rise: slope, offset: way.offset, outline, opening: early };
   if (!heights || pts.axes[e] < 0) return fallback;
 
   // The cover (ground over the floor) along the axis and on along the tube; out of the portal, the ground over the
@@ -889,7 +891,7 @@ function portalFit(tube, e, floorAt, sec, slope, collarWidth, pts, heights, spin
   // (The ground over the floor along its axis, a metre apart from AXIS_OUT out: what of the tube stands in the open
   // until the ground as drawn is known there, clips.js.)
   const axis = Float32Array.from(cs.slice(0, Math.min(cs.length, AXIS_OUT + AXIS_IN + 1)));
-  return { face, collar: Math.max(collar, mouth), rise: slope, offset: way.offset, outline, opening, over, axis };
+  return { face, collar: Math.max(collar, mouth, past), rise: slope, offset: way.offset, outline, opening, over, axis };
 }
 
 /* Metres out of a portal its mouth lies (see portalFit): `cs` the ground over the floor along its axis, a metre apart

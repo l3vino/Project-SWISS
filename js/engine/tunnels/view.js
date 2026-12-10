@@ -227,9 +227,12 @@ export class TunnelView {
       if (t.mesh) t.mesh.inside = Boolean(m?.inside);
       t.clips = m ? (m.tube.clips ?? [null, null]).map((g, e) => g && {
         rows: g.rows, cols: g.cols, from: r2(g.d0), to: r2(g.d0 + (g.rows - 1) * g.step), coarse: Boolean(g.coarse),
+        across: [r2(g.c0), r2(g.cStep)], opening: g.opening ? Object.fromEntries(Object.entries(g.opening).map(([k, v]) => [k, r2(v)])) : null,
         open: g.ground.reduce((n, v) => n + (v < (m.tube.fit[e]?.crown ?? 0) ? 1 : 0), 0),
         roof: g.roof ? g.roof.reduce((n, v) => n + (v >= 0.5 ? 1 : 0), 0) : 0,
-        front: g.front ? { bare: g.front.bare, kerbs: g.front.kerbs.map(r2), start: r2(g.front.start), flat: r2(g.front.flat) } : null }) : null;
+        front: g.front ? { bare: g.front.bare, kerbs: g.front.kerbs.map(r2), start: r2(g.front.start), flat: r2(g.front.flat) } : null,
+        kerbs: g.kerbs ? g.kerbs.map(r2) : null,
+        cliff: g.cliff ? { foot: r2(g.cliff.alpha), slope: r2(1 / g.cliff.beta), tilt: r2(-g.cliff.gamma / g.cliff.beta), points: g.cliff.points, spread: r2(g.cliff.spread) } : null }) : null;
       // (Its lining's ends round its mouths: their triangles, 5.18v.)
       t.rings = m ? (m.tube.rings ?? [null, null]).map((r) => (r ? r.indexCount / 3 : 0)) : null;
     }

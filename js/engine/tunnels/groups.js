@@ -99,7 +99,8 @@ const M_LAT = 111132;
  *            points: Float64Array, TUBE_POINT per sample: lon, lat, metres along, the bore's middle that many metres
  *              right of the spine, metres it reaches beyond one line either side,
  *            lines: Float32Array, LINE_FLOATS per sample (where its lines are: tunnel.c's tracks),
- *            ends: [{ type, lon, lat, dirX, dirY (unit, east and north, outwards) }, …] }]
+ *            ends: [{ type, lon, lat, dirX, dirY (unit, east and north, outwards), past (a portal's: metres out of it
+ *              a line beside its spine comes out of the hill, where that is past its end; else none) }, …] }]
  */
 export function tubesFrom(runs, priority = {}, hints = []) {
   if (!runs.length) return [];
@@ -497,9 +498,10 @@ function boreOf(spine, others, frame, priority) {
   const kinds = new Set(spine.kinds);
   let layer = spine.layer, wide = false;
   const portals = [];                       // metres along the spine where a chain beside it comes out
-  // Each chain's samples beside the spine: the spine's sample each lies by (-1: none) and how far across.
+  // Each chain's samples beside the spine: the spine's sample each lies by (-1: none), how far across and how far along
+  // from it.
   const seen = others.map((c) => {
-    const n = c.steps, at = new Int32Array(n + 1).fill(-1), acr = new Float64Array(n + 1), back = new Float64Array(n + 1);
+    const n = c.steps, at = new Int32Array(n + 1).fill(-1), acr = new Float64Array(n + 1), back = new Float64Array(n + 1), alongs = new Float64Array(n + 1);
     for (let k = 0; k <= n; k++) {
       const best = nearestSample(spine, c.X[k], c.Y[k], BESIDE_ACROSS, found);
       if (best < 0) continue;
@@ -510,15 +512,20 @@ function boreOf(spine, others, frame, priority) {
       // back along its own way by that much (`back`: its metres, to where it is across from the spine's sample).
       const runAlong = c.TX[k] * TX[best] + c.TY[k] * TY[best], runAcross = c.TX[k] * TY[best] - c.TY[k] * TX[best];
       at[k] = best;
+      alongs[k] = along;
       back[k] = Math.abs(runAlong) > 0.5 ? along / runAlong : 0;
       acr[k] = dx * TY[best] - dy * TX[best] - runAcross * back[k];
     }
-    return { at, acr, back };
+    return { at, acr, back, alongs };
   });
   if (spine.family === FAMILY_RAIL && others.length) keepContiguous(others, seen, steps);
   const walled = [];   // the chains that leave the bore as tubes of their own: their reach apart, and where it stops
+  // Metres past each of its ends (out of it) a chain beside it comes out of the hill (5.18x7: at the Gotthard road
+  // tunnel's north portal its second road's portal lies 0.15 m further out than the first's, the tube's end): its mouth
+  // reaches out at least as far (fit.js portalFit), so every road out of it ends on one line (vector/portals.js).
+  const past = [0, 0];
   for (let ci = 0; ci < others.length; ci++) {
-    const c = others[ci], n = c.steps, { at, acr, back } = seen[ci];
+    const c = others[ci], n = c.steps, { at, acr, back, alongs } = seen[ci];
     // Stretches beyond the bore, BRANCH_LEAST long or more, go on as chains of their own, from the bore's end wall
     // where one leaves it: the bore is as wide for this chain as it needs up to there and no further (wallOf, 5.18k),
     // and the chain's own tube opens there, its JOIN end on its line exactly across from the spine's sample at the wall
@@ -563,7 +570,14 @@ function boreOf(spine, others, frame, priority) {
       for (let k = 0; k <= steps; k++) lines[k] += mark[k];
       for (const kd of c.kinds) kinds.add(kd);
       layer = Math.min(layer, c.layer);
-      for (const e of [0, 1]) if (c.ends[e] === TUBE_END.PORTAL && at[e ? n : 0] >= 0) portals.push(at[e ? n : 0] * ds);
+      for (const e of [0, 1]) {
+        const k = e ? n : 0;
+        if (c.ends[e] !== TUBE_END.PORTAL || at[k] < 0) continue;
+        const sOut = at[k] * ds + alongs[k];
+        portals.push(at[k] * ds);
+        past[0] = Math.max(past[0], -sOut);
+        past[1] = Math.max(past[1], sOut - steps * ds);
+      }
     }
   }
   if (spine.length < 1) return { tube: null, left };
@@ -645,7 +659,9 @@ function boreOf(spine, others, frame, priority) {
     const k = e ? steps : 0, dir = e ? 1 : -1;
     let type = spine.ends[e];
     if (type !== TUBE_END.PORTAL && portals.some((s) => Math.abs(s - k * ds) <= PORTAL_NEAR)) type = TUBE_END.PORTAL;
-    return { type, lon: points[k * TUBE_POINT], lat: points[k * TUBE_POINT + 1], dirX: TX[k] * dir, dirY: TY[k] * dir };
+    const end = { type, lon: points[k * TUBE_POINT], lat: points[k * TUBE_POINT + 1], dirX: TX[k] * dir, dirY: TY[k] * dir };
+    if (type === TUBE_END.PORTAL && past[e] > 0.005) end.past = Math.round(past[e] * 1000) / 1000;
+    return end;
   });
   // Lines side by side: the most common count along the bore.
   const counts = new Map();

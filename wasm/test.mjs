@@ -1726,6 +1726,13 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
     const floorOf = (collar, height) => ({ lon, lat, height, rise: 0.02, outX: 1, outY: 0, half: 2, collar, over: null, side: 2, fill: null });
     const run = { points: [lon, lat, lon + 1e-4, lat], implied: false, ends: [{ pin: { x: 0, y: 0, s: sp, dir: 1, line: line % 65536 }, over: null }, { pin: null, over: null }] };
     const alone = portalPinsFor([run], [floorOf(0)], tile), out4 = portalPinsFor([run], [floorOf(4, 500)], tile), mouthPin = out4.pins ? [...out4.pins] : [];
+    // (5.18x7) A second road out of the same tube whose portal lies 0.15 m further out (as at the Gotthard road tunnel's
+    // north portal, the tube ending at the first's): pinned on the same mouth line, 4 m out of the tube's portal, the
+    // 3.85 m up to there in the tube.
+    const m2 = 111320 * Math.cos((lat * Math.PI) / 180), run2 = { points: [lon + 0.15 / m2, lat, lon + 2e-4, lat], implied: false,
+      ends: [{ pin: { x: 0.15 / tile.mpu, y: 0, s: sp + 10, dir: 1, line: (line + 1) % 65536 }, over: null }, { pin: null, over: null }] };
+    const two = portalPinsFor([run, run2], [floorOf(4, 500)], tile), TP = two.pins ? [...two.pins] : [], TI = two.inside ? [...two.inside] : [];
+    const twoOut = [0, 7].map((k) => (TP.length > k ? TP[k] * tile.mpu : NaN)), twoIn = TI.length === 2 * INSIDE_FLOATS ? TI[INSIDE_FLOATS + 2] - TI[INSIDE_FLOATS + 1] : NaN;
     const ib = { ...block, block: hb, arcs: undefined, seen: undefined, stamp: undefined, inside: out4.inside };
     const w = piecesFor([ib], grect, kinds, halfWidths);
     let covered = 0, inTube = 0;
@@ -1739,11 +1746,13 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
           mouthPin.length === 7 && Math.abs(mouthPin[2] - sp - 4) < 1e-3 && Math.abs(mouthPin[3] - 500.03) < 1e-3 && Math.abs(mouthPin[4] - 0.02) < 1e-6 &&
           mouthPin[5] === line % 65536 && mouthPin[6] === 1.25 &&
           out4.inside?.length === INSIDE_FLOATS && Math.abs(out4.inside[1] - sp) < 1e-3 && Math.abs(out4.inside[2] - sp - 4) < 1e-3 &&
-          inTube < 1e-3 && Math.abs(covered - (best - 4)) < 1e-2))
-      problems.push(`a portal's asks: ${JSON.stringify({ alone, out4: { pins: mouthPin, fills: out4.fills, inside: out4.inside && [...out4.inside] }, covered, best, inTube })}`);
+          inTube < 1e-3 && Math.abs(covered - (best - 4)) < 1e-2 &&
+          TP.length === 14 && Math.abs(twoOut[0] - 4) < 1e-3 && Math.abs(twoOut[1] - 4) < 1e-3 && Math.abs(TP[9] - (sp + 13.85)) < 1e-3 && Math.abs(twoIn - 3.85) < 1e-3))
+      problems.push(`a portal's asks: ${JSON.stringify({ alone, out4: { pins: mouthPin, fills: out4.fills, inside: out4.inside && [...out4.inside] }, covered, best, inTube, two: { pins: TP, inside: TI } })}`);
     portalLine = `a portal's place alone asks nothing of the ground (${alone.pins ? 'pins' : 'no pins'}); one whose tube runs on 4 m out of it leaves ` +
       `${(best - covered).toFixed(2)} m of its road out of the level cut (${inTube.toFixed(2)} m of it left in the tube) and pins it to its floor at the mouth ` +
-      `(${mouthPin.length ? `${mouthPin[3].toFixed(2)} m, side ${mouthPin[6]}, ${(mouthPin[2] - sp).toFixed(1)} m out` : 'none'})`;
+      `(${mouthPin.length ? `${mouthPin[3].toFixed(2)} m, side ${mouthPin[6]}, ${(mouthPin[2] - sp).toFixed(1)} m out` : 'none'}); a second road whose portal lies 0.15 m further out ` +
+      `pinned ${twoOut[1].toFixed(2)} m out of the tube's portal as the first (${twoOut[0].toFixed(2)}), ${twoIn.toFixed(2)} m of it in the tube`;
   }
   if (arcBad) problems.push(`${arcBad} distances along lines out of step`);
   if (overlaps) problems.push(`${overlaps} pieces share a stretch of their line with another`);
@@ -2267,6 +2276,13 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   // covered it, the road on in an open cutting short of that; what of it stands in the open is not drawn: clips.js).
   const under = fitOn(straight(17, 'minor'), (x) => -0.5 + 5.5 * Math.min(1, Math.max(0, (Math.min(x, 17 - x) - 0.5) / 1.5)));
   const u0 = under.ends[0], u1 = under.ends[1];
+  // (5.18x7) The same with a second line in its bore coming out of the hill 0.15 m past its first portal (groups.js
+  // `past`): its mouth reaches out that far.
+  const pastTube = straight(17, 'minor');
+  pastTube.ends[0].past = 0.15;
+  const pastFit = fitOn(pastTube, (x) => -0.5 + 5.5 * Math.min(1, Math.max(0, (Math.min(x, 17 - x) - 0.5) / 1.5)));
+  if (!(Math.abs(pastFit.ends[0].collar - 0.15) < 1e-9 && pastFit.ends[1].collar === 0))
+    problems.push(`a bore whose second line comes out 0.15 m past its portal: its mouth ${pastFit.ends[0].collar} m out (0.15 expected), at its other end ${pastFit.ends[1].collar}`);
   if (!under.section || Math.abs(under.section.height - 4.4) > 0.01 || under.section.arch) problems.push(`underpass section ${JSON.stringify(under.section && { height: under.section.height, half: under.section.half })} (a box 4.4 m high expected)`);
   else if (u0.face !== 1 || u0.collar !== 0 || u1.collar !== 0 || Math.abs(under.collarWidth - 0.4) > 1e-6 || u0.axis?.length !== 25 || Math.abs(u0.axis[12] + 0.5) > 1e-6)
     problems.push(`underpass portal ${JSON.stringify({ face: u0.face, collar: [u0.collar, u1.collar], collarWidth: under.collarWidth, axis: u0.axis?.length })}`);
@@ -2466,7 +2482,7 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   // left as it is (the taut string under what the ground asks bends only where it asks).
   const hump = underGround({ ss: [0, 500, 1000], gs: [NaN, 2000, NaN], base: [500, 510, 500], crowns: [6, 6, 6], fixed: [true, true], grade: 0.04, cover: 1, length: 1000 });
   if (Math.abs(hump.zs[1] - 510) > 1e-9 || hump.dipped > 0) problems.push(`a culmination flattened: ${hump.zs[1]} m (510 expected)`);
-  const fitLine = `fit: underpass a ${under.section?.height.toFixed(1)} m box from its portals (run on ${u0?.collar} m), its roof ${under.collarWidth?.toFixed(2)} m thick; ` +
+  const fitLine = `fit: underpass a ${under.section?.height.toFixed(1)} m box from its portals (run on ${u0?.collar} m; ${pastFit.ends[0].collar} m with a second line out 0.15 m past its portal), its roof ${under.collarWidth?.toFixed(2)} m thick; ` +
     `no room: ${none.section ? 'built' : 'not built'}; hillside face ${h0?.face} m in; ${entranceLine}; ${frontLine}; ${waysLine}; a portal mapped 3 m inside the hill runs on ${inside.ends[0].collar} m out, one at the back of a cut ${cut.ends[0].collar} m; 3 m of ground over a 60 m one: ${flat.section ? `a ${flat.section.height.toFixed(1)} m box` : 'not built'}, 2.7 m: ${low.section ? 'built' : 'not built'}, a path under 2.6 m: ${pathUnder.section ? `a ${pathUnder.section.height.toFixed(1)} m box` : 'not built'}; ` +
     `under a valley the floor dips ${dip.floor.dipped.toFixed(1)} m (vault ≥ ${worstCover.toFixed(2)} m under the ground, ≤ ${(worstGrade * 100).toFixed(2)}%); ` +
     `to a dead end under a town ${(500 - stEnd).toFixed(1)} m down; ${underLine}; ${crossLine}; ${fillLine}`;
@@ -2720,6 +2736,18 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
     joinLine += `; a 400 m curve mapped every 60 m: the tube at most ${off.toFixed(2)} m off the arc, turning at most ${(turn * 1000).toFixed(2)} mrad a metre`;
     if (!(off < 0.05 && turn < 2 / R)) problems.push(`a curve's tube: ${off.toFixed(2)} m off the arc, ${(turn * 1000).toFixed(2)} mrad a metre at most`);
   }
+  // (5.18x7) Two lines in one bore whose portals lie 0.15 m apart along it (as the Gotthard road tunnel's two roads at
+  // its north portal): the bore ends at the inner one, the outer one 0.15 m past its end (`past`: fit.js reaches its
+  // mouth out that far, so both roads end on one line); a line's portal 0.15 m inside the bore's end: nothing.
+  {
+    const pastOf = (n) => {
+      const pair = tubesFrom([line([[0, -50], [0, 400]], [END.PORTAL, END.PORTAL]), line([[4.5, n], [4.5, 300]], [END.PORTAL, END.JOIN])]);
+      return (pair.find((t) => t.lines) ?? pair[0]).ends.map((q) => q.past ?? 0);
+    };
+    const farther = pastOf(-50.15), nearer = pastOf(-49.85);
+    joinLine += `; two lines' portals 0.15 m apart: the bore's end ${farther[0].toFixed(2)} m short of the outer one (at its other end ${farther[1]}), with the other line's inside it ${nearer[0]}`;
+    if (!(Math.abs(farther[0] - 0.15) < 0.005 && farther[1] === 0 && nearer[0] === 0 && nearer[1] === 0)) problems.push(`two portals 0.15 m apart: past ${farther.join()} and ${nearer.join()}`);
+  }
   // (5.18u) What of a tube stands over the ground as drawn near its portal (clips.js, on the render thread's copy of
   // the tube as placed; tunnel.wgsl tOverGround leaves it out): a box 6 m high and 6 m wide going north into a hillside
   // rising 1 in 2 from its portal and 0.3 m a metre to its east. Its grid of the ground over the floor: from half a
@@ -2885,6 +2913,59 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
         near(solduno.walks[0], 3.52) && near(solduno.walks[1], 5.02) && !solduno.end && !solduno.under && marks < 1e-5 &&
         lakeEnd.f && !lakeEnd.f.bare && lakeEnd.f.kerbs.join() === '7.5,3.5' && near(lakeEnd.f.fade, 2.25) && lakeEnd.f.start === 0 && lakeEnd.f.flat === 0 && lakeEnd.tris > 0 && lakeEnd.facing === lakeEnd.tris && near(lakeEnd.least, 0) &&
         near(lakeEnd.walks[0], 7.52) && near(lakeEnd.walks[1], 3.52) && lakeEnd.end && lakeEnd.under && grid?.front === null)) problems.push(frontLine);
+  // (5.18x7) A railway's walkways where its track comes off a viaduct (by the Giubiasco side tube they ran on out over
+  // the bridge to the mouth, two blocks standing out of the face): a box 9 m wide for one line, its walkways 1 m wide
+  // and 0.45 m high, the ground 8 m under its floor up to a cliff 3.9 m in left of its middle and 5.9 m right of it. Its
+  // walkways start a row short of where the ground under them first lies 0.3 m under the floor (railKerbs: 3.5 and 5.5 m
+  // in), solid blocks (2 cm in from there), its floor running on out to its mouth, closed at its end and underneath;
+  // every face turned towards its normal. On a hillside 1 in 2 and 0.25 a metre across (1.1 m under the floor at its
+  // left wall): its left walkway from 1 m in, its right one from its mouth. Not a railway's, or a bored one stretched
+  // for three tracks (its walkways giving way): none.
+  const railSec = boxSection({ width: 9, height: 7, walkway: 1, kerb: 0.45 });
+  const railEnd = (over, rail = true) => {
+    const t = new PlacedTube({ key: 'rail', family: 2, length: 35, points: boxPts, sig: 's', box: null, clear: 0,
+      ends: [{ type: TUBE_END.PORTAL, lon: LON, lat: LAT, dirX: 0, dirY: -1 }, { type: TUBE_END.PORTAL, lon: LON, lat: LAT + 35 / my, dirX: 0, dirY: 1 }],
+      fit: [{ collar: 0, rise: 0, half: 4.5, crown: 7, side: 4.5, crossed: false, axis: boxAxis }, null], collarWidth: 0.5,
+      section: { half: railSec.half, spring: railSec.spring, kerb: railSec.kerb, walkway: railSec.walkway, rail, low: { ...railSec.low }, points: railSec.points },
+      floor: Float32Array.of(500, 500), floorStep: 35, portals: [{ key: 'p0', lift: 0, tries: 0 }, null] });
+    const g = clipGrid(t, 0, (lon, lat) => 500 + over((lat - LAT) * my, (lon - LON) * mx)), r = readRing(ringMesh(t, 0, g, boxOrigin));
+    const up = toEcef(LON, LAT, 1).map((v, k) => v - toEcef(LON, LAT, 0)[k]);
+    return { g, r, kerbs: g?.kerbs ?? null, tris: r.tris.length, facing: r.facing,
+      walks: [-1, 1].map((side) => Math.min(...r.verts.filter((v) => near(v.h, 0.45) && side * v.a > 3.5 - 1e-3 && side * v.a < 4.5 + 1e-3).map((v) => v.s))),
+      end: r.tris.some((tri) => acrossFloor(tri, 3.5) && tri.every((v) => near(v.s, 0))),
+      under: r.tris.some((tri) => acrossFloor(tri, 3.5) && tri.every((v) => v.n.reduce((sum, x, k) => sum + x * up[k], 0) < -0.99)) };
+  };
+  const viaduct = railEnd((d, c) => (d >= (c < 0 ? 3.9 : 5.9) ? 12 : -8)), crossSlope = railEnd((d, c) => 0.5 * d + 0.25 * c);
+  const notRail = railEnd((d) => (d >= 3.9 ? 12 : -8), false), wideKerbs = clipGrid(circleTube, 0, hillside)?.kerbs ?? null;
+  const railLine = `a railway's walkways off a viaduct: from ${viaduct.kerbs?.join(' and ')} m in, their ends at ${viaduct.walks.map((v) => v.toFixed(2)).join(' and ')} m, ` +
+    `${viaduct.end ? 'a' : 'no'} floor's end at its mouth, ${viaduct.under ? 'closed' : 'open'} underneath, ${viaduct.facing} of ${viaduct.tris} faces turned towards their normals; ` +
+    `on a hillside sloping across from ${crossSlope.kerbs?.join(' and ')} m in; not a railway's ${notRail.kerbs ? 'kerbs' : 'none'}, a bored one stretched wide ${wideKerbs ? 'kerbs' : 'none'}`;
+  if (!(viaduct.kerbs?.join() === '3.5,5.5' && near(viaduct.walks[0], 3.52) && near(viaduct.walks[1], 5.52) && viaduct.end && viaduct.under && viaduct.tris > 0 && viaduct.facing === viaduct.tris &&
+        crossSlope.kerbs?.join() === '1,0' && crossSlope.facing === crossSlope.tris && notRail.kerbs === null && !notRail.under && wideKerbs === null)) problems.push(railLine);
+  // (5.18x7) Its lining's end meeting a cliff oblique to it (by the lake the Mappo-Morettina tunnel runs into a cliff
+  // whose foot lies 41° from square to it, and its lining's end followed the grid's steps: the ring kinked and jagged
+  // round its right side): the ground 5 cm under the floor up to the cliff's foot, 4 m in at its middle and 0.8 m
+  // further in a metre right, rising 4 in 1 from there. Its lining's end lies on one plane fitted to it (cliffOf: as
+  // steep as 5.4 in 1, 0.8 m further in a metre right, the points it was fitted to within 0.22 m of it, moved out to
+  // the nearest), its roof on it within 3 cm, its walls within 3 cm in front of it and lower down at most 0.3 m behind
+  // it (where they ease into the ground in front), every face turned towards its normal. A cliff that bends (its foot 2 m
+  // in on the left, 7 m on the right), or a hillside rising 1 in 2: none.
+  const cliffAt = (foot) => (d, c) => (d < foot(c) ? -0.05 : Math.min(12, -0.05 + 4 * (d - foot(c))));
+  const oblique = railEnd(cliffAt((c) => 4 + 0.8 * c)), bent = railEnd(cliffAt((c) => (c < 0 ? 2 : 7))), cl = oblique.g?.cliff ?? null;
+  let roofOff = 0, offFrom = Infinity, offTo = -Infinity;
+  for (const v of oblique.r.verts) {
+    if (!cl || v.h < 0.3 || v.s < 0.05 || !(near(Math.abs(v.a), 4.5) || near(v.h, 7))) continue;
+    // (Where the tube is drawn up to reaches a point's height less the shader's 0.1 m of slack.)
+    const off = v.s - (cl.alpha + cl.beta * (v.h - 0.1) + cl.gamma * v.a);
+    offFrom = Math.min(offFrom, off);
+    offTo = Math.max(offTo, off);
+    if (near(v.h, 7)) roofOff = Math.max(roofOff, Math.abs(off));
+  }
+  const cliffLine = `meeting a cliff oblique to it: ${cl ? `its lining's end on a plane ${(1 / cl.beta).toFixed(1)} in 1, ${cl.gamma.toFixed(2)} m further in a metre right, from ${cl.points} points within ${cl.spread.toFixed(2)} m, ` +
+    `its roof within ${(roofOff * 100).toFixed(1)} cm of it, the rest ${offFrom.toFixed(2)} to ${offTo.toFixed(2)} m behind it` : 'no plane'}, ${oblique.facing} of ${oblique.tris} faces turned towards their normals; ` +
+    `a cliff that bends ${bent.g?.cliff ? 'a plane' : 'none'}, a hillside 1 in 2 ${grid?.cliff ? 'a plane' : 'none'}`;
+  if (!(cl && cl.points >= 30 && cl.spread < 0.3 && 1 / cl.beta > 4.5 && 1 / cl.beta < 6.5 && Math.abs(cl.gamma - 0.8) < 0.05 && roofOff < 0.03 && offFrom > -0.03 && offTo < 0.3 &&
+        oblique.tris > 0 && oblique.facing === oblique.tris && bent.g && bent.g.cliff === null && grid && grid.cliff === null)) problems.push(cliffLine);
   const missed = [];
   const unknown = clipGrid(boxCopy(), 0, (lon, lat) => ((lat - LAT) * my > 8 ? null : hillside(lon, lat)), (lon, lat) => missed.push([lon, lat]));
   const axisOnly = axisGrid(boxTube, 0);
@@ -3024,7 +3105,7 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
         Math.abs(mouthOut - 3) > 0.01 || Math.abs(lastPiece[16] - STRIP_FROM) > 1e-6 || Math.abs(lastPiece[17] - STRIP_FROM) > 1e-6 || beforeLast[16] !== 0 || !(beforeLast[12] < 0) ||
         built.join() !== '3,4.25' || lastPiece[18] !== 4 || !flatOk || frontPiece !== '3,-13,-11,-27,0,-16,-4' || Math.abs(fp[3] - o1.half) > 0.02 || Math.abs(fp[16] - o1.inner) > 0.02) problems.push(collarLine);
   }
-  console.log(`tubes meeting: ${pairs.join(', ')} (opening into: ${meetMains}); pieces main ${sMain.length / CUT_FLOATS}, branch ${sBranch.length / CUT_FLOATS}, side by side ${sA.length / CUT_FLOATS}/${sB.length / CUT_FLOATS}; ${joinLine}; ${clipLine}; ${frontLine}; ${endLine}; ${faceLine}; ${collarLine} — ${problems.length ? `WRONG: ${problems.join('; ')}` : 'as built'}`);
+  console.log(`tubes meeting: ${pairs.join(', ')} (opening into: ${meetMains}); pieces main ${sMain.length / CUT_FLOATS}, branch ${sBranch.length / CUT_FLOATS}, side by side ${sA.length / CUT_FLOATS}/${sB.length / CUT_FLOATS}; ${joinLine}; ${clipLine}; ${frontLine}; ${railLine}; ${cliffLine}; ${endLine}; ${faceLine}; ${collarLine} — ${problems.length ? `WRONG: ${problems.join('; ')}` : 'as built'}`);
   if (problems.length) process.exitCode = 1;
 }
 

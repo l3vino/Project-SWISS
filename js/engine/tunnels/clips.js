@@ -53,6 +53,13 @@ const CLIP_SLACK = 0.1, APRON = -1;
  * (lower, the floor runs on over it); metres under its walkways' top the ground beside the floor counts as risen; metres
  * a walkway runs on over its own end (ringMesh: no hairline between the two). */
 const FRONT = -2, FRONT_MOST = 0.5, FRONT_UNDER = 0.1, KERB_UNDER = 0.05, KERB_LAP = 0.02;
+/* (5.18x7) A cliff's plane (cliffOf): the least rise a metre of the ground where the lining's end meets it, and of the
+ * plane; the fewest points of the outline on it; metres its points may lie off one plane; metres apart they are taken
+ * round the outline. */
+const CLIFF_STEEP = 2, CLIFF_LEAST = 6, CLIFF_SPREAD = 1.5, CLIFF_STEP = 0.5;
+/* A railway's walkways start where the ground under them first lies FLOOR_UNDER under the floor (terrain.wgsl: the
+ * terrain's bore opens the ground from there up), where at least WALK_STANDS of them stands at its mouth (railKerbs). */
+const FLOOR_UNDER = 0.3, WALK_STANDS = 0.5;
 /* The lining's end (5.18v): metres it stands out of the ground (up from it, and out of a face along the tube: a row of
  * the grid); its thickness, the tube's roof's (fit.js collarWidth) within these; rows along its outer side. Where the
  * ground over the tube is its roof (it lies the tube's headroom and ROOF_UNDER over the floor and under ROOF_SLOPE:
@@ -85,8 +92,9 @@ const STRIDE = 52;
  * cStep, cols, values: Float32Array (rows × cols, row by row: what the tube is drawn up to, metres over the floor: the
  * ground pushed out by its lining's end, pushGrid), ground (the same of the ground itself), roof (Float32Array: how far
  * the ground is the tube's roof there, 0 to 1), low (the ground with its peaks shaved off, never over it), front (a road
- * tunnel's: frontOf, else null) }, or null where the ground at one of its places is not known (that place handed to
- * `missing`).
+ * tunnel's: frontOf, else null), kerbs (a railway's walkways' starts where the ground lies low in front of its
+ * hillside: railKerbs, else null), cliff (the plane a cliff its lining's end meets lies on: cliffOf, else null) }, or
+ * null where the ground at one of its places is not known (that place handed to `missing`).
  * @param groundAt  (lon, lat) => the ground as drawn there, or null
  * @param missing   (lon, lat) => told the first place whose ground is not known, or null
  */
@@ -120,10 +128,46 @@ export function clipGrid(t, e, groundAt, missing = null) {
   }
   if (rows < 2) return null;
   const g = rows < most ? ground.slice(0, rows * cols) : ground;
-  const { values, roof, low } = pushGrid(g, rows, cols, d0, CLIP_STEP, cStep, t.clear ?? 0, f.bevel ?? null, Boolean(t.road));
-  const grid = { d0, step: CLIP_STEP, rows, c0, cStep, cols, values, ground: g, roof, low, front: null };
+  const shape = { d0, step: CLIP_STEP, rows, c0, cStep, cols }, opening = mouthSection(t, e);
+  const { values, roof, low, cliff } = pushGrid(g, shape, t.clear ?? 0, f.bevel ?? null, Boolean(t.road), outlinePoints(t.section, opening.wide));
+  const grid = { ...shape, values, ground: g, roof, low, cliff, opening, front: null, kerbs: null };
   if (t.road) grid.front = frontOf(t, e, grid);
+  else grid.kerbs = railKerbs(t, e, grid);
   return grid;
+}
+
+/* The section's walkways at portal e of a tube where its bore is as wide as there: { half: its walls' half-width,
+ * inner: its floor's (between its kerbs), kerb: its walkways' height (0 none), wide: how many times the section's width
+ * the bore is }. */
+function mouthSection(t, e) {
+  const sec = t.section, spine = t.spine, o = e ? spine.length - TUBE_POINT : 0, wide = boreWide(sec.half, spine[o + 4], sec.low ?? null);
+  const kerb = sec.kerb > 0 && sec.walkway > 0 ? sec.kerb : 0;
+  return { half: sec.half * wide, inner: kerb > 0 ? (sec.low.inner ?? sec.low.half) * wide : sec.half * wide, kerb, wide };
+}
+
+/* Metres in from the portal a tube's walkways start by its grid, left and right as the tube runs: a row short of where
+ * the ground at its kerb (`inner` metres out), half-way to its wall or at its wall (`half`) first reaches `level` over
+ * the floor; at its mouth (the grid's second row) where that is not within its first `last` rows. */
+function kerbsOf(g, inner, half, level, last) {
+  const mouth = g.d0 + g.step;
+  return [-1, 1].map((side) => {
+    const places = [inner, (inner + half) / 2, half].map((c) => side * c);
+    for (let i = 1; i <= last; i++) if (places.some((c) => rowValue(g.ground, g, i, c) >= level)) return Math.max(mouth, g.d0 + (i - 1) * g.step);
+    return mouth;
+  });
+}
+
+/* Where a railway's walkways start by portal e, from its grid (5.18x7: by the Giubiasco side tube its track comes off a
+ * viaduct, and its walkways ran on out over the bridge to the mouth, two blocks standing out of the face): where the
+ * ground under them first lies FLOOR_UNDER under the floor (from there up the terrain's bore opens it, so no slot opens
+ * beside the floor), a row short; in front of that its floor runs on alone, a slab closed at its sides and underneath
+ * (ringMesh). Left and right as frontOf's kerbs; null where they start at its mouth both, it has none, or less than
+ * WALK_STANDS of them stands there (a bored tube stretched wide: tunnel.c walkway_at). */
+function railKerbs(t, e, g) {
+  const { half, inner, kerb, wide } = mouthSection(t, e);
+  if (!t.section.rail || !(kerb > 0) || walkwayAt(wide) < WALK_STANDS) return null;
+  const kerbs = kerbsOf(g, inner, half, -FLOOR_UNDER, g.rows - 1), mouth = g.d0 + g.step;
+  return kerbs[0] > mouth + 1e-6 || kerbs[1] > mouth + 1e-6 ? kerbs : null;
 }
 
 /**
@@ -147,16 +191,10 @@ export function clipGrid(t, e, groundAt, missing = null) {
  *          the lake the hillside's foot lies 3 m past that line half-way, and an edge followed it across the road).
  */
 function frontOf(t, e, g) {
-  const sec = t.section, spine = t.spine, o = e ? spine.length - TUBE_POINT : 0, wide = boreWide(sec.half, spine[o + 4], sec.low ?? null);
-  const half = sec.half * wide, kerb = sec.kerb > 0 && sec.walkway > 0 ? sec.kerb : 0, inner = kerb > 0 ? (sec.low.inner ?? sec.low.half) * wide : half;
+  const { half, inner, kerb } = mouthSection(t, e);
   // (The grid's second row is at its mouth; as far in as the terrain keeps that ground, cuts.js addFronts.)
   const dOf = (i) => g.d0 + i * g.step, mouth = dOf(1), last = Math.min(g.rows - 1, Math.floor(Math.min(FRONT_IN, t.length / 2 - mouth) / g.step));
-  const level = kerb > 0 ? kerb - KERB_UNDER : FACE_LEVEL;
-  const kerbs = [-1, 1].map((side) => {
-    const places = [inner, (inner + half) / 2, half].map((c) => side * c);
-    for (let i = 1; i <= last; i++) if (places.some((c) => rowValue(g.ground, g, i, c) >= level)) return Math.max(mouth, dOf(i - 1));
-    return mouth;
-  });
+  const kerbs = kerbsOf(g, inner, half, kerb > 0 ? kerb - KERB_UNDER : FACE_LEVEL, last);
   let bare = true, first = last + 1, fade = 0;
   for (let j = 0; j < g.cols; j++) {
     const c = g.c0 + j * g.cStep;
@@ -187,9 +225,13 @@ function frontOf(t, e, g) {
  * road before it, a slice of its vault and its ring loose there); in a road tunnel's (`road`) those cells say how high
  * the ground lies (FRONT: its floor and walkways start there too, frontOf). And `low`: the ground with its peaks shaved
  * off the same way (never over it), which the ring's outer side runs in under.
- * `plane`: { a, b } (a + b d over the floor d metres in, level across) or null. { values, roof, low } as clipGrid's. */
-function pushGrid(G, rows, cols, d0, step, cStep, clear, plane, road) {
-  const n = G.length, mask = new Float32Array(n);
+ * And where its lining's end meets a cliff before that plane (or with none), up to the plane the cliff lies on
+ * (cliffOf, 5.18x7), from the cliff's foot in, but never over the ground CLIFF_SPREAD metres on (RING_OUT over it):
+ * over a gully the lining's end follows the ground.
+ * `g`: the grid's { d0, step, rows, c0, cStep, cols }; `plane`: { a, b } (a + b d over the floor d metres in, level
+ * across) or null; `outline`: outlinePoints, or null. { values, roof, low, cliff } as clipGrid's. */
+function pushGrid(G, g, clear, plane, road, outline) {
+  const { rows, cols, d0, step, c0, cStep } = g, n = G.length, mask = new Float32Array(n);
   for (let i = 0; i < rows; i++) {
     const i0 = Math.max(0, i - 1), i1 = Math.min(rows - 1, i + 1);
     for (let j = 0; j < cols; j++) {
@@ -213,11 +255,90 @@ function pushGrid(G, rows, cols, d0, step, cStep, clear, plane, road) {
     const p = plane.a + plane.b * (d0 + i * step);
     for (let j = 0; j < cols; j++) values[i * cols + j] = Math.max(values[i * cols + j], p);
   }
+  const front = new Uint8Array(n);
   for (let j = 0; j < cols; j++) {
-    for (let k = j; k < n && G[k] < FACE_LEVEL; k += cols) values[k] = road ? FRONT + Math.min(FRONT_MOST, Math.max(-FRONT_MOST, G[k])) : APRON;
+    for (let k = j; k < n && G[k] < FACE_LEVEL; k += cols) {
+      front[k] = 1;
+      values[k] = road ? FRONT + Math.min(FRONT_MOST, Math.max(-FRONT_MOST, G[k])) : APRON;
+    }
+  }
+  const cliff = outline ? cliffOf(G, values, g, outline, plane) : null, ahead = Math.round(CLIFF_SPREAD / step);
+  for (let i = 0; cliff && i < rows; i++) {
+    for (let j = 0, k = i * cols; j < cols; j++, k++) {
+      if (front[k]) continue;
+      let near = G[k];
+      for (let q = i + 1; q <= Math.min(rows - 1, i + ahead); q++) near = Math.max(near, G[q * cols + j]);
+      const p = (d0 + i * step - cliff.alpha - cliff.gamma * (c0 + j * cStep)) / cliff.beta;
+      values[k] = Math.max(values[k], Math.min(p, near + RING_OUT));
+    }
   }
   for (let k = 0; k < n; k++) values[k] += (G[k] - CLIP_SLACK - values[k]) * roof[k];
-  return { values, roof, low };
+  return { values, roof, low, cliff };
+}
+
+/* The plane a cliff the tube runs into is taken to lie on (5.18x7: where the Mappo-Morettina tunnel runs into the cliff
+ * by the lake, the cliff's foot 41° from square to it, its lining's end followed the cliff as the grid has it: between
+ * its columns, 0.72 m apart, the cliff's edge in steps, the ring kinked and jagged round its right side). Fitted to
+ * where what the tube is drawn up to (`values`: the ground pushed out, the plane its lining ends on, nothing in front
+ * of its hillside) first reaches the outline's points (`outline`, [[c, y], …]), at each where the ground rises
+ * CLIFF_STEEP or more a metre there and the lining's plane (`plane`) is not what reaches it, CLIFF_LEAST of them at
+ * least: d = alpha + beta y + gamma c (metres in where it reaches y metres over the floor, c right of the bore's middle),
+ * moved out to the nearest of them, so the ground nowhere reaches the lining's end before it; null where they lie on
+ * no plane within CLIFF_SPREAD (a cliff that bends) or it would not be that steep. The lining's end lies on it there
+ * (one slope across the cliff, fitted as the lake's lies within 0.3 m), and where the ground rises gently (as at that
+ * cliff's left foot) it follows the ground: one slope over both stood up to 4.6 m in front of the cliff there. */
+function cliffOf(G, values, g, outline, plane) {
+  const P = [];
+  for (const [c, y] of outline) {
+    const r = reachOf(values, g, c, y, CLIP_SLACK);
+    if (r.r < 1 || r.r >= g.rows - 1 || (plane && plane.a + plane.b * r.d >= y - CLIP_SLACK - 1e-3)) continue;
+    const rise = Math.max(rowValue(G, g, r.r, c) - rowValue(G, g, r.r - 1, c), rowValue(G, g, r.r + 1, c) - rowValue(G, g, r.r, c)) / g.step;
+    if (rise >= CLIFF_STEEP) P.push([c, y, r.d]);
+  }
+  if (P.length < CLIFF_LEAST) return null;
+  const f = planeThrough(P);
+  if (!f || !(f[1] > 1e-6) || 1 / f[1] < CLIFF_STEEP) return null;
+  let lo = Infinity, hi = -Infinity;
+  for (const [c, y, d] of P) { const r = d - f[0] - f[1] * y - f[2] * c; lo = Math.min(lo, r); hi = Math.max(hi, r); }
+  return hi - lo <= CLIFF_SPREAD ? { alpha: f[0] + lo, beta: f[1], gamma: f[2], points: P.length, spread: hi - lo } : null;
+}
+
+/* The least squares plane d = alpha + beta y + gamma c through points [c, y, d]: [alpha, beta, gamma], or null. */
+function planeThrough(P) {
+  const S = [[0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]];
+  for (const [c, y, d] of P) {
+    const x = [1, y, c];
+    for (let i = 0; i < 3; i++) { for (let j = 0; j < 3; j++) S[i][j] += x[i] * x[j]; S[i][3] += x[i] * d; }
+  }
+  for (let i = 0; i < 3; i++) {
+    let p = i;
+    for (let k = i + 1; k < 3; k++) if (Math.abs(S[k][i]) > Math.abs(S[p][i])) p = k;
+    if (Math.abs(S[p][i]) < 1e-9) return null;
+    [S[i], S[p]] = [S[p], S[i]];
+    for (let k = 0; k < 3; k++) {
+      if (k === i) continue;
+      const m = S[k][i] / S[i][i];
+      for (let j = i; j < 4; j++) S[k][j] -= m * S[i][j];
+    }
+  }
+  return S.map((r, i) => r[3] / r[i]);
+}
+
+/* The outline's points the lining's end runs round (ringOutline's run, from FACE_LEVEL over the floor up) as drawn for
+ * a bore `w` times the section's width, CLIFF_STEP apart at most: [[c, y], …], or null. */
+function outlinePoints(sec, w) {
+  const o = sec?.points ? ringOutline(sec, w) : null;
+  if (!o) return null;
+  const D = o.run.map(([a, h]) => drawnPoint(sec, a, h, w)), out = [];
+  for (let k = 0; k + 1 < D.length; k++) {
+    const [ax, ay] = D[k], [bx, by] = D[k + 1], m = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / CLIFF_STEP));
+    for (let i = 0; i <= m; i++) {
+      if (i === m && k + 2 < D.length) break;
+      const c = ax + ((bx - ax) * i) / m, y = ay + ((by - ay) * i) / m;
+      if (y >= FACE_LEVEL) out.push([c, y]);
+    }
+  }
+  return out;
 }
 
 /* A grid's cells each folded with the eight round it (f: Math.min wears a patch's edge off, Math.max grows it back). */
@@ -462,7 +583,7 @@ function ringPointAt(run, sec, p, w) {
  * the ground is RING_BURY over that, round the cross-section's walls and vault as the mesh stretches them for the bore
  * where each point ends (tunnel.c placed), as thick as its roof, its corners shared and shaded smooth; none where the
  * ground there is the tube's roof (closed where it stops), and under it the end of the floor and the walkways (a road
- * tunnel's where each starts: frontOf).
+ * tunnel's where each starts: frontOf; a railway's walkways where they start: railKerbs).
  * { vertices: ArrayBuffer (STRIDE each, positions from the mesh's origin), indices: Uint32Array }, or null.
  * @param origin  the tube's mesh's origin (earth-centred, metres)
  */
@@ -585,9 +706,10 @@ export function ringMesh(t, e, g, origin) {
     }
   }
   // Under it, the end of the floor and the walkways where the way runs out to (the mouth), down RING_FOOT under the
-  // floor as its foot reaches, facing out of the tube. A road tunnel's where each starts (frontOf): a walkway a solid
-  // block there, its outer side closed up to where its wall starts and its kerb run on down; its floor, where it runs on
-  // over lower ground, a slab, its sides closed up to the walkways (or the walls) and underneath.
+  // floor as its foot reaches, facing out of the tube. A road tunnel's where each starts (frontOf), and a railway's
+  // walkways where they start further in (railKerbs): a walkway a solid block there, its outer side closed up to where
+  // its wall starts and its kerb run on down; its floor, where it runs on over lower ground, a slab, its sides closed up
+  // to the walkways (or the walls) and underneath.
   const panel = (corners, facing) => {
     const at = corners.map(([d, c, y]) => place(d, c, y)), nrm = facing(at[0]);
     quad(...at.map((pl, k) => vertex(pl, nrm, corners[k][1], corners[k][2])), nrm);
@@ -599,21 +721,21 @@ export function ringMesh(t, e, g, origin) {
     for (let k = 0; k < n; k++) strip(from + ((to - from) * k) / n, from + ((to - from) * (k + 1)) / n);
   };
   const sideOf = (from, to, c, y, side) => alongIt(from, to, (a, b) => panel([[a, c, y], [b, c, y], [b, c, -RING_FOOT], [a, c, -RING_FOOT]], aside(side)));
-  const wm = wideAt(-collar), front = g.front ?? null;
+  const wm = wideAt(-collar), front = g.front ?? null, kerbs = front?.kerbs ?? g.kerbs ?? null;
   for (let i = 0; i + 1 < bottom.length; i++) {
     const [c0, y0] = drawnPoint(sec, bottom[i][0], bottom[i][1], wm), [c1, y1] = drawnPoint(sec, bottom[i + 1][0], bottom[i + 1][1], wm);
     if (Math.abs(c1 - c0) < 1e-3) continue;
-    const walkway = y0 > 1e-3, side = c0 + c1 > 0 ? 1 : -1, d = front && walkway ? front.kerbs[side > 0 ? 1 : 0] + KERB_LAP : -collar;
+    const walkway = y0 > 1e-3, side = c0 + c1 > 0 ? 1 : -1, d = kerbs && walkway ? kerbs[side > 0 ? 1 : 0] + KERB_LAP : -collar;
     if (front?.bare && !walkway) continue;
     panel([[d, c0, y0], [d, c1, y1], [d, c1, -RING_FOOT], [d, c0, -RING_FOOT]], outward);
-    if (!front) continue;
+    if (!kerbs) continue;
     const wallFrom = (c, y) => reachOf(g.values, g, c, y, CLIP_SLACK).d;
     if (walkway) {
       const [kerb, wall] = side > 0 ? [Math.min(c0, c1), Math.max(c0, c1)] : [Math.max(c0, c1), Math.min(c0, c1)], to = wallFrom(wall, y0);
       sideOf(d, to, wall, y0, side);
       sideOf(d, to, kerb, 0, -side);
     } else {
-      const c = Math.max(c0, c1), ends = [-1, 1].map((s, k) => (sec.kerb > 0 && sec.walkway > 0 ? front.kerbs[k] : wallFrom(s * c, 0)));
+      const c = Math.max(c0, c1), ends = [-1, 1].map((s, k) => (sec.kerb > 0 && sec.walkway > 0 ? kerbs[k] : wallFrom(s * c, 0)));
       sideOf(d, ends[0], -c, 0, -1);
       sideOf(d, ends[1], c, 0, 1);
       alongIt(d, Math.max(...ends), (a, b) => panel([[a, -c, -RING_FOOT], [b, -c, -RING_FOOT], [b, c, -RING_FOOT], [a, c, -RING_FOOT]], down));

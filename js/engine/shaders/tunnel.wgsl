@@ -94,12 +94,13 @@ struct Tube {
   // Per portal (5.18u, tunnels/clips.js): its grid of the ground as drawn over the floor: its first row's metres in from
   // the portal (out of it negative), metres between rows, its first column's metres right of the bore's middle, metres
   // between columns (clipA); its rows, its columns, where its values start in clipGround, what it is (clipB): 0 none, 1 a
-  // grid, 2 a road tunnel's with its front marked (CLIP_FRONT), 3 one whose floor is left out over lower ground there.
+  // grid, 2 a road tunnel's with its front marked (CLIP_FRONT), 3 one whose floor is left out over lower ground there,
+  // 4 a railway's whose walkways start further in (clips.js railKerbs).
   clipA      : array<vec4f, 2>,
   clipB      : array<vec4f, 2>,
-  // Metres in from each portal its sides start, its walkways' ends there (a road tunnel's: clips.js frontOf): its first
-  // end's left and right one (as the tube runs), its last end's. Per portal, metres past the line between the two its
-  // road looks as in the open.
+  // Metres in from each portal its sides start, its walkways' ends there (a road tunnel's: clips.js frontOf; a
+  // railway's: railKerbs): its first end's left and right one (as the tube runs), its last end's. Per portal, metres past
+  // the line between the two its road looks as in the open.
   kerbs      : vec4f,
   fades      : vec2f,
 };
@@ -689,7 +690,9 @@ fn fs(in : VSOut) -> @location(0) vec4f {
 // A road tunnel starts where its hillside does (5.18x's third fix: clips.js frontOf): in front of it (the grid's cells
 // there carry CLIP_FRONT and the ground over the floor) its walkways are left out up to where each starts, `kerbs`, and
 // where the ground in front is the road all across (clipB 3), its floor wherever that ground lies under it (over it the
-// floor runs on beneath, so no gap shows from inside at the ground's edge).
+// floor runs on beneath, so no gap shows from inside at the ground's edge). A railway's walkways start where the ground
+// under them reaches up to where the terrain's bore opens it (5.18x7, clipB 4: clips.js railKerbs, as off a viaduct);
+// its floor runs on.
 const CLIP_SLACK : f32 = 0.1;
 const CLIP_FRONT : f32 = -2.0;
 const CLIP_OUT : f32 = 0.5;     // metres out of its mouth a portal's grid starts (clips.js)
@@ -707,6 +710,7 @@ fn tOverGround(in : VSOut) -> bool {
   if (b.w < 0.5 || (way && b.w < 1.5)) { return false; }
   let d = select(d0, d1, e == 1u);
   let x = in.ah.x - in.bore.x;
+  if (way && b.w > 3.5) { return m == T_WALKWAY && d < tube.kerbs[2u * e + select(0u, 1u, x > 0.0)]; }
   if (way) { tOpenIn = d - a.x - CLIP_OUT; }
   if (m == T_FLOOR) {
     // Metres in from where the hillside has risen all across it (as slanted as its sides start); none of it left

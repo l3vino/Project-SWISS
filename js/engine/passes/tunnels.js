@@ -203,14 +203,17 @@ export class TunnelsPass {
       w[o + 26] = m.ways;
       d[o + 27] = m.crown ?? 0;
       // Its portals' grids of the ground as drawn (5.18u, tunnel.wgsl tOverGround): per end clipA, then per end clipB;
-      // and where a road tunnel's walkways start by each, and its road's look in the open ends (clips.js frontOf).
+      // and where a road tunnel's walkways start by each, and its road's look in the open ends (clips.js frontOf); a
+      // railway's walkways where they start further in (railKerbs).
       let clipped = false;
       for (let e = 0; e < 2; e++) {
         const g = m.tube?.clips?.[e], slot = g ? this.#clipSlot(g) : -1, a = o + CLIP_AT + 4 * e, b = o + CLIP_AT + 8 + 4 * e;
         if (slot < 0) { d.fill(0, a, a + 4); d.fill(0, b, b + 4); continue; }
         d[a] = g.d0; d[a + 1] = g.step; d[a + 2] = g.c0; d[a + 3] = g.cStep;
-        d[b] = g.rows; d[b + 1] = g.cols; d[b + 2] = slot * CLIP_FLOATS; d[b + 3] = g.front ? (g.front.bare ? 3 : 2) : 1;
-        if (g.front) { d.set(g.front.kerbs, o + KERBS_AT + 2 * e); d[o + FADES_AT + e] = g.front.fade; }
+        d[b] = g.rows; d[b + 1] = g.cols; d[b + 2] = slot * CLIP_FLOATS; d[b + 3] = g.front ? (g.front.bare ? 3 : 2) : g.kerbs ? 4 : 1;
+        const kerbs = g.front?.kerbs ?? g.kerbs;
+        if (kerbs) d.set(kerbs, o + KERBS_AT + 2 * e);
+        if (g.front) d[o + FADES_AT + e] = g.front.fade;
         clipped = true;
       }
       this.clipped[this.draws.length] = clipped ? 1 : 0;

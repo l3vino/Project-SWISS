@@ -155,13 +155,17 @@ export function portalPinsFor(runs, floors, tile = { z: 0, x: 0, y: 0, extent: 0
       }
       if (!best) continue;
       // Out of one whose tube runs on out of it (its collar: to where its floor meets the ground, or under a way
-      // crossing over its mouth), the road's metres up to there are in the tube.
+      // crossing over its mouth), the road's metres up to there are in the tube: to its mouth's line across it, from
+      // wherever this line comes out of the hill (5.18x7: at the Gotthard road tunnel's north portal the second road's
+      // portal lies 0.15 m further out than the first's, where the tube ends, and its level ended that much out of the
+      // mouth, the hillside standing between the two roads' ends; its mouth reaches that far at least, fit.js).
       const collar = Math.max(0, best.collar ?? 0);
-      if (collar > 0) inTube(pin.line, pin.s, pin.s + pin.dir * collar);
+      const ahead = (lon - best.lon) * m * (best.outX ?? 0) + (lat - best.lat) * 111132 * (best.outY ?? 0), toMouth = Math.max(0, collar - ahead);
+      if (toMouth > 0) inTube(pin.line, pin.s, pin.s + pin.dir * toMouth);
       // Its way meets the floor at the mouth (see the top): pinned there, the ground beyond it, its level ending square.
       if (Number.isFinite(best.height)) {
         const rise = Math.max(-RISE_MOST, Math.min(RISE_MOST, best.rise ?? 0)), z = pinnedRoadAt(best.height, rise, collar);
-        const px = pin.x + ((best.outX ?? 0) * collar) / mpu, py = pin.y - ((best.outY ?? 0) * collar) / mpu, ps = pin.s + pin.dir * collar;
+        const px = pin.x + ((best.outX ?? 0) * toMouth) / mpu, py = pin.y - ((best.outY ?? 0) * toMouth) / mpu, ps = pin.s + pin.dir * toMouth;
         out.push(px, py, ps, z, pin.dir * rise, pin.line, pin.dir * MOUTH_PIN);
         h = Math.imul(h ^ (pin.line * 31 + Math.round(ps * 2)), 16777619);
         h = Math.imul(h ^ Math.round(z * 10), 16777619);

@@ -127,7 +127,7 @@ export class TubeQuery {
       // Only where the tube is (from its mouth, its collar out of a portal; a road tunnel's from its hillside's foot on,
       // but for what is built, cut away from its mouth on: `past`, none of it in front where its way goes on as a
       // bridge).
-      const f = t.fit, e = s < L / 2 ? 0 : 1, front = t.clips?.[e]?.front ?? null, d = e ? L - s : s;
+      const f = t.fit, e = s < L / 2 ? 0 : 1, grid = t.clips?.[e] ?? null, front = grid?.front ?? null, d = e ? L - s : s;
       if (d < (f[e] ? (front && !past ? front.start : -f[e].collar - (f[e].deck ? 0 : past)) : 0)) continue;
       const sec = t.section, half = sec.half + extra, a = across - middle;
       if (Math.abs(a) > half + 0.5) continue;
@@ -148,8 +148,10 @@ export class TubeQuery {
       const inside = half - Math.abs(a);
       if (inside <= best) continue;
       best = inside;
-      // The ground to stand on: a walkway's kerb higher beside the floor.
-      const kerbFrom = sec.kerb > 0 && sec.walkway > 0 && !(front && d < front.kerbs[a > 0 ? 1 : 0])
+      // The ground to stand on: a walkway's kerb higher beside the floor (from where it starts: clips.js frontOf,
+      // railKerbs).
+      const kerbs = front?.kerbs ?? grid?.kerbs ?? null;
+      const kerbFrom = sec.kerb > 0 && sec.walkway > 0 && !(kerbs && d < kerbs[a > 0 ? 1 : 0])
         ? (sec.arch && sec.low.top < sec.spring ? sec.low.half : sec.half - sec.walkway) * wide : Infinity;
       out.record = t; out.s = s; out.floor = floor; out.top = top; out.across = a; out.half = half;
       out.ground = floor + (Math.abs(a) > kerbFrom ? sec.kerb : 0);
