@@ -93,9 +93,9 @@ struct Tube {
   crown      : f32,     // metres up its vault's crown is, one line's section (the bore lifts it as it does the lamps)
   // Per portal (5.18u, tunnels/clips.js): its grid of the ground as drawn over the floor: its first row's metres in from
   // the portal (out of it negative), metres between rows, its first column's metres right of the bore's middle, metres
-  // between columns (clipA); its rows, its columns, where its values start in clipGround, what it is (clipB): 0 none, 1 a
-  // grid, 2 a road tunnel's with its front marked (CLIP_FRONT), 3 one whose floor is left out over lower ground there,
-  // 4 a railway's whose walkways start further in (clips.js railKerbs).
+  // between columns (clipA); its rows, its columns, where its values start in clipGround (a road tunnel's ways right
+  // after them, 5.18x9), what it is (clipB): 0 none, 1 a grid, 2 a road tunnel's with its front marked (CLIP_FRONT), 3
+  // one whose floor is left out over lower ground there, 4 a railway's whose walkways start further in (railKerbs).
   clipA      : array<vec4f, 2>,
   clipB      : array<vec4f, 2>,
   // Metres in from each portal its sides start, its walkways' ends there (a road tunnel's: clips.js frontOf; a
@@ -676,9 +676,10 @@ fn fs(in : VSOut) -> @location(0) vec4f {
 
 // A tube is the air through the hill (5.18u, his words on 5.18t: "A tunnel is just essentially air that goes through a
 // mountain", "just put the whole in"): near its portals, what of it stands over the ground as drawn is left out
-// (tunnels/clips.js: a portal's grid of that ground over the floor, pushed out by the lining's end standing out of it,
-// 5.18v), and its walls and vault end in that lining (the ring, clips.js ringMesh). The nearer portal's grid, between
-// its four nearest places; past its last row the ground stays over the vault. Never what the way runs on and the ring
+// (tunnels/clips.js: a portal's grid over the floor of what the tube is drawn up to: one slice through it in front of
+// where the ground meets it, 5.18x9, his words on 5.18x8: "the end should be cut with one slice"), and its walls and
+// vault end in its lining (the ring, clips.js ringMesh). The nearer portal's grid, between its four nearest places (a
+// plane is held exactly); past its last row the ground stays over the vault. Never what the way runs on and the ring
 // (5.18v: the floor, the ballast and the rails, the walkways: up to then the ballast and rails over ground lying a
 // little over the floor in a mouth were left out, a gap of 1.5 m in all four tracks at the Ceneri north portal).
 // CLIP_SLACK: metres a pixel may stand over the ground as the grid has it and still be drawn (the grid misses the
@@ -687,8 +688,9 @@ fn fs(in : VSOut) -> @location(0) vec4f {
 // fans) goes where the vault over it goes: it is tested at the crown, not at its own height (5.18w: where the Ceneri base
 // tunnel's north portal ends on its steep bevel, the conductor rails ran on a metre past the vault cut over them, beams
 // hanging in the open; the vault right over one is lower than the crown, so it stands a little further out than they).
-// A road tunnel starts where its hillside does (5.18x's third fix: clips.js frontOf): in front of it (the grid's cells
-// there carry CLIP_FRONT and the ground over the floor) its walkways are left out up to where each starts, `kerbs`, and
+// A road tunnel starts where its hillside does (5.18x's third fix: clips.js frontOf): in front of it (the cells of its
+// grid's ways there carry CLIP_FRONT and the ground over the floor) its walkways are left out up to where each starts,
+// `kerbs`, and
 // where the ground in front is the road all across (clipB 3), its floor wherever that ground lies under it (over it the
 // floor runs on beneath, so no gap shows from inside at the ground's edge). A railway's walkways start where the ground
 // under them reaches up to where the terrain's bore opens it (5.18x7, clipB 4: clips.js railKerbs, as off a viaduct);
@@ -725,7 +727,7 @@ fn tOverGround(in : VSOut) -> bool {
   let r0 = min(floor(rr), b.x - 2.0);
   let c0 = min(floor(cc), b.y - 2.0);
   let n = u32(b.y);
-  let i = u32(b.z) + u32(r0) * n + u32(c0);
+  let i = u32(b.z) + select(0u, u32(b.x) * n, way) + u32(r0) * n + u32(c0);
   let fc = cc - c0;
   let g = mix(mix(clipGround[i], clipGround[i + 1u], fc), mix(clipGround[i + n], clipGround[i + n + 1u], fc), rr - r0);
   if (way) {

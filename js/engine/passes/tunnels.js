@@ -28,7 +28,7 @@ import { DEPTH_FORMAT } from '../gpu.js';
 import { loadShader } from '../shaders.js';
 import { EYE } from '../tunnels/view.js';
 import { nearestFirst, cutsReach, CUT_FLOATS, CUT_MOST, CUT_HEADER, CUT_SLOT_FLOATS, CUT_SLOT_BYTES } from '../tunnels/cuts.js';
-import { CLIP_FLOATS } from '../tunnels/clips.js';
+import { CLIP_SLOT_FLOATS } from '../tunnels/clips.js';
 
 const MAX_TUBES = 128;
 const SLOT_STRIDE = 256;
@@ -126,7 +126,7 @@ export class TunnelsPass {
     this.meetSig = '';
     // The portals' grids (5.18u): which slot each holds, the frame each slot was last drawn in, the free ones.
     this.clipBuffer = device.createBuffer({
-      label: 'tunnel-clips', size: CLIP_SLOTS * CLIP_FLOATS * 4,
+      label: 'tunnel-clips', size: CLIP_SLOTS * CLIP_SLOT_FLOATS * 4,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     });
     this.clipSlotOf = new Map();
@@ -210,7 +210,7 @@ export class TunnelsPass {
         const g = m.tube?.clips?.[e], slot = g ? this.#clipSlot(g) : -1, a = o + CLIP_AT + 4 * e, b = o + CLIP_AT + 8 + 4 * e;
         if (slot < 0) { d.fill(0, a, a + 4); d.fill(0, b, b + 4); continue; }
         d[a] = g.d0; d[a + 1] = g.step; d[a + 2] = g.c0; d[a + 3] = g.cStep;
-        d[b] = g.rows; d[b + 1] = g.cols; d[b + 2] = slot * CLIP_FLOATS; d[b + 3] = g.front ? (g.front.bare ? 3 : 2) : g.kerbs ? 4 : 1;
+        d[b] = g.rows; d[b + 1] = g.cols; d[b + 2] = slot * CLIP_SLOT_FLOATS; d[b + 3] = g.front ? (g.front.bare ? 3 : 2) : g.kerbs ? 4 : 1;
         const kerbs = g.front?.kerbs ?? g.kerbs;
         if (kerbs) d.set(kerbs, o + KERBS_AT + 2 * e);
         if (g.front) d[o + FADES_AT + e] = g.front.fade;
@@ -238,8 +238,11 @@ export class TunnelsPass {
       }
       slot = this.clipFree.pop();
       this.clipSlotOf.set(g, slot);
-      this.device.queue.writeBuffer(this.clipBuffer, slot * CLIP_FLOATS * 4, g.values.buffer, g.values.byteOffset, g.values.byteLength);
-      this.device.journal?.note('written', 'tunnel clip grid', g.values.byteLength);
+      // (Its values, then a road tunnel's ways: what tunnel.wgsl cuts its floor and walkways by, 5.18x9.)
+      const at = slot * CLIP_SLOT_FLOATS * 4;
+      this.device.queue.writeBuffer(this.clipBuffer, at, g.values.buffer, g.values.byteOffset, g.values.byteLength);
+      if (g.ways) this.device.queue.writeBuffer(this.clipBuffer, at + g.values.byteLength, g.ways.buffer, g.ways.byteOffset, g.ways.byteLength);
+      this.device.journal?.note('written', 'tunnel clip grid', g.values.byteLength + (g.ways?.byteLength ?? 0));
     }
     this.clipUsed[slot] = this.clipFrame;
     return slot;

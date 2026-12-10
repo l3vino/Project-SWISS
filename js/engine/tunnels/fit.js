@@ -77,7 +77,8 @@ const SOIL = 0.5, FILL_LEAST = 0.2;
 const ALONG_NEAR = 4, ALONG_FAR = 8, NEAR_PORTAL = 120;
 export const FAR_LEVEL = 15;
 /* The face: where the ground first rises FACE_LEVEL over the floor and stays so FACE_RUN metres on; looked for up to
- * FACE_FARTHEST in. (clips.js: the tube's lining starts where the ground has risen FACE_LEVEL.) */
+ * FACE_FARTHEST in. (clips.js: the slice the tube's lining ends on lies in front of where the ground has risen
+ * FACE_LEVEL between its walls, and a road tunnel's floor and walkways start there.) */
 export const FACE_LEVEL = 0.3;
 const FACE_RUN = 3, FACE_FARTHEST = 10;
 /* A railway portal's own front (5.18x, faceSlope): the ground over the tube's middle half rising within FACE_NEAR of

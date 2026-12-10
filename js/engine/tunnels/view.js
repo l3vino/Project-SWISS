@@ -212,7 +212,9 @@ export class TunnelView {
    * The tunnels for the probe: the thread's report of its tubes (tunnels.js report), with what only this thread
    * knows: whether the camera is in its mesh, what of it near each portal stands over the ground as drawn (clips.js:
    * the grid's rows, columns and reach, whether it is the fit's coarse one, how many of its places stand under the
-   * vault and how many are its roof, where a road tunnel starts) and its lining's ends (their triangles); the portals;
+   * vault and how many are its roof, where a road tunnel starts, the slice its lining ends on: metres in at the floor
+   * and the middle, its lean and turn, and how far the tube stands out of the ground) and its lining's ends (their
+   * triangles); the portals;
    * the bore the camera is in.
    * @param camera    { lon, lat, height }
    */
@@ -230,9 +232,9 @@ export class TunnelView {
         across: [r2(g.c0), r2(g.cStep)], opening: g.opening ? Object.fromEntries(Object.entries(g.opening).map(([k, v]) => [k, r2(v)])) : null,
         open: g.ground.reduce((n, v) => n + (v < (m.tube.fit[e]?.crown ?? 0) ? 1 : 0), 0),
         roof: g.roof ? g.roof.reduce((n, v) => n + (v >= 0.5 ? 1 : 0), 0) : 0,
-        front: g.front ? { bare: g.front.bare, kerbs: g.front.kerbs.map(r2), start: r2(g.front.start), flat: r2(g.front.flat) } : null,
-        kerbs: g.kerbs ? g.kerbs.map(r2) : null,
-        cliff: g.cliff ? { foot: r2(g.cliff.alpha), slope: r2(1 / g.cliff.beta), tilt: r2(-g.cliff.gamma / g.cliff.beta), points: g.cliff.points, spread: r2(g.cliff.spread) } : null }) : null;
+        front: g.front ? { bare: g.front.bare, kerbs: g.front.kerbs.map(r2), rise: g.front.rise.map(r2), start: r2(g.front.start), flat: r2(g.front.flat) } : null,
+        kerbs: g.kerbs ? g.kerbs.map(r2) : null, rise: g.rise ? g.rise.map(r2) : null,
+        slice: g.slice ? { at: r2(g.slice.a), lean: r2(g.slice.beta), turn: r2(g.slice.gamma), points: g.slice.points, out: g.slice.out.map(r2) } : null }) : null;
       // (Its lining's ends round its mouths: their triangles, 5.18v.)
       t.rings = m ? (m.tube.rings ?? [null, null]).map((r) => (r ? r.indexCount / 3 : 0)) : null;
     }

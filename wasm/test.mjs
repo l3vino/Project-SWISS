@@ -2752,13 +2752,14 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   // the tube as placed; tunnel.wgsl tOverGround leaves it out): a box 6 m high and 6 m wide going north into a hillside
   // rising 1 in 2 from its portal and 0.3 m a metre to its east. Its grid of the ground over the floor: from half a
   // metre out of its mouth, rows half a metre apart, 11 columns 0.7 m apart over its 7 m; to where the ground stands a
-  // metre over its crown at every column (16.5 m in) and 1 m more. (5.18v) The tube drawn up to the ground pushed out by
-  // its lining's end, 0.5 m over it (as high as the ground a row on, out of a face): a pixel 4 m in over its middle
-  // stands out over 2.5 m up and 0.1 m more (not at 2.5 m); 2 m east of its middle over 3.1 m; none past the grid. Made
-  // again only once the ground drawn under it changes (its tiles' indexes at its corners and middle); not where a
-  // place's ground is not known (its tile asked for); and till the ground as drawn is known, one from the fit's ground
-  // along its axis (not pushed: no lining stands out from it). (5.18x) In front of where the ground rises (under 0.3 m
-  // over the floor, as at its first row's west corner) only what the way runs on: the grid's value a metre under it.
+  // metre over its crown at every column (16.5 m in) and 1 m more. (5.18x9, his words on 5.18x8: "the end should be cut
+  // with one slice") The tube drawn up to one slice through it (sliceOf), as the hillside leans: 2 m in a metre up, 0.6 m
+  // further out a metre east, 1 m in front of where the ground meets it (half a metre up from it, as the lining's end
+  // stood out of it since 5.18v): a pixel 4 m in over its middle stands out over 2.5 m up (not at 2.5 m); 2 m east of its
+  // middle over 3.1 m; none past the grid. Made again only once the ground drawn under it changes (its tiles' indexes at
+  // its corners and middle); not where a place's ground is not known (its tile asked for); and till the ground as drawn
+  // is known, one from the fit's ground along its axis (no lining stands out from it). In front of the slice only what
+  // the way runs on: at its first row's west corner the grid's value 0.9 m under the floor.
   const { clipGrid, axisGrid, ringMesh, TubeClips } = await import('../js/engine/tunnels/clips.js');
   const { PlacedTube } = await import('../js/engine/tunnels/placed.js');
   const { box: boxSection } = await import('../js/engine/tunnels/sections.js');
@@ -2795,9 +2796,9 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   const boxTube = boxCopy(), grid = clipGrid(boxTube, 0, hillside);
   const lastIn = grid ? grid.d0 + (grid.rows - 1) * grid.step : NaN;
   const clipAt = grid ? [overGround(grid, 4, 0, 2.5), overGround(grid, 4, 0, 2.7), overGround(grid, 4, 2, 3.1), overGround(grid, 4, 2, 3.3), overGround(grid, 20, 0, 6)] : [];
-  // (5.18v) Its lining's end (ringMesh): round its walls and roof, its end face where the tube is drawn up to (the
-  // roof's east corner 9 m in, its west one 12.6 m in, its east foot at the mouth), its outer side in to where the ground
-  // is 0.3 m over that (0.4 m out, its corner mitred: the east corner's 11.36 m in); every face turned towards its
+  // (5.18v) Its lining's end (ringMesh): round its walls and roof, its end face on the slice (5.18x9: the roof's east
+  // corner 9.2 m in, its west one 12.8 m in, its east foot at the mouth), its outer side in to where the ground is 0.3 m
+  // over that (0.4 m out, its corner mitred: the east corner's 11.36 m in); every face turned towards its
   // normal, out of the tube (and up). (5.18v's fix) Its points 25 cm apart round its 19 m (walls, roof and feet: at the
   // profile's own 4 points it ran straight between them while the cut curved), each inner one on the cut, within 2 cm;
   // its feet run on down to 0.5 m under the floor, and the floor's end goes down as far across the mouth. (5.18v's second
@@ -2824,16 +2825,17 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   const floorEnd = ring.tris.some((tri) => acrossFloor(tri, 3));
   // (5.18v) Over flat ground 9 m over the floor past a face 2 m long (as over the Ceneri north portal, a tube needing
   // 4.6 m of headroom): the ground there is its roof (the lining goes on under it, drawn up to the ground exactly: the
-  // shader's 0.1 m of slack taken back), the face's pushed out. (5.18w) Only where it surely is the terrain's roof too
-  // (its edge worn off a cell): none half a metre on from the face's top, all of it a metre on.
+  // shader's 0.1 m of slack taken back), on the face the slice (5.18x9: 4 m and more over it). (5.18w) Only where it
+  // surely is the terrain's roof too (its edge worn off a cell): none half a metre on from the face's top, all of it a
+  // metre on.
   const plateau = (lon, lat) => { const d = (lat - LAT) * my; return 500 + (d < 2 ? Math.max(0, 4.5 * d) : 9); };
   const flatGrid = clipGrid(boxCopy(4.6), 0, plateau);
   const roofAt = (d) => flatGrid ? flatGrid.roof[Math.round((d - flatGrid.d0) / flatGrid.step) * flatGrid.cols + 5] : -1;
   const pushAt = (d) => { if (!flatGrid) return NaN; const k = Math.round((d - flatGrid.d0) / flatGrid.step) * flatGrid.cols + 5; return flatGrid.values[k] - flatGrid.ground[k]; };
   // (5.18v's second fix) Ground lying about as high as such a roof needs, a little over in every other column and a
   // little under in the rest (0.12 m either way, 0.7 m apart, each column level): cell by cell its roof came and went,
-  // the cut stepping 0.5 m at each, the lining's end in teeth; now no roof at all (a strip a column wide is none), the
-  // cut between two columns stepping at most as the ground does, half that once its notches are filled.
+  // the cut stepping 0.5 m at each, the lining's end in teeth; now no roof at all (a strip a column wide is none), and
+  // the cut one slice level across (5.18x9): the same in every column.
   const wavy = (lon, lat) => { const d = (lat - LAT) * my, c = (lon - LON) * mx; return 500 + (d < 2 ? Math.max(0, 2.55 * d) : 5.1 + 0.12 * Math.cos((Math.PI * (c + 3.5)) / 0.7)); };
   const wavyGrid = clipGrid(boxCopy(4.6), 0, wavy);
   let wavyRoof = -Infinity, wavyStep = 0;
@@ -2861,12 +2863,12 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
     fit: [{ collar: 0, rise: 0, half: cs.half * csWide, crown: cs.spring + cs.arch.r * up(csWide), side: cs.arch.r * csWide, crossed: false, axis: boxAxis }, null], collarWidth: 0.8,
     section: { half: cs.half, spring: cs.spring, kerb: cs.kerb, walkway: cs.walkway, rail: true, low: { ...cs.low }, arch: { r: cs.arch.r, y: cs.arch.y }, points: cs.points },
     floor: Float32Array.of(500, 500), floorStep: 35, portals: [{ key: 'p0', lift: 0, tries: 0 }, null] });
-  // (5.18w) The box's lining ending on a plane rising 1 in 1 from 1.5 m over its floor at its portal (fit.js entranceOf,
-  // the earth filled in up to it), over the same hillside: both of its roof's corners 4.4 m in (on the plane: it is over
-  // the ground pushed out there), every face turned towards its normal.
-  const bevelTube = boxCopy();
-  bevelTube.fit[0] = { ...bevelTube.fit[0], bevel: { a: 1.5, b: 1 } };
-  const bevel = readRing(ringMesh(bevelTube, 0, clipGrid(bevelTube, 0, hillside), boxOrigin));
+  // (5.18w) The box's lining ending on a plane rising 1 in 1 from 1.5 m over its floor at its portal (fit.js entranceOf),
+  // the earth filled in up to it less 0.5 m over the same hillside (the ground as drawn): (5.18x9) its slice on that
+  // plane, upright 1 in 1 and square (a slope as steep as that: half a metre in front of the ground, along and up), both
+  // of its roof's corners 4.5 m in, every face turned towards its normal.
+  const bevelTube = boxCopy(), filled = (lon, lat) => Math.max(hillside(lon, lat), 500 + 1 + (lat - LAT) * my);
+  const bevelGrid = clipGrid(bevelTube, 0, filled), bevel = readRing(ringMesh(bevelTube, 0, bevelGrid, boxOrigin));
   const [bevelE, bevelW] = [3, -3].map((a) => bevel.verts.findLast((v) => near(v.a, a) && near(v.h, 6))?.s ?? NaN);
   const bored = readRing(ringMesh(circleTube, 0, clipGrid(circleTube, 0, hillside), boxOrigin));
   const boredFoot = Math.min(...bored.verts.filter((v) => near(Math.abs(v.a), Math.abs(wx))).map((v) => v.h));
@@ -2874,12 +2876,16 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   // (5.18x's third fix, his words on 5.18x: "in locarno there is this weird 'floating' piece at the entrance") A road
   // tunnel mapped in front of its hillside, as Solduno's: 10.5 m wide, a walkway 1 m wide and 0.25 m high either side,
   // the ground 5 cm under its floor at its mouth and 14 cm over it at the foot of a cliff 12.4 m high, 4 m in at its left
-  // wall and 5.5 m at its right one. The tube starts there (frontOf): the ground in front is its road (`bare`; its cells
-  // carry −2 and the ground), each walkway starts a row (half a metre) short of the cliff on its side, a solid block
-  // closed all round (2 cm in from its start, the walkway lapping over it), and nothing of the tube lies further out, no
-  // floor's end at the mouth. As by its other end, the ground 2 m lower left of its middle up to a face 7.9 m in there and
-  // 3.9 m in right of it: its floor runs on out to its mouth, its end, sides and underside closed, its walkways start by
-  // the face as before. Its road looks as in the open to past the hillside's foot all across (5.18x's fourth fix).
+  // wall and 5.5 m at its right one. The tube starts there (frontOf): the ground in front is its road (`bare`; the cells
+  // of its ways carry −2 and the ground). (5.18x9) Its lining ends on one slice 0.5 to 0.9 m in front of the cliff, turned
+  // as the cliff's foot is (0.14 m further in a metre right); each walkway starts where its wall does on it (3.06 and
+  // 4.51 m in; the ground under it rises a row short of the cliff, 3.5 and 5 m in), a solid block closed all round and
+  // underneath up to there (2 cm in from its start, the walkway lapping over it); nothing of the tube lies further out,
+  // no floor's end at the mouth. As by its other end, the ground 2 m lower left of its middle up to a face 7.9 m in there
+  // and 3.9 m in right of it: its floor runs on out to its mouth, its end, sides and underside closed; its slice square
+  // across 3 m in (left of its middle the tube stands 4.6 m out of the hillside), its walkways from there, each closed
+  // underneath up to where the ground under it rises (7.5 and 3.5 m in). Its road looks as in the open to past the
+  // hillside's foot all across (5.18x's fourth fix).
   const { horseshoe } = await import('../js/engine/tunnels/sections.js');
   const hs = horseshoe({ width: 10.5, height: 7, spring: 3, walkway: 1, kerb: 0.25 });
   const roadTube = () => new PlacedTube({ key: 'road', family: 1, length: 35, points: boxPts, sig: 's', box: null, clear: 4.5, road: true,
@@ -2894,33 +2900,43 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
       // Each walkway's end: its least metres in, left and right (its corners 0.25 m up, between kerb and wall).
       walks: [-1, 1].map((side) => Math.min(...r.verts.filter((v) => near(v.h, 0.25) && side * v.a > 4.2 && side * v.a < 5.3).map((v) => v.s))),
       end: r.tris.some((tri) => acrossFloor(tri, 4.25) && tri.every((v) => near(v.s, 0))),
-      under: r.tris.some((tri) => acrossFloor(tri, 4.25) && tri.every((v) => v.n.reduce((sum, x, k) => sum + x * up[k], 0) < -0.99)) };
+      under: r.tris.some((tri) => acrossFloor(tri, 4.25) && tri.every((v) => v.n.reduce((sum, x, k) => sum + x * up[k], 0) < -0.99)),
+      // How far in each walkway is closed underneath (its faces 0.5 m under the floor between kerb and wall, facing down).
+      walkUnder: [-1, 1].map((side) => Math.max(0, ...r.tris.filter((tri) => tri.every((v) => near(v.h, -0.5) && side * v.a > 4.25 - 1e-3 && side * v.a < 5.25 + 1e-3 &&
+        v.n.reduce((sum, x, k) => sum + x * up[k], 0) < -0.99)).flat().map((v) => v.s))) };
   };
   const cliff = (d, c) => { const foot = 4.75 + (0.75 * c) / 5.25; return d >= foot ? 12.4 : -0.05 + 0.19 * Math.max(0, d / foot); };
   const lake = (d, c) => (d >= (c < 0 ? 7.9 : 3.9) ? 12 : c < 0 ? -2 : 0.1);
   const solduno = roadFront(cliff), lakeEnd = roadFront(lake);
   let marks = Infinity;
-  if (solduno.g) {
-    const { ground: G, values: V, cols, rows } = solduno.g;
+  if (solduno.g?.ways) {
+    const { ground: G, ways: V, cols, rows } = solduno.g;
     marks = 0;
     for (let j = 0; j < cols; j++) for (let k = j; k < rows * cols && G[k] < 0.3; k += cols) marks = Math.max(marks, Math.abs(V[k] + 2 - G[k]));
   }
   const frontLine = [['a road tunnel 4 to 5.5 m in front of its cliff', solduno], ['one over ground 2 m lower on its left', lakeEnd]].map(([name, r]) =>
-    `${name}: ${r.f ? `${r.f.bare ? 'the ground its road' : 'its floor runs on'}, its walkways from ${r.f.kerbs.join(' and ')} m in, its road as in the open ${r.f.fade.toFixed(2)} m past them, a body in it from ${r.f.start} m, its road however it slopes ${r.f.flat} m in` : 'no front'}; ` +
+    `${name}: ${r.f ? `${r.f.bare ? 'the ground its road' : 'its floor runs on'}, its slice ${r.g.slice ? `${r.g.slice.gamma.toFixed(3)} m further in a metre right, ${r.g.slice.out[0].toFixed(2)} to ${r.g.slice.out[2].toFixed(2)} m in front of the hillside` : 'none'}, ` +
+      `its walkways from ${r.f.kerbs.map((v) => v.toFixed(3)).join(' and ')} m in (the ground under them rising ${r.f.rise.join(' and ')} m in, closed underneath to ${r.walkUnder.map((v) => v.toFixed(2)).join(' and ')} m), ` +
+      `its road as in the open ${r.f.fade.toFixed(3)} m past them, a body in it from ${r.f.start} m, its road however it slopes ${r.f.flat} m in` : 'no front'}; ` +
     `its ends ${r.tris} triangles, ${r.facing} facing their normals, the first ${r.least.toFixed(2)} m in, the walkways' at ${r.walks.map((v) => v.toFixed(2)).join(' and ')} m, ` +
     `${r.end ? 'a' : 'no'} floor's end at its mouth, ${r.under ? 'closed' : 'open'} underneath`).join('; ') + `; its cells in front within ${(marks * 1000).toFixed(1)} mm of −2 and the ground`;
-  if (!(solduno.f?.bare && solduno.f.kerbs.join() === '3.5,5' && near(solduno.f.fade, 0.969) && solduno.f.start === 4 && solduno.f.flat === 4 && solduno.tris > 0 && solduno.facing === solduno.tris && near(solduno.least, 3.52) &&
-        near(solduno.walks[0], 3.52) && near(solduno.walks[1], 5.02) && !solduno.end && !solduno.under && marks < 1e-5 &&
-        lakeEnd.f && !lakeEnd.f.bare && lakeEnd.f.kerbs.join() === '7.5,3.5' && near(lakeEnd.f.fade, 2.25) && lakeEnd.f.start === 0 && lakeEnd.f.flat === 0 && lakeEnd.tris > 0 && lakeEnd.facing === lakeEnd.tris && near(lakeEnd.least, 0) &&
-        near(lakeEnd.walks[0], 7.52) && near(lakeEnd.walks[1], 3.52) && lakeEnd.end && lakeEnd.under && grid?.front === null)) problems.push(frontLine);
+  if (!(solduno.f?.bare && solduno.g.slice && near(solduno.g.slice.gamma, 0.138) && near(solduno.g.slice.out[0], 0.5) && solduno.g.slice.out[2] < 0.95 &&
+        near(solduno.f.kerbs[0], 3.0582) && near(solduno.f.kerbs[1], 4.5072) && solduno.f.rise.join() === '3.5,5' && near(solduno.walkUnder[0], 3.5) && near(solduno.walkUnder[1], 5) &&
+        near(solduno.f.fade, 1.4456) && solduno.f.start === 4 && solduno.f.flat === 4 && solduno.tris > 0 && solduno.facing === solduno.tris && near(solduno.least, 2.9555) &&
+        near(solduno.walks[0], 3.0582) && near(solduno.walks[1], 4.5072) && !solduno.end && !solduno.under && marks < 1e-5 &&
+        lakeEnd.f && !lakeEnd.f.bare && lakeEnd.g.slice && Math.abs(lakeEnd.g.slice.gamma) < 1e-9 && near(lakeEnd.g.slice.out[0], 0.5) && near(lakeEnd.f.kerbs[0], 3.0063) && near(lakeEnd.f.kerbs[1], 3.0063) &&
+        lakeEnd.f.rise.join() === '7.5,3.5' && near(lakeEnd.walkUnder[0], 7.5) && near(lakeEnd.walkUnder[1], 3.5) && near(lakeEnd.f.fade, 4.9937) && lakeEnd.f.start === 0 && lakeEnd.f.flat === 0 &&
+        lakeEnd.tris > 0 && lakeEnd.facing === lakeEnd.tris && near(lakeEnd.least, 0) && near(lakeEnd.walks[0], 3.0063) && near(lakeEnd.walks[1], 3.0063) && lakeEnd.end && lakeEnd.under && grid?.front === null)) problems.push(frontLine);
   // (5.18x7) A railway's walkways where its track comes off a viaduct (by the Giubiasco side tube they ran on out over
   // the bridge to the mouth, two blocks standing out of the face): a box 9 m wide for one line, its walkways 1 m wide
-  // and 0.45 m high, the ground 8 m under its floor up to a cliff 3.9 m in left of its middle and 5.9 m right of it. Its
-  // walkways start a row short of where the ground under them first lies 0.3 m under the floor (railKerbs: 3.5 and 5.5 m
-  // in), solid blocks (2 cm in from there), its floor running on out to its mouth, closed at its end and underneath;
-  // every face turned towards its normal. On a hillside 1 in 2 and 0.25 a metre across (1.1 m under the floor at its
-  // left wall): its left walkway from 1 m in, its right one from its mouth. Not a railway's, or a bored one stretched
-  // for three tracks (its walkways giving way): none.
+  // and 0.45 m high, the ground 8 m under its floor up to a cliff 3.9 m in left of its middle and 5.9 m right of it. The
+  // ground under its walkways first lies 0.3 m under the floor a row on from 3.5 and 5.5 m in (railKerbs); (5.18x9) its
+  // lining ends on one slice in front of both cliffs, 0.36 m further in a metre right (0.5 m in front of the right
+  // cliff, 2.1 m of the left), and its walkways start where its walls do on it (1.84 and 5.10 m in), solid blocks (2 cm
+  // in from there) closed underneath up to 3.5 and 5.5 m in; its floor runs on out to its mouth, closed at its end and
+  // underneath; every face turned towards its normal. On a hillside 1 in 2 and 0.25 a metre across (1.1 m under the
+  // floor at its left wall): its left walkway from 1 m in, its right one from its mouth. Not a railway's, or a bored one
+  // stretched for three tracks (its walkways giving way): none.
   const railSec = boxSection({ width: 9, height: 7, walkway: 1, kerb: 0.45 });
   const railEnd = (over, rail = true) => {
     const t = new PlacedTube({ key: 'rail', family: 2, length: 35, points: boxPts, sig: 's', box: null, clear: 0,
@@ -2930,42 +2946,54 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
       floor: Float32Array.of(500, 500), floorStep: 35, portals: [{ key: 'p0', lift: 0, tries: 0 }, null] });
     const g = clipGrid(t, 0, (lon, lat) => 500 + over((lat - LAT) * my, (lon - LON) * mx)), r = readRing(ringMesh(t, 0, g, boxOrigin));
     const up = toEcef(LON, LAT, 1).map((v, k) => v - toEcef(LON, LAT, 0)[k]);
-    return { g, r, kerbs: g?.kerbs ?? null, tris: r.tris.length, facing: r.facing,
+    return { g, r, kerbs: g?.kerbs ?? null, rise: g?.rise ?? null, tris: r.tris.length, facing: r.facing,
       walks: [-1, 1].map((side) => Math.min(...r.verts.filter((v) => near(v.h, 0.45) && side * v.a > 3.5 - 1e-3 && side * v.a < 4.5 + 1e-3).map((v) => v.s))),
       end: r.tris.some((tri) => acrossFloor(tri, 3.5) && tri.every((v) => near(v.s, 0))),
-      under: r.tris.some((tri) => acrossFloor(tri, 3.5) && tri.every((v) => v.n.reduce((sum, x, k) => sum + x * up[k], 0) < -0.99)) };
+      under: r.tris.some((tri) => acrossFloor(tri, 3.5) && tri.every((v) => v.n.reduce((sum, x, k) => sum + x * up[k], 0) < -0.99)),
+      walkUnder: [-1, 1].map((side) => Math.max(0, ...r.tris.filter((tri) => tri.every((v) => near(v.h, -0.5) && side * v.a > 3.5 - 1e-3 && side * v.a < 4.5 + 1e-3 &&
+        v.n.reduce((sum, x, k) => sum + x * up[k], 0) < -0.99)).flat().map((v) => v.s))) };
   };
   const viaduct = railEnd((d, c) => (d >= (c < 0 ? 3.9 : 5.9) ? 12 : -8)), crossSlope = railEnd((d, c) => 0.5 * d + 0.25 * c);
   const notRail = railEnd((d) => (d >= 3.9 ? 12 : -8), false), wideKerbs = clipGrid(circleTube, 0, hillside)?.kerbs ?? null;
-  const railLine = `a railway's walkways off a viaduct: from ${viaduct.kerbs?.join(' and ')} m in, their ends at ${viaduct.walks.map((v) => v.toFixed(2)).join(' and ')} m, ` +
+  const railLine = `a railway's walkways off a viaduct: its slice ${viaduct.g?.slice ? `${viaduct.g.slice.gamma.toFixed(3)} m further in a metre right` : 'none'}, ` +
+    `its walkways from ${viaduct.kerbs?.map((v) => v.toFixed(3)).join(' and ')} m in (the ground under them rising ${viaduct.rise?.join(' and ')} m in, closed underneath to ${viaduct.walkUnder.map((v) => v.toFixed(2)).join(' and ')} m), ` +
+    `their ends at ${viaduct.walks.map((v) => v.toFixed(3)).join(' and ')} m, ` +
     `${viaduct.end ? 'a' : 'no'} floor's end at its mouth, ${viaduct.under ? 'closed' : 'open'} underneath, ${viaduct.facing} of ${viaduct.tris} faces turned towards their normals; ` +
     `on a hillside sloping across from ${crossSlope.kerbs?.join(' and ')} m in; not a railway's ${notRail.kerbs ? 'kerbs' : 'none'}, a bored one stretched wide ${wideKerbs ? 'kerbs' : 'none'}`;
-  if (!(viaduct.kerbs?.join() === '3.5,5.5' && near(viaduct.walks[0], 3.52) && near(viaduct.walks[1], 5.52) && viaduct.end && viaduct.under && viaduct.tris > 0 && viaduct.facing === viaduct.tris &&
-        crossSlope.kerbs?.join() === '1,0' && crossSlope.facing === crossSlope.tris && notRail.kerbs === null && !notRail.under && wideKerbs === null)) problems.push(railLine);
+  if (!(viaduct.g?.slice && Math.abs(viaduct.g.slice.gamma - 0.363) < 0.01 && viaduct.kerbs && near(viaduct.kerbs[0], 1.836) && near(viaduct.kerbs[1], 5.103) && viaduct.rise?.join() === '3.5,5.5' &&
+        near(viaduct.walkUnder[0], 3.5) && near(viaduct.walkUnder[1], 5.5) && near(viaduct.walks[0], 1.836) && near(viaduct.walks[1], 5.103) && viaduct.end && viaduct.under && viaduct.tris > 0 && viaduct.facing === viaduct.tris &&
+        crossSlope.kerbs?.join() === '1,0' && crossSlope.rise?.join() === '1,0' && crossSlope.facing === crossSlope.tris && notRail.kerbs === null && !notRail.under && wideKerbs === null)) problems.push(railLine);
   // (5.18x7) Its lining's end meeting a cliff oblique to it (by the lake the Mappo-Morettina tunnel runs into a cliff
   // whose foot lies 41° from square to it, and its lining's end followed the grid's steps: the ring kinked and jagged
   // round its right side): the ground 5 cm under the floor up to the cliff's foot, 4 m in at its middle and 0.8 m
-  // further in a metre right, rising 4 in 1 from there. Its lining's end lies on one plane fitted to it (cliffOf: as
-  // steep as 5.4 in 1, 0.8 m further in a metre right, the points it was fitted to within 0.22 m of it, moved out to
-  // the nearest), its roof on it within 3 cm, its walls within 3 cm in front of it and lower down at most 0.3 m behind
-  // it (where they ease into the ground in front), every face turned towards its normal. A cliff that bends (its foot 2 m
-  // in on the left, 7 m on the right), or a hillside rising 1 in 2: none.
+  // further in a metre right, rising 4 in 1 from there. (5.18x9) Its lining's end lies on one slice (sliceOf: leaning
+  // back 0.27 m a metre up, 0.8 m further in a metre right, 0.4 to 0.6 m in front of the cliff): its end's corners on it
+  // within 1 cm, inner and outer (where it is not at its mouth), nothing of its lining in front of it, every face turned
+  // towards its normal. A cliff that bends (its foot 2 m in on the left, 7 m on the right): one slice in front of both,
+  // 0.5 m at the least.
   const cliffAt = (foot) => (d, c) => (d < foot(c) ? -0.05 : Math.min(12, -0.05 + 4 * (d - foot(c))));
-  const oblique = railEnd(cliffAt((c) => 4 + 0.8 * c)), bent = railEnd(cliffAt((c) => (c < 0 ? 2 : 7))), cl = oblique.g?.cliff ?? null;
-  let roofOff = 0, offFrom = Infinity, offTo = -Infinity;
-  for (const v of oblique.r.verts) {
-    if (!cl || v.h < 0.3 || v.s < 0.05 || !(near(Math.abs(v.a), 4.5) || near(v.h, 7))) continue;
-    // (Where the tube is drawn up to reaches a point's height less the shader's 0.1 m of slack.)
-    const off = v.s - (cl.alpha + cl.beta * (v.h - 0.1) + cl.gamma * v.a);
-    offFrom = Math.min(offFrom, off);
-    offTo = Math.max(offTo, off);
-    if (near(v.h, 7)) roofOff = Math.max(roofOff, Math.abs(off));
+  const oblique = railEnd(cliffAt((c) => 4 + 0.8 * c)), bent = railEnd(cliffAt((c) => (c < 0 ? 2 : 7))), cl = oblique.g?.slice ?? null;
+  let innerOff = 0, outerOff = 0, offFrom = Infinity, corners = 0;
+  if (cl) {
+    // (Over its walkways, where its slice is past its mouth: each inner corner, and the outer corners' ends, the least
+    // of each such corner's, its outer side running on in from there.)
+    const outerEnds = new Map();
+    for (const v of oblique.r.verts) {
+      const on = cl.a + cl.beta * v.h + cl.gamma * v.a, off = v.s - on;
+      if (v.h < 0.5 || on < 0.05) continue;
+      offFrom = Math.min(offFrom, off);
+      if (near(Math.abs(v.a), 4.5) || near(v.h, 7)) { innerOff = Math.max(innerOff, Math.abs(off)); corners++; }
+      else if (near(Math.abs(v.a), 5) || near(v.h, 7.5)) outerEnds.set(`${v.a.toFixed(3)},${v.h.toFixed(3)}`, Math.min(outerEnds.get(`${v.a.toFixed(3)},${v.h.toFixed(3)}`) ?? Infinity, off));
+    }
+    for (const off of outerEnds.values()) outerOff = Math.max(outerOff, Math.abs(off));
   }
-  const cliffLine = `meeting a cliff oblique to it: ${cl ? `its lining's end on a plane ${(1 / cl.beta).toFixed(1)} in 1, ${cl.gamma.toFixed(2)} m further in a metre right, from ${cl.points} points within ${cl.spread.toFixed(2)} m, ` +
-    `its roof within ${(roofOff * 100).toFixed(1)} cm of it, the rest ${offFrom.toFixed(2)} to ${offTo.toFixed(2)} m behind it` : 'no plane'}, ${oblique.facing} of ${oblique.tris} faces turned towards their normals; ` +
-    `a cliff that bends ${bent.g?.cliff ? 'a plane' : 'none'}, a hillside 1 in 2 ${grid?.cliff ? 'a plane' : 'none'}`;
-  if (!(cl && cl.points >= 30 && cl.spread < 0.3 && 1 / cl.beta > 4.5 && 1 / cl.beta < 6.5 && Math.abs(cl.gamma - 0.8) < 0.05 && roofOff < 0.03 && offFrom > -0.03 && offTo < 0.3 &&
-        oblique.tris > 0 && oblique.facing === oblique.tris && bent.g && bent.g.cliff === null && grid && grid.cliff === null)) problems.push(cliffLine);
+  const bs = bent.g?.slice ?? null;
+  const cliffLine = `meeting a cliff oblique to it: ${cl ? `its lining's end on a slice leaning back ${cl.beta.toFixed(3)} m a metre up, ${cl.gamma.toFixed(3)} m further in a metre right, ` +
+    `${cl.out[0].toFixed(2)} to ${cl.out[2].toFixed(2)} m in front of the cliff, its ${corners} inner corners within ${(innerOff * 100).toFixed(2)} cm of it, its outer ones' ends within ${(outerOff * 100).toFixed(2)} cm, ` +
+    `the least behind it ${offFrom.toFixed(3)} m` : 'no slice'}, ${oblique.facing} of ${oblique.tris} faces turned towards their normals; ` +
+    `a cliff that bends: ${bs ? `one slice ${bs.out[0].toFixed(2)} to ${bs.out[2].toFixed(2)} m in front of it` : 'no slice'}, ${bent.facing} of ${bent.tris} faces turned towards their normals`;
+  if (!(cl && Math.abs(cl.gamma - 0.8) < 0.01 && cl.beta > 0.2 && cl.beta < 0.35 && cl.out[0] > 0.4 && cl.out[2] < 0.7 && corners >= 30 && innerOff < 0.01 && outerOff < 0.01 && offFrom > -0.01 &&
+        oblique.tris > 0 && oblique.facing === oblique.tris && bs && bs.out[0] > 0.5 - 1e-3 && bent.tris > 0 && bent.facing === bent.tris)) problems.push(cliffLine);
   const missed = [];
   const unknown = clipGrid(boxCopy(), 0, (lon, lat) => ((lat - LAT) * my > 8 ? null : hillside(lon, lat)), (lon, lat) => missed.push([lon, lat]));
   const axisOnly = axisGrid(boxTube, 0);
@@ -2982,24 +3010,28 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   clips.run([runTube], ground);
   const again = runTube.clips?.[0] !== first && runTube.clips?.[0]?.rows === first?.rows;
   const clipLine = `a box going into a hillside 1 in 2 (and 0.3 to its east): its ground's grid ${grid ? `${grid.rows} rows from ${grid.d0} to ${lastIn} m in, ` +
-    `${grid.cols} columns ${grid.cStep.toFixed(2)} m apart` : 'none'}; 4 m in over its middle 2.5 m up ${clipAt[0] ? 'left out' : 'drawn'}, 2.7 m ${clipAt[1] ? 'left out' : 'drawn'}, ` +
+    `${grid.cols} columns ${grid.cStep.toFixed(2)} m apart` : 'none'}; its slice ${grid?.slice ? `leaning back ${grid.slice.beta.toFixed(3)} m a metre up, ${grid.slice.gamma.toFixed(3)} m further in a metre east, ` +
+    `${grid.slice.a.toFixed(3)} m in at the floor's middle, at its first row's west corner drawn to ${grid.values[0].toFixed(3)} m` : 'none'}; 4 m in over its middle 2.5 m up ${clipAt[0] ? 'left out' : 'drawn'}, 2.7 m ${clipAt[1] ? 'left out' : 'drawn'}, ` +
     `2 m east 3.1 m ${clipAt[2] ? 'left out' : 'drawn'}, 3.3 m ${clipAt[3] ? 'left out' : 'drawn'}, 20 m in ${clipAt[4] ? 'left out' : 'drawn'}; ` +
     `its lining's end ${ringTris} triangles${ringMat ? '' : ' (not all concrete)'}, ${ring.facing} facing their normals, the roof's corners ${cornerE.toFixed(2)} and ${cornerW.toFixed(2)} m in, ` +
     `the east one's outer side to ${outerE.toFixed(2)} m, ${inner} inner corners past the mouth (${offCut} off the cut), its feet down to ${footE.toFixed(2)} and ${footW.toFixed(2)} m, ` +
-    `${floorEnd ? 'the floor\'s end under the mouth' : 'no floor\'s end'}; flat ground 9 m up past a 2 m face: roof ${roofAt(3).toFixed(2)} there (pushed ${pushAt(3).toFixed(2)} m), ` +
-    `${roofAt(2.5).toFixed(2)} half a metre on from its top, ${roofAt(0.5).toFixed(2)} on the face (pushed ${pushAt(0.5).toFixed(2)} m); ground about a roof's height, every other column 0.24 m higher: ` +
+    `${floorEnd ? 'the floor\'s end under the mouth' : 'no floor\'s end'}; flat ground 9 m up past a 2 m face: roof ${roofAt(3).toFixed(2)} there (drawn to ${pushAt(3).toFixed(2)} m over it), ` +
+    `${roofAt(2.5).toFixed(2)} half a metre on from its top, ${roofAt(0.5).toFixed(2)} on the face (drawn to ${pushAt(0.5).toFixed(2)} m over it); ground about a roof's height, every other column 0.24 m higher: ` +
     `roof ${wavyRoof.toFixed(2)} at most, the cut stepping ${wavyStep.toFixed(3)} m between columns at most; a bored tube ${csWide.toFixed(2)} times as wide: its ring ${bored.tris.length} triangles, ` +
-    `${bored.facing} facing their normals, its feet down to ${boredFoot.toFixed(2)} m, ${boredOver} corners over the floor between them; ending on a plane rising 1 in 1: its roof's corners ${bevelE.toFixed(2)} and ` +
+    `${bored.facing} facing their normals, its feet down to ${boredFoot.toFixed(2)} m, ${boredOver} corners over the floor between them; ending on earth filled in up to a plane rising 1 in 1: ` +
+    `its slice ${bevelGrid?.slice ? `leaning back ${bevelGrid.slice.beta.toFixed(3)}, turned ${bevelGrid.slice.gamma.toFixed(3)}` : 'none'}, its roof's corners ${bevelE.toFixed(2)} and ` +
     `${bevelW.toFixed(2)} m in, ${bevel.facing} of ${bevel.tris.length} faces turned towards their normals; ` +
     `ground not known 8 m in: ${unknown ? 'a grid' : 'none'} (${missed.length} tile asked for); from its axis till then ${axisOnly ? `${axisOnly.rows} rows` : 'none'}; ` +
     `run: ${first ? 'made' : 'none'}, ${kept ? 'kept' : 'made again'} with the same ground, ${again ? 'made again' : 'kept'} once it changed`;
   if (!(grid && grid.rows === 37 && grid.d0 === -0.5 && Math.abs(lastIn - 17.5) < 1e-9 && grid.cols === 11 && Math.abs(grid.cStep - 0.7) < 1e-9 &&
-        Math.abs(grid.ground[0] - (-0.25 - 0.3 * 3.5)) < 0.01 && grid.values[0] === -1 && clipAt.join() === 'false,true,false,true,false' &&
-        ringTris > 0 && ringMat && ring.facing === ringTris && Math.abs(cornerE - 9) < 0.05 && Math.abs(cornerW - 12.6) < 0.05 && Math.abs(outerE - 11.36) < 0.1 &&
+        Math.abs(grid.ground[0] - (-0.25 - 0.3 * 3.5)) < 0.01 && grid.slice && Math.abs(grid.slice.beta - 2) < 1e-9 && Math.abs(grid.slice.gamma + 0.6) < 1e-6 && Math.abs(grid.slice.a + 1) < 1e-4 &&
+        Math.abs(grid.values[0] + 0.9) < 1e-4 && clipAt.join() === 'false,true,false,true,false' &&
+        ringTris > 0 && ringMat && ring.facing === ringTris && Math.abs(cornerE - 9.2) < 0.01 && Math.abs(cornerW - 12.8) < 0.01 && Math.abs(outerE - 11.36) < 0.1 &&
         inner >= 60 && offCut === 0 && Math.abs(footE + 0.5) < 1e-3 && Math.abs(footW + 0.5) < 1e-3 && floorEnd &&
         roofAt(3) === 1 && Math.abs(pushAt(3) + 0.1) < 1e-4 && roofAt(2.5) === 0 && roofAt(0.5) === 0 && pushAt(0.5) >= 0.5 - 1e-6 &&
-        wavyGrid && wavyRoof < 0.5 && wavyStep < 0.13 && bored.tris.length > 0 && bored.facing === bored.tris.length && Math.abs(boredFoot + 0.5) < 1e-3 && boredOver === 0 &&
-        Math.abs(bevelE - 4.4) < 0.05 && Math.abs(bevelW - 4.4) < 0.05 && bevel.tris.length > 0 && bevel.facing === bevel.tris.length &&
+        wavyGrid && wavyRoof < 0.5 && wavyStep < 0.001 && bored.tris.length > 0 && bored.facing === bored.tris.length && Math.abs(boredFoot + 0.5) < 1e-3 && boredOver === 0 &&
+        bevelGrid?.slice && Math.abs(bevelGrid.slice.beta - 1) < 0.01 && Math.abs(bevelGrid.slice.gamma) < 0.01 && Math.abs(bevelE - 4.5) < 0.01 && Math.abs(bevelW - 4.5) < 0.01 &&
+        bevel.tris.length > 0 && bevel.facing === bevel.tris.length &&
         unknown === null && missed.length === 1 && axisOnly?.rows === 25 && axisOnly.cols === 2 && axisOnly.coarse && ringMesh(boxTube, 0, axisOnly, boxOrigin) === null &&
         first && !first.coarse && kept && again && !wanted.length)) problems.push(clipLine);
   // (5.18m) A portal's first piece runs a metre in the way the mesh's first ring faces (its line's first stretch), so
