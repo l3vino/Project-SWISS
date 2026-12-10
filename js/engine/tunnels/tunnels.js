@@ -52,7 +52,7 @@ import { placeOn } from './trace.js';
 import { sectionFor, tableEntry, floorProfile, clearanceFor, outlineAt, wallRound, lookFor, ceilingSpan, vaultUp, LOOK, MATERIAL } from './sections.js';
 import { meshPoints, spineOf, boreWide, MESH_END, POINT_DOUBLES } from './mesh.js';
 import { fitPoints, fitTube, SHORT, COLLAR_WIDTH } from './fit.js';
-import { boreCut, addAprons, addFronts, boreMeets } from './cuts.js';
+import { boreCut, apronPoints, addAprons, addFronts, boreMeets } from './cuts.js';
 import { placedCopy } from './placed.js';
 import { railFloors, stationFloor, gradeLimit, steepest } from './junctions.js';
 import { floorKey } from '../vector/portals.js';
@@ -96,8 +96,6 @@ const IMPLIED_BATCH = 12, IMPLIED_NEAR = 1500;
 const NEAR_OVER = 1.5, RISE_REACH = 9;
 /* Metres a portal's floor found again may move and count as the same (#frontsCame; a tube's signature has centimetres). */
 const FLOOR_SAME = 0.005;
-/* Metres out of a portal as mapped its approach's ground is drawn as the floor is (5.17r: cuts.js addAprons). */
-const APRON_OUT = 20;
 const GROUND_LEVEL = 17;
 const LEAST_LEVEL = 12;
 /* Terrain tiles kept indexed for the ground (those no list waits for go first, the least lately used), and lists
@@ -1217,26 +1215,18 @@ export class TunnelSet {
       const cut = boreCut(mp, sec, near.ends.map((e, i) => ({ type: ends[i], dirX: e.dirX, dirY: e.dirY, collar: f[i]?.collar ?? 0, rise: f[i]?.rise ?? 0, deck: f[i]?.deck === true })), coverAt);
       // (The headroom it needs: ground lying gently over it that high over its floor stays as its roof, terrain.wgsl.)
       cut.clear = clearanceFor(near, r.kind);
-      // APRON_OUT out of a railway's portal as mapped (5.17r, cuts.js addAprons): the ground near its floor there is
-      // the tracks' bed, drawn as the floor is (the photo showed the real portal's shadow and walls there, a dark pit in
-      // front of the Ceneri tube by Giubiasco over level ground, his "terrain messing things up"); nothing is cut.
+      // A railway's approach out of each of its portals (cuts.js apronPoints, addAprons): the ground near its floor
+      // there is the tracks' bed, drawn as the floor is (the photo showed the real portal's shadow and walls there, a
+      // dark pit in front of the Ceneri tube by Giubiasco over level ground, his "terrain messing things up"); nothing is
+      // cut. About the bore's middle at the portal, as wide as the bore at its widest and more (the Ceneri tube's: 24 m).
       // (A railway's only, 5.17t: out of a road tunnel the photo shows the road and its markings up to the portal,
       // and 5.17s's apron there was 20 m of plain asphalt.)
       const aprons = [];
       for (let e = 0; e < 2; e++) {
         const fe = f[e], end = near.ends[e];
-        if (!fe || end.type !== TUBE_END.PORTAL) continue;
-        const rise = fe.rise ?? 0, h0 = r.floorAt(e ? near.length : 0), m = 111320 * Math.cos((end.lat * Math.PI) / 180);
-        if (near.family === 2 && Number.isFinite(end.dirX) && Number.isFinite(end.dirY)) {
-          // (As wide as the bore is at its end, about its middle there: the Ceneri tube's portal is 22 m wide.)
-          const pts = new Float64Array(2 * POINT_DOUBLES), q = (e === 0 ? 0 : mp.count - 1) * POINT_DOUBLES;
-          for (let k = 0; k < 2; k++) {
-            const d = k * APRON_OUT, o = k * POINT_DOUBLES;
-            pts[o] = end.lon + (end.dirX * d) / m; pts[o + 1] = end.lat + (end.dirY * d) / 111132; pts[o + 2] = h0 + rise * d;
-            pts[o + 3] = e === 0 ? -d : near.length + d; pts[o + 7] = mp.points[q + 7]; pts[o + 8] = mp.points[q + 8] || 1; pts[o + 9] = 1;
-          }
-          aprons.push({ points: pts, count: 2 });
-        }
+        if (!fe || end.type !== TUBE_END.PORTAL || near.family !== 2 || !Number.isFinite(end.dirX) || !Number.isFinite(end.dirY)) continue;
+        const at = e ? near.length : 0, q = (e ? mp.count - 1 : 0) * POINT_DOUBLES;
+        aprons.push(apronPoints(end, e === 0, r.floorAt(at), fe.rise ?? 0, at, mp.points[q + 7], mp.points[q + 8]));
       }
       addAprons(cut, aprons, sec);
       // A road tunnel starts where its hillside does: the ground in front of that stays, as its road (cuts.js addFronts,

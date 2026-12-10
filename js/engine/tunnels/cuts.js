@@ -171,15 +171,48 @@ function middleOf(p, n, k) {
 
 /* Metres over the floor of an open approach the terrain is drawn as its floor up to (and as far under it). */
 export const APRON_TOP = 0.6;
-
+/* A railway's approach (apronPoints): the metres out of its portal as mapped it runs (5.17r); the metres in from there
+ * it starts (5.18x8: the tube's lining starts where the ground has risen FACE_LEVEL over its floor, clips.js, at the
+ * Ceneri base tunnel's north portal up to 2 m in, at the edges of its bore; ending at the portal, the approach left
+ * the ground between uncovered, and the photo's shadow of the real portal's left wall showed there, a dark patch at the
+ * foot of the tube's left wall); and the metres it reaches past the bore's widest either side (5.18x8: where the real
+ * portal's walls and their shadows lie in the photo; at the Ceneri the left wall's shadow ran 0.5 m past it, by the
+ * 292 m tube's portal at Bellinzona the dark ground under the cliff beside the track 2.5 m). */
+export const APRON_OUT = 20, APRON_IN = 3, APRON_BESIDE = 2.5;
 
 /**
- * The approaches in front of a tube drawn as its floor (5.17n; since 5.18u only a railway's, tunnels.js APRON_OUT: up
- * to 5.18t also the open cutting in front of a short tube, from its portal as mapped to where it started): where the
- * ground lies near the floor there, the photo shows the real portal's shadow and walls (his words on 5.17m: "there is
- * still terrain on the track"). Their floors, as wide as the bore's between its walkways, are drawn as the tube's
- * (terrain.wgsl: the tunnel's own roads and tracks on them), pieces of the terrain's slot marked by a negative kerb;
- * nothing is cut there. Kept on the cut (`aprons`), its sphere grown round them.
+ * A railway's approach in front of a portal (5.17r; addAprons draws it): from APRON_IN in from the portal as mapped to
+ * APRON_OUT out, on the floor's slope there, about the bore's middle. In meshPoints' layout: a middle lies right of the
+ * way the points run, and these run out of the portal, so at a tube's first end (the tube running in) it is turned (up
+ * to 5.18x7 it was not: the Ceneri base tunnel's approach lay 6.1 m left of its bore, whose middle is 3.05 m right of
+ * the line there).
+ * @param end     the tube's end: lon, lat, and dirX, dirY (east, north) the way out of it
+ * @param first   whether it is the tube's first end
+ * @param floor   the floor's height at the portal, metres above the ellipsoid
+ * @param rise    metres the approach rises for each metre out
+ * @param at      metres along the tube the portal is (0 or the tube's length)
+ * @param middle  metres right of the line (as the tube runs) the bore's middle is there
+ * @param wide    how wide the bore is there against one line (meshPoints)
+ * @returns meshPoints' answer, two points
+ */
+export function apronPoints(end, first, floor, rise, at, middle, wide) {
+  const points = new Float64Array(2 * POINT_DOUBLES), m = metresLon(end.lat);
+  for (let k = 0; k < 2; k++) {
+    const d = k ? APRON_OUT : -APRON_IN, o = k * POINT_DOUBLES;
+    points[o] = end.lon + (end.dirX * d) / m; points[o + 1] = end.lat + (end.dirY * d) / M_LAT; points[o + 2] = floor + rise * d;
+    points[o + 3] = first ? -d : at + d; points[o + 7] = first ? -middle : middle; points[o + 8] = wide || 1; points[o + 9] = 1;
+  }
+  return { points, count: 2 };
+}
+
+/**
+ * The approaches in front of a tube drawn as its floor (5.17n; since 5.18u only a railway's, apronPoints: up to 5.18t
+ * also the open cutting in front of a short tube, from its portal as mapped to where it started): where the ground lies
+ * near the floor there, the photo shows the real portal's shadow and walls (his words on 5.17m: "there is still terrain
+ * on the track"). Their floors, as wide as the bore at its widest and APRON_BESIDE more either side (5.18x8; up to then
+ * as its floor between the walkways, at the Ceneri 5.23 m of its 9.49 m, its wall leaning out over the ground there),
+ * are drawn as the tube's (terrain.wgsl: the tunnel's own roads and tracks on them), pieces of the terrain's slot marked
+ * by a negative kerb; nothing is cut there. Kept on the cut (`aprons`), its sphere grown round them.
  * @param cut     boreCut's answer
  * @param aprons  meshPoints' answers, one an approach (their floors as the approach runs)
  * @param sec     the tube's section
@@ -189,8 +222,9 @@ export function addAprons(cut, aprons, sec) {
     const p = mp.points, n = mp.count, out = [];
     for (let k = 0; k < n; k++) {
       const [lon, lat] = middleOf(p, n, k), o = k * POINT_DOUBLES, e = geodeticToEcef(lon, lat, p[o + 2]), w = outlineAt(sec, p[o + 8]);
-      out.push(e[0], e[1], e[2], w.inner, APRON_TOP, 0, 0, 0, w.inner);
-      cut.radius = Math.max(cut.radius, Math.hypot(e[0] - cut.centre[0], e[1] - cut.centre[1], e[2] - cut.centre[2]) + w.inner + APRON_TOP);
+      const half = Math.max(w.half, w.archA) + APRON_BESIDE;
+      out.push(e[0], e[1], e[2], half, APRON_TOP, 0, 0, 0, half);
+      cut.radius = Math.max(cut.radius, Math.hypot(e[0] - cut.centre[0], e[1] - cut.centre[1], e[2] - cut.centre[2]) + half + APRON_TOP);
     }
     return { points: Float64Array.from(out), count: n, kerb: -1, lowR: 0 };
   });

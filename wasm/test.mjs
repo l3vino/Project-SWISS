@@ -3307,6 +3307,41 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   if (problems.length) process.exitCode = 1;
 }
 
+/* ---- 17g. a railway's approach in front of its portals (engine/tunnels/cuts.js apronPoints, addAprons, 5.18x8): a
+ * tube 400 m north whose bore's middle is 3 m right of its line, as the Ceneri base tunnel's (3.05 m), stretched 1.5
+ * lines wide: at both ends its approach lies about the bore's middle, from APRON_IN in from the portal to APRON_OUT out,
+ * on the floor's slope, as wide as the bore at its widest (its arch) and APRON_BESIDE more either side. Up to 5.18x7 the
+ * first end's lay 6 m left of the bore's middle, started at the portal and was as wide as the floor between the
+ * walkways (4.5 m either side here, of 7.5 m). */
+{
+  const { apronPoints, addAprons, APRON_IN, APRON_OUT, APRON_BESIDE, CUT_DOUBLES } = await import('../js/engine/tunnels/cuts.js');
+  const { geodeticToEcef } = await import('../js/core/math.js');
+  const problems = [];
+  const LON = 8.98, LAT = 46.15, mx = 111320 * Math.cos((LAT * Math.PI) / 180), my = 111132;
+  const LENGTH = 400, FLOOR = 300, RISE = 0.01, MIDDLE = 3, WIDE = 1.5;
+  const sec = { half: 5, spring: 3, height: 8, low: { top: 3, half: 4, inner: 3 }, arch: { r: 5, y: 3 }, ceiling: 0, walkway: 1, kerb: 0.3 };
+  const half = sec.arch.r * WIDE + APRON_BESIDE;   // (its arch, 7.5 m either side, the bore's widest)
+  // The tube's ends, the way out of each; a point x m east and y m north of its first end, h m over its floor there.
+  const ends = [{ lon: LON, lat: LAT, dirX: 0, dirY: -1 }, { lon: LON, lat: LAT + LENGTH / my, dirX: 0, dirY: 1 }];
+  const at = (x, y, h) => geodeticToEcef(LON + x / mx, LAT + y / my, FLOOR + h);
+  const want = [[[MIDDLE, APRON_IN, -RISE * APRON_IN], [MIDDLE, -APRON_OUT, RISE * APRON_OUT]],
+    [[MIDDLE, LENGTH - APRON_IN, -RISE * APRON_IN], [MIDDLE, LENGTH + APRON_OUT, RISE * APRON_OUT]]];
+  let worst = 0;
+  for (let e = 0; e < 2; e++) {
+    const cut = addAprons({ centre: at(0, LENGTH / 2, 0), radius: 0 }, [apronPoints(ends[e], e === 0, FLOOR, RISE, e ? LENGTH : 0, MIDDLE, WIDE)], sec);
+    const p = cut.aprons[0]?.points;
+    for (let k = 0; k < 2; k++) {
+      const o = k * CUT_DOUBLES, [x, y, h] = want[e][k], q = at(x, y, h);
+      const off = p ? Math.hypot(p[o] - q[0], p[o + 1] - q[1], p[o + 2] - q[2]) : Infinity;
+      worst = Math.max(worst, off);
+      if (!(off < 0.01)) problems.push(`end ${e}, ${k ? 'out' : 'in'}: ${off.toFixed(2)} m from the bore's middle`);
+      if (p && !(Math.abs(p[o + 3] - half) < 1e-9 && Math.abs(p[o + 8] - half) < 1e-9)) problems.push(`end ${e}: ${p[o + 3].toFixed(2)} m either side, not ${half.toFixed(2)}`);
+    }
+  }
+  console.log(`railway approaches: both ends of a tube with its bore ${MIDDLE} m right of its line, about its middle within ${(worst * 100).toFixed(1)} cm, from ${APRON_IN} m in to ${APRON_OUT} m out, ${half.toFixed(2)} m either side — ${problems.length ? `WRONG: ${problems.join('; ')}` : 'as built'}`);
+  if (problems.length) process.exitCode = 1;
+}
+
 /* ---- 17b. every module links (tools/linkcheck.mjs, 5.19a): a name imported that another module no longer exports
  * stops the thread that loads it from starting. */
 {
