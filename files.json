@@ -1,5 +1,5 @@
 {
- "build": "5.18x9",
+ "build": "5.18x10",
  "files": [
   "css/ui.css",
   "js/adapters/adapter.js",
