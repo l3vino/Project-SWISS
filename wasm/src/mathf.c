@@ -1,8 +1,8 @@
 /* mathf.c — the transcendentals a freestanding build has to bring itself.
  *
- * Only sine and cosine are needed, and only for |x| <= pi, which is all a
- * longitude or latitude in radians can be. That bounds the argument reduction
- * to four quadrants and removes the need for anything like Payne-Hanek.
+ * Sine and cosine are only needed for |x| <= pi, which is all a longitude or
+ * latitude in radians can be. That bounds the argument reduction to four
+ * quadrants and removes the need for anything like Payne-Hanek.
  *
  * The kernels are the classic fdlibm minimax polynomials on [-pi/4, pi/4],
  * accurate to about one unit in the last place of a double. Accuracy matters
@@ -62,6 +62,26 @@ double m_cos(double x) {
   }
 }
 
+/* atan on [0, inf): above 1 by pi/2 - atan(1/x), above tan(pi/12) by pi/6 + atan((x sqrt3 - 1) / (x + sqrt3)), and there
+ * its series (14 terms leave under 1e-17). */
+static double atan_up(double x) {
+  int inverse = x > 1;
+  if (inverse) x = 1 / x;
+  double base = 0;
+  if (x > 0.2679491924311227) { x = (x * 1.7320508075688772 - 1) / (x + 1.7320508075688772); base = M_PI_ / 6; }
+  double z = x * x, term = x, sum = 0;
+  for (int i = 1; i <= 27; i += 2) { sum += term / i; term *= -z; }
+  return inverse ? M_PI_ / 2 - (base + sum) : base + sum;
+}
+
+/* The angle of (x, y) from +x, in (-pi, pi] (Stage 5.18y: turnouts.c). */
+double m_atan2(double y, double x) {
+  double ax = m_abs(x), ay = m_abs(y);
+  double a = ax > 0 ? atan_up(ay / ax) : ay > 0 ? M_PI_ / 2 : 0;
+  if (x < 0) a = M_PI_ - a;
+  return y < 0 ? -a : a;
+}
+
 void geodetic_to_ecef(double lonRad, double latRad, double height, double *out3) {
   double sinLat = m_sin(latRad), cosLat = m_cos(latRad);
   double sinLon = m_sin(lonRad), cosLon = m_cos(lonRad);
@@ -74,3 +94,4 @@ void geodetic_to_ecef(double lonRad, double latRad, double height, double *out3)
 /* Exported only so the JS test harness can check the kernels against Math. */
 EXPORT double math_sin(double x) { return m_sin(x); }
 EXPORT double math_cos(double x) { return m_cos(x); }
+EXPORT double math_atan2(double y, double x) { return m_atan2(y, x); }

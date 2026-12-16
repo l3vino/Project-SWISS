@@ -22,13 +22,16 @@ ex.arena_init();
 console.log('selftest', ex.core_selftest(), '| result size', ex.qm_result_size(), '| stride', ex.qm_vertex_stride());
 
 /* ---- 1. trig kernels against the reference ---- */
-let maxSin = 0, maxCos = 0;
+let maxSin = 0, maxCos = 0, maxAtan = 0;
 for (let i = 0; i <= 200000; i++) {
   const x = -Math.PI + (2 * Math.PI * i) / 200000;
   maxSin = Math.max(maxSin, Math.abs(ex.math_sin(x) - Math.sin(x)));
   maxCos = Math.max(maxCos, Math.abs(ex.math_cos(x) - Math.cos(x)));
+  if (i) maxAtan = Math.max(maxAtan, Math.abs(ex.math_atan2(7 * Math.sin(x), 7 * Math.cos(x)) - Math.atan2(7 * Math.sin(x), 7 * Math.cos(x))));
 }
-console.log('max |sin err|', maxSin.toExponential(2), ' max |cos err|', maxCos.toExponential(2));
+for (const [y, x] of [[0, 0], [0, 1], [0, -1], [2, 0], [-2, 0]]) maxAtan = Math.max(maxAtan, Math.abs(ex.math_atan2(y, x) - Math.atan2(y, x)));
+console.log('max |sin err|', maxSin.toExponential(2), ' max |cos err|', maxCos.toExponential(2), ' max |atan2 err|', maxAtan.toExponential(2));
+if (maxAtan > 1e-15) { console.log('WRONG: atan2'); process.exitCode = 1; }
 
 /* ---- 2. build a synthetic quantized-mesh tile ---- */
 const N = 5;                                   // N x N vertex grid
@@ -1144,6 +1147,86 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
     `Göschenen ${rr.stats.segments} segments in ${rr.stats.ms.toFixed(1)} ms, rail tunnel ${Math.round(metres['rail tunnel'] || 0)} m, ` +
     `road tunnel ${Math.round(metres['trunk tunnel'] || 0)} m, rack ${Math.round(metres['rack tunnel'] || 0)} m, ${town} segments in town; ` +
     `${refused} of 2 broken tiles refused — ${problems.length ? `WRONG: ${problems.join('; ')}` : 'as built'}`);
+  if (problems.length) process.exitCode = 1;
+}
+
+/* ---- 20b. railway switches (switches.c, turnouts.c): a yard made up where
+ * real turnouts' tracks run, its points rounded to tile units as the data's
+ * are. Each branch leaves its track along it, turns at most half a degree at
+ * a point and passes the data's points closely; a crossover does so at both
+ * its ends. A switch on a bridge, a tram's, one at the tile's edge and those
+ * of a zoom seen only from far keep the data's points. */
+{
+  const { Core } = await import('../js/core/wasm.js');
+  const { decodeVectorTile, BLOCK } = await import('../js/formats/vector-tile.js');
+  const { TRANSPORT } = await import('../js/adapters/swisstopo-transport.js');
+  const { encodeLines } = await import('../tools/mock-vector.mjs');
+  const core = new Core(new WebAssembly.Instance(mod, {}));
+  const problems = [], RAIL = { class: 'rail', subclass: 'rail' };
+  // A tile of these lines decoded: its lines' points in metres.
+  const decode = (features, z = 14) => {
+    const vt = decodeVectorTile(core, encodeLines(features), { z, x: 8601 >> (14 - z), y: 5817 >> (14 - z), schema: TRANSPORT });
+    const u = new Uint32Array(vt.block.buffer, vt.block.byteOffset, vt.size / 4), f = new Float32Array(u.buffer, u.byteOffset, u.length);
+    const m = f[BLOCK.metresPerUnit], lines = [];
+    for (let l = 0; l < u[BLOCK.lineCount]; l++) {
+      const first = u[BLOCK.segmentsOff] / 4 + u[u[BLOCK.linesOff] / 4 + l * 4] * 8, count = u[u[BLOCK.linesOff] / 4 + l * 4 + 1];
+      const pts = [[f[first] * m, f[first + 1] * m]];
+      for (let i = 0; i < count; i++) pts.push([f[first + i * 8 + 2] * m, f[first + i * 8 + 3] * m]);
+      lines.push(pts);
+    }
+    return { stats: vt.stats, lines, m };
+  };
+  const M = decode([{ points: [[0, 0], [100, 0]], tags: RAIL }]).m;
+  // A track east along y, its pieces ending at each of xs; a branch off it at x with the way of a turnout of radius R and
+  // angle a (its side 1 up, -1 down); a crossover of two such turnouts up to a track 11 units on, and where it ends.
+  const track = (y, xs, tags = RAIL) => xs.slice(1).map((x, i) => ({ points: [[xs[i], y], [x, y]], tags }));
+  const along = (x, y, R, a, side, s) => {
+    const h = Math.min(s / R, a), on = s - h * R;
+    return [Math.round(x + (R * Math.sin(h) + on * Math.cos(h)) / M), Math.round(y - side * (R * (1 - Math.cos(h)) + on * Math.sin(h)) / M)];
+  };
+  const branch = (x, y, R, a, side, tags = RAIL) => ({ points: [0, 22, 45, 80, 200].map((s) => along(x, y, R, a, side, s)), tags });
+  const R9 = 300, A9 = Math.atan(1 / 9), gap = 11 * M, straight = (gap - 2 * R9 * (1 - Math.cos(A9))) / Math.sin(A9);
+  const across = Math.round((2 * R9 * Math.sin(A9) + straight * Math.cos(A9)) / M);
+  const crossover = (x, y) => ({ points: [[x, y], along(x, y, R9, A9, 1, 25), along(x, y, R9, A9, 1, R9 * A9 + straight), [x + across, y - 11]], tags: RAIL });
+  const branches = [branch(700, 1000, R9, A9, 1), branch(1700, 1000, 500, Math.atan(1 / 12), -1), branch(2700, 1000, 185, Math.atan(1 / 8), 1), crossover(1000, 2000)];
+  const yard = [...track(1000, [200, 700, 1700, 2700, 3800]), ...track(2000, [200, 1000, 3800]), ...track(1989, [200, 1000 + across, 3800]), ...branches];
+  const { stats, lines } = decode(yard);
+  if (stats.switches !== 5 || stats.turnouts !== 5) problems.push(`${stats.turnouts} of ${stats.switches} switches laid (5 of 5 expected)`);
+  const heading = (a, b) => Math.atan2(b[1] - a[1], b[0] - a[0]), turned = (a) => Math.abs(Math.atan(Math.tan(a))) * 180 / Math.PI;
+  const off = (q, pts) => Math.min(...pts.slice(1).map((b, i) => {
+    const a = pts[i], dx = b[0] - a[0], dy = b[1] - a[1], t = Math.max(0, Math.min(1, ((q[0] - a[0]) * dx + (q[1] - a[1]) * dy) / (dx * dx + dy * dy)));
+    return Math.hypot(a[0] + t * dx - q[0], a[1] + t * dy - q[1]);
+  }));
+  const onTrack = (p) => [1000, 2000, 1989].some((y) => Math.abs(p[1] - y * M) < 0.01);
+  let leaves = 0, bends = 0, strays = 0;
+  for (const b of branches) {
+    const data = b.points.map(([x, y]) => [x * M, y * M]);
+    const line = lines.find((pts) => pts.some((p) => Math.abs(p[1] - pts[0][1]) > 1) && data.every((q) => off(q, pts) < 3));
+    if (!line) { problems.push(`the branch at ${b.points[0]} is not near its data`); continue; }
+    for (const [p, q] of [[line[0], line[1]], [line.at(-1), line.at(-2)]]) if (onTrack(p)) leaves = Math.max(leaves, turned(heading(p, q)));
+    for (let i = 1; i + 1 < line.length; i++) bends = Math.max(bends, turned(heading(line[i], line[i + 1]) - heading(line[i - 1], line[i])));
+    strays = Math.max(strays, ...data.filter((q) => !onTrack(q)).map((q) => off(q, line)));   // its toe may slide back along the track
+  }
+  if (!(leaves > 0 && leaves < 0.3)) problems.push(`a branch leaves its track at ${leaves.toFixed(2)} degrees`);
+  if (!(bends < 0.7)) problems.push(`a branch bends ${bends.toFixed(2)} degrees at a point`);
+  if (!(strays < 0.75)) problems.push(`a branch passes its data ${strays.toFixed(2)} m off`);
+  // Left as the data has them: on a bridge, a tram's, at the tile's edge; and all of them at zoom 13.
+  const TRAM = { class: 'transit', subclass: 'tram' };
+  const kept = [
+    ['on a bridge', 1, [...track(1000, [200, 700, 3800]), branch(700, 1000, R9, A9, 1, { ...RAIL, brunnel: 'bridge', layer: 1 })]],
+    ['of a tram', 0, [...track(1000, [200, 700, 3800], TRAM), branch(700, 1000, R9, A9, 1, TRAM)]],
+    ['at the edge', 0, [...track(4080, [200, 700, 3800]), branch(700, 4080, R9, A9, 1)]],
+  ];
+  for (const [name, found, features] of kept) {
+    const t = decode(features), want = features.at(-1).points;
+    if (t.stats.switches !== found || t.stats.turnouts !== 0) problems.push(`a switch ${name}: ${t.stats.turnouts} of ${t.stats.switches} laid`);
+    if (!t.lines.some((pts) => pts.length === want.length && want.every(([x, y], i) => Math.hypot(pts[i][0] - x * M, pts[i][1] - y * M) < 1e-3))) problems.push(`a switch ${name} lost its data's points`);
+  }
+  const far = decode(yard, 13).stats;
+  if (far.turnouts) problems.push(`${far.turnouts} turnouts at zoom 13`);
+  console.log(`railway switches: ${stats.turnouts} of ${stats.switches} laid as turnouts, leaving their tracks at ${leaves.toFixed(2)} degrees at most, ` +
+    `bending ${bends.toFixed(2)} at a point, ${strays.toFixed(2)} m off the data's points; on a bridge, a tram's, at the tile's edge and at zoom 13 left alone — ` +
+    `${problems.length ? `WRONG: ${problems.join('; ')}` : 'as built'}`);
   if (problems.length) process.exitCode = 1;
 }
 

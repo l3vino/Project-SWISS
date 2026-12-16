@@ -40,6 +40,7 @@ INLINE double rd_f64(const u8 *p) { double v; memcpy(&v, p, 8); return v; }
 /* math.c */
 double m_sin(double x);
 double m_cos(double x);
+double m_atan2(double y, double x);
 INLINE double m_sqrt(double x) { return __builtin_sqrt(x); }
 INLINE double m_abs(double x) { return __builtin_fabs(x); }
 

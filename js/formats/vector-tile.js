@@ -86,12 +86,13 @@ export function schemaTables(schema) {
   }
   const subFlags = new Uint8Array(S);
   for (const [name, bit] of Object.entries(schema.flags || {})) subFlags[subclasses.indexOf(name)] = bit & 15;
-  const kinds = [{ id: 'none', half: 0, priority: 0, family: 0, colour: '#000000', width: 0, material: null, bench: 0, grade: 1, shape: false, gauge: 0, rack: false },
+  const kinds = [{ id: 'none', half: 0, priority: 0, family: 0, colour: '#000000', width: 0, material: null, bench: 0, grade: 1, shape: false, gauge: 0, rack: false, turnouts: false },
     ...schema.kinds.map((k) => ({
       id: k.id, half: k.half ?? 2, priority: k.priority ?? 0, family: FAMILIES[k.family] ?? 3, colour: k.colour ?? '#ffffff',
       // Drawn and shaped (5.15b): see the adapter's schema.
       width: k.width ?? 0, material: k.material ?? null, bench: k.bench ?? 0, grade: k.grade ?? 1,
       shape: k.shape ?? Boolean(k.material), gauge: k.gauge ?? 0, rack: k.rack ?? false,
+      turnouts: k.turnouts ?? false,
     }))];
   return { classes, subclasses, kindTable, kinds, subFlags };
 }
@@ -148,7 +149,7 @@ export function schemaBlob(schema) {
   t.kinds.forEach((k, i) => {
     const o = kindsOff + i * 8;
     dv.setFloat32(o, k.half, true);
-    u8[o + 4] = k.priority; u8[o + 5] = k.family; u8[o + 6] = 0; u8[o + 7] = 0;
+    u8[o + 4] = k.priority; u8[o + 5] = k.family; u8[o + 6] = k.turnouts ? 1 : 0; u8[o + 7] = 0;
   });
   u8.set(t.subFlags, subFlagsOff);
   return u8;
@@ -216,7 +217,7 @@ export function decodeVectorTile(core, bytes, { z, x, y, schema, margin = 2, cop
   const r = core.u32.subarray(res / 4, res / 4 + 16);
   if (status !== 0) throw new Error(`vector tile ${z}/${x}/${y}: decode failed (${['', 'malformed', 'out of memory', 'no layer'][status] || status})`);
   const stats = { features: r[3], skipped: r[4], parts: r[5], segments: r[6], lines: r[7], refs: r[8], cuts: r[9],
-    dropped: r[10], buildings: r[11], ms: 0 };
+    dropped: r[10], buildings: r[11], switches: r[12], turnouts: r[13], ms: 0 };
   const block = r[2] ? copy(core.u8.subarray(r[1], r[1] + r[2])) : null;
   stats.ms = performance.now() - start;
   return { block, size: block ? r[2] : 0, stats, $transfer: block ? [block.buffer] : [] };

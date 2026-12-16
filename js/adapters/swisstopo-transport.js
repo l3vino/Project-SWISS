@@ -35,7 +35,9 @@
  * 1.0, the Swiss trams' 1.0), sets its rails into a drawn road it crosses,
  * and for a kind that is shaped, its track is built near the camera (5.18b:
  * wasm/src/track.c, a ballast bed and two rails); `rack`, a rack railway's
- * rack between them.
+ * rack between them; `turnouts`, whether its switches are standard-gauge
+ * turnouts, so each one's branch is curved as a real one (5.18y:
+ * wasm/src/switches.c).
  * Shaped into the terrain (wasm/src/shape.c): `bench`, metres of level
  * ground beyond the drawn width on either side (verges, ballast); `grade`,
  * the steepest the line may climb, which smooths out what a coarse terrain
@@ -45,7 +47,7 @@
 
 export const TRANSPORT = {
   id: 'swisstopo-transport',
-  revision: 4,
+  revision: 5,
   layer: 'transportation',
   // Buildings per hectare round a street (the 150 m or so round its
   // middle) from which it counts as in town, where the Swiss rules paint
@@ -96,7 +98,7 @@ export const TRANSPORT = {
       width: 0.8, material: 'dirt', bench: 0.15, grade: 1.0 },
     { id: 'via_ferrata', class: 'via_ferrata', family: 'road', half: 0.6, priority: 22, colour: '#ff80c0' },
     { id: 'rail', class: 'rail', subclass: 'rail', family: 'rail', half: 2.5, priority: 60, colour: '#ffff30',
-      width: 3.4, bench: 1.3, grade: 0.04, shape: true, gauge: 1.435 },
+      width: 3.4, bench: 1.3, grade: 0.04, shape: true, gauge: 1.435, turnouts: true },
     { id: 'narrow_gauge', class: 'rail', subclass: 'narrow_gauge', family: 'rail', half: 2, priority: 59, colour: '#ffc000',
       width: 2.8, bench: 1.0, grade: 0.07, shape: true, gauge: 1.0 },
     { id: 'rack', class: 'rail', subclass: 'rack_rail', family: 'rail', half: 2, priority: 58, colour: '#ff8000',
@@ -104,7 +106,7 @@ export const TRANSPORT = {
     { id: 'funicular', class: 'rail', subclass: 'funicular', family: 'rail', half: 2, priority: 57, colour: '#ff60a0',
       width: 2.4, bench: 0.6, grade: 1.0, shape: true, gauge: 1.0 },
     { id: 'rail_other', class: 'rail', family: 'rail', half: 2.5, priority: 56, colour: '#e0e060',
-      width: 3.4, bench: 1.3, grade: 0.06, shape: true, gauge: 1.435 },
+      width: 3.4, bench: 1.3, grade: 0.06, shape: true, gauge: 1.435, turnouts: true },
     { id: 'tram', class: 'transit', subclass: 'tram', family: 'rail', half: 1.5, priority: 62, colour: '#b080ff', gauge: 1.0 },
     { id: 'transit_other', class: 'transit', family: 'rail', half: 1.5, priority: 61, colour: '#9070ff', gauge: 1.0 },
   ],

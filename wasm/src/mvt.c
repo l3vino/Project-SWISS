@@ -24,7 +24,10 @@
  *      tile cuts a road at every junction and every change of attribute (a
  *      bridge starts), but the dashes painted on it run on. Two pieces join
  *      where they meet end to end with nothing else of their kind there, or
- *      run straight on through a node where something else joins.
+ *      run straight on through a node where something else joins. Each line
+ *      is then one list of points, and a railway switch's branch leaves its
+ *      track on a real turnout's curve instead of the data's straight chord
+ *      (switches.c, 5.18y; the detail zoom's tiles only: TURNOUT_UNIT).
  *   4. Each line is cut where it crosses the tile's edge (a tile carries a
  *      32-unit margin of its neighbours' ground), and its length along the
  *      way is measured in metres for the dash pattern. Where a line runs on
@@ -51,7 +54,7 @@
  * Switzerland); a block knows its metres per unit.
  */
 
-#include "core.h"
+#include "lines.h"
 
 typedef unsigned long long u64;
 
@@ -76,6 +79,10 @@ typedef unsigned long long u64;
  * on nearly straight: their directions out of the node at least this far
  * apart (cosine). */
 #define STRAIGHT_ON -0.7f
+
+/* Metres a tile's unit may have for its switches to get their turnouts: a turnout is held to the data's points within
+ * 0.75 m, so they must be that sharp (zoom 14: 0.41 m; zoom 13, seen from a kilometre on, 0.83 m). */
+#define TURNOUT_UNIT 0.6
 
 /* ---- the output ---------------------------------------------------------- */
 
@@ -113,9 +120,7 @@ typedef struct {
   u32 flags;                      /* LINE_* | kind << 8 */
 } Line;
 
-/* attr */
-#define ATTR_KIND(a)      ((a) & 63u)
-#define ATTR_BRUNNEL_SHIFT 6      /* 0 none, 1 bridge, 2 tunnel, 3 ford */
+/* attr (its kind and ATTR_BRUNNEL_SHIFT, 0 none, 1 bridge, 2 tunnel, 3 ford: lines.h) */
 #define ATTR_LAYER_SHIFT   8      /* layer + 8, 0..15 */
 #define ATTR_SURFACE_SHIFT 12     /* 0 unknown, 1 paved, 2 unpaved */
 #define ATTR_ONEWAY_SHIFT  14     /* 0 both ways, 1 along a to b, 2 against */
@@ -148,7 +153,8 @@ typedef struct {
   u32 parts, segments, lines;     /* 20 */
   u32 refs, cuts, dropped;        /* 32 */
   u32 buildings;                  /* 44  features of the density layer */
-  u32 reserved[4];                /* 48 */
+  u32 switches, turnouts;         /* 48  railway switches found, those given a real turnout's curve (switches.c) */
+  u32 reserved[2];                /* 56 */
 } MvtResult;                      /* 64 bytes */
 
 #define MVT_OK 0u
@@ -175,6 +181,8 @@ typedef struct {
 
 typedef struct { u32 nameOff, role, valueCount, valuesOff; } SchemaField;
 typedef struct { float halfWidth; u8 priority, family, flags, pad; } SchemaKind;
+#define KIND_TURNOUTS 1u          /* a kind's flag: its switches are standard-gauge turnouts (switches.c) */
+#define MAX_KINDS 64u             /* ATTR_KIND's 6 bits */
 
 /* A length-prefixed string in the schema. */
 typedef struct { const u8 *s; u32 n; } Str;
@@ -374,7 +382,7 @@ static u32 node_find(Node *nodes, u32 *table, u32 mask, u32 *used, i32 x, i32 y)
 }
 
 /* Whether a piece (its attributes) runs in a tunnel, and whether one of those meeting at a node (its first end) does. */
-static int in_tunnel(u32 attr) { return ((attr >> ATTR_BRUNNEL_SHIFT) & 3u) == 2u; }
+static int in_tunnel(u32 attr) { return ATTR_BRUNNEL(attr) == 2u; }
 static int tunnel_at(u32 first, const u32 *nextEnd, const u32 *partAttr) {
   for (u32 e = first; e != 0xFFFFFFFFu; e = nextEnd[e]) if (in_tunnel(partAttr[e >> 1])) return 1;
   return 0;
@@ -392,6 +400,29 @@ static u32 best_end(u32 e, u32 first, const u32 *nextEnd, const i32 *link, const
     if (d <= most) { most = d; best = f; }
   }
   return best;
+}
+
+/* A line's points in order along it, from its pieces (order: piece << 1 | walked backwards) and their vertices; each
+ * carries the attributes of the segment after it, and the node it is where pieces end. */
+static u32 lay_out(LinePoint *out, const u32 *order, u32 pieces, const u32 *partFirst, const u32 *partCount, const u32 *partAttr,
+                   const i32 *vx, const i32 *vy, const u32 *endNode) {
+  u32 n = 0;
+  for (u32 k = 0; k < pieces; k++) {
+    const u32 p = order[k] >> 1, rev = order[k] & 1u, c = partCount[p], f = partFirst[p];
+    u32 attr = partAttr[p];
+    if (rev) {
+      /* Walked backwards: one-way means the other way along it. */
+      const u32 ow = (attr >> ATTR_ONEWAY_SHIFT) & 3u;
+      if (ow) attr = (attr & ~(3u << ATTR_ONEWAY_SHIFT)) | ((3u - ow) << ATTR_ONEWAY_SHIFT);
+    }
+    /* A piece starts on the last one's end. */
+    if (k) n--;
+    for (u32 i = 0; i < c; i++) {
+      const u32 v = rev ? f + c - 1 - i : f + i;
+      out[n++] = (LinePoint){ (float)vx[v], (float)vy[v], attr, i == 0 ? endNode[2 * p + rev] : i + 1 == c ? endNode[2 * p + 1 - rev] : NO_NODE };
+    }
+  }
+  return n;
 }
 
 /* ---- the call --------------------------------------------------------------------- */
@@ -664,11 +695,29 @@ __attribute__((minsize)) EXPORT u32 mvt_decode(u32 srcOff, u32 srcLen, u32 schem
   }
   lineStart[nlines] = norder;
 
-  /* Segments: each line's pieces in turn, cut where the line crosses the
+  /* Each line as one list of points, its switches' branches curved as their turnouts (the detail zoom). */
+  LineWay *ways = (LineWay *)take((nlines + 1) * sizeof(LineWay), &oom);
+  LinePoint *points = (LinePoint *)take((nverts + 1) * sizeof(LinePoint), &oom);
+  if (oom) return (res->status = MVT_MEMORY);
+  u32 npoints = 0;
+  for (u32 l = 0; l < nlines; l++) {
+    ways[l].pt = points + npoints;
+    ways[l].count = lay_out(points + npoints, order + lineStart[l], lineStart[l + 1] - lineStart[l], partFirst, partCount, partAttr, vx, vy, endNode);
+    npoints += ways[l].count;
+  }
+  if (mpu < TURNOUT_UNIT) {
+    u8 turns[MAX_KINDS] = { 0 };
+    for (u32 k = 0; k < sc->kindCount && k < MAX_KINDS; k++) turns[k] = kinds[k].flags & KIND_TURNOUTS;
+    res->turnouts = switches_curve(ways, nlines, nnodes, turns, E, mpu, &res->switches);
+    npoints = 0;
+    for (u32 l = 0; l < nlines; l++) npoints += ways[l].count;
+  }
+
+  /* Segments: each line from point to point, cut where it crosses the
    * tile's edge. A crossing splits a segment there, so no segment lies on
    * both sides and the length along it stays linear between cuts. */
-  u32 scap = nverts + 2 * nparts + 64;
-  if (scap > MAX_SEGMENTS + 64) scap = MAX_SEGMENTS + 64;
+  u32 scap = npoints + 2 * nparts + 64;
+  if (scap > MAX_SEGMENTS) scap = MAX_SEGMENTS;
   Segment *segs = (Segment *)take(scap * sizeof(Segment), &oom);
   Line *ln = (Line *)take((nlines + 1) * sizeof(Line), &oom);
   float *arc0 = (float *)take(scap * 4, &oom), *arc1 = (float *)take(scap * 4, &oom);
@@ -681,71 +730,59 @@ __attribute__((minsize)) EXPORT u32 mvt_decode(u32 srcOff, u32 srcLen, u32 schem
   const double anchorScale = ANCHOR_SCALE / (double)(1u << z) / (double)E;
   u32 nsegs = 0;
   for (u32 l = 0; l < nlines; l++) {
+    const LinePoint *pt = ways[l].pt;
     u32 first = nsegs, ncuts = 0;
     double along = 0;
-    u32 lineKind = 0;
-    for (u32 k = lineStart[l]; k < lineStart[l + 1]; k++) {
-      u32 p = order[k] >> 1, rev = order[k] & 1;
-      u32 attr = partAttr[p];
-      lineKind = ATTR_KIND(attr);
-      if (rev) {
-        /* Walked backwards: one-way means the other way along the segments. */
-        u32 ow = (attr >> ATTR_ONEWAY_SHIFT) & 3u;
-        if (ow) attr = (attr & ~(3u << ATTR_ONEWAY_SHIFT)) | ((3u - ow) << ATTR_ONEWAY_SHIFT);
+    for (u32 i = 0; i + 1 < ways[l].count; i++) {
+      const float ax = pt[i].x, ay = pt[i].y, bx = pt[i + 1].x, by = pt[i + 1].y;
+      /* Liang–Barsky against the tile's own square. */
+      float t0 = 0, t1 = 1, dx = bx - ax, dy = by - ay;
+      float pp[4] = { -dx, dx, -dy, dy }, qq[4] = { ax, Ef - ax, ay, Ef - ay };
+      int hits = 1;
+      for (int s = 0; s < 4 && hits; s++) {
+        if (pp[s] == 0) { if (qq[s] < 0) hits = 0; continue; }
+        float r = qq[s] / pp[s];
+        if (pp[s] < 0) { if (r > t1) hits = 0; else if (r > t0) t0 = r; }
+        else { if (r < t0) hits = 0; else if (r < t1) t1 = r; }
       }
-      u32 c = partCount[p], f = partFirst[p];
-      for (u32 i = 0; i + 1 < c; i++) {
-        u32 ia = rev ? f + c - 1 - i : f + i, ib = rev ? ia - 1 : ia + 1;
-        float ax = (float)vx[ia], ay = (float)vy[ia], bx = (float)vx[ib], by = (float)vy[ib];
-        /* Liang–Barsky against the tile's own square. */
-        float t0 = 0, t1 = 1, dx = bx - ax, dy = by - ay;
-        float pp[4] = { -dx, dx, -dy, dy }, qq[4] = { ax, Ef - ax, ay, Ef - ay };
-        int hits = 1;
-        for (int s = 0; s < 4 && hits; s++) {
-          if (pp[s] == 0) { if (qq[s] < 0) hits = 0; continue; }
-          float r = qq[s] / pp[s];
-          if (pp[s] < 0) { if (r > t1) hits = 0; else if (r > t0) t0 = r; }
-          else { if (r < t0) hits = 0; else if (r < t1) t1 = r; }
-        }
-        float cuts[3]; u32 ncut = 0;
-        if (hits) {
-          if (t0 > 1e-6f && t0 < 1 - 1e-6f) cuts[ncut++] = t0;
-          if (t1 > 1e-6f && t1 < 1 - 1e-6f && t1 > t0 + 1e-6f) cuts[ncut++] = t1;
-        }
-        cuts[ncut] = 1;
-        float ta = 0;
-        for (u32 j = 0; j <= ncut; j++) {
-          float tb = cuts[j];
-          if (nsegs >= MAX_SEGMENTS) { res->dropped++; break; }
-          Segment *sg = &segs[nsegs];
-          sg->ax = ax + dx * ta; sg->ay = ay + dy * ta;
-          sg->bx = ax + dx * tb; sg->by = ay + dy * tb;
-          sg->attr = attr;
-          sg->link = (l & 0xFFFFu);
-          float len = __builtin_sqrtf((sg->bx - sg->ax) * (sg->bx - sg->ax) + (sg->by - sg->ay) * (sg->by - sg->ay)) * (float)mpu;
-          arc0[nsegs] = (float)along;
-          along += len;
-          arc1[nsegs] = (float)along;
-          if (j < ncut) {
-            /* The crossing: the anchor depends only on where it is on the map,
-             * in the grid's units at one scale for every tile of this zoom
-             * (ANCHOR_SCALE), never at this tile's own metres per unit: the
-             * next tile's differs a little, and over the whole map a little
-             * is kilometres. Close to metres, so the few tenths of a unit by
-             * which the two tiles' crossing points differ (each clips the
-             * line at its own margin) stay a few centimetres of pattern. */
-            sg->link |= LINK_CUT_B;
-            if (ncuts < cutCap) {
-              double g = ((gx0 + sg->bx) + (gy0 + sg->by)) * anchorScale;
-              g -= __builtin_floor(g / PERIOD) * PERIOD;
-              cutAt[ncuts] = along; cutAnchor[ncuts] = g; ncuts++;
-            }
-            res->cuts++;
+      float cuts[3]; u32 ncut = 0;
+      if (hits) {
+        if (t0 > 1e-6f && t0 < 1 - 1e-6f) cuts[ncut++] = t0;
+        if (t1 > 1e-6f && t1 < 1 - 1e-6f && t1 > t0 + 1e-6f) cuts[ncut++] = t1;
+      }
+      cuts[ncut] = 1;
+      float ta = 0;
+      for (u32 j = 0; j <= ncut; j++) {
+        float tb = cuts[j];
+        if (nsegs >= scap) { res->dropped++; break; }
+        Segment *sg = &segs[nsegs];
+        sg->ax = ax + dx * ta; sg->ay = ay + dy * ta;
+        sg->bx = ax + dx * tb; sg->by = ay + dy * tb;
+        sg->attr = pt[i].attr;
+        sg->link = (l & 0xFFFFu);
+        float len = __builtin_sqrtf((sg->bx - sg->ax) * (sg->bx - sg->ax) + (sg->by - sg->ay) * (sg->by - sg->ay)) * (float)mpu;
+        arc0[nsegs] = (float)along;
+        along += len;
+        arc1[nsegs] = (float)along;
+        if (j < ncut) {
+          /* The crossing: the anchor depends only on where it is on the map,
+           * in the grid's units at one scale for every tile of this zoom
+           * (ANCHOR_SCALE), never at this tile's own metres per unit: the
+           * next tile's differs a little, and over the whole map a little
+           * is kilometres. Close to metres, so the few tenths of a unit by
+           * which the two tiles' crossing points differ (each clips the
+           * line at its own margin) stay a few centimetres of pattern. */
+          sg->link |= LINK_CUT_B;
+          if (ncuts < cutCap) {
+            double g = ((gx0 + sg->bx) + (gy0 + sg->by)) * anchorScale;
+            g -= __builtin_floor(g / PERIOD) * PERIOD;
+            cutAt[ncuts] = along; cutAnchor[ncuts] = g; ncuts++;
           }
-          if (j > 0) sg->link |= LINK_CUT_A;
-          nsegs++;
-          ta = tb;
+          res->cuts++;
         }
+        if (j > 0) sg->link |= LINK_CUT_A;
+        nsegs++;
+        ta = tb;
       }
     }
     /* Lengths along the line: from the start where nothing crosses; from
@@ -777,7 +814,7 @@ __attribute__((minsize)) EXPORT u32 mvt_decode(u32 srcOff, u32 srcLen, u32 schem
     }
     Line *L = &ln[l];
     L->first = first; L->count = nsegs - first; L->length = (float)along;
-    u32 fl = lineKind << 8;
+    u32 fl = ATTR_KIND(pt[0].attr) << 8;
     if (nsegs > first) {
       if (segs[first].link & LINK_CUT_A) fl |= LINE_CUT_START;
       if (segs[nsegs - 1].link & LINK_CUT_B) fl |= LINE_CUT_END;

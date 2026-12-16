@@ -284,6 +284,13 @@ export function encodeVectorTile(z, x, y) {
   return { bytes, gzipped: (x + y) % 3 === 0, body: (x + y) % 3 === 0 ? gzipSync(bytes) : bytes, lines: transportation.length };
 }
 
+/** A tile of these lines alone, for the decoder's tests: [{ points: [[x, y]...] in whole tile units, tags }]. */
+export function encodeLines(features) {
+  const w = new Writer();
+  writeLayer(w, { name: 'transportation', features: features.map((f) => ({ type: 2, tags: f.tags, parts: [f.points] })) });
+  return Uint8Array.from(w.bytes);
+}
+
 /* ---- the identify service ----------------------------------------------------- */
 
 export const IDENTIFY_HOST = 'api3.geo.admin.ch';
