@@ -86,13 +86,13 @@ export function schemaTables(schema) {
   }
   const subFlags = new Uint8Array(S);
   for (const [name, bit] of Object.entries(schema.flags || {})) subFlags[subclasses.indexOf(name)] = bit & 15;
-  const kinds = [{ id: 'none', half: 0, priority: 0, family: 0, colour: '#000000', width: 0, material: null, bench: 0, grade: 1, shape: false, gauge: 0, rack: false, turnouts: false },
+  const kinds = [{ id: 'none', half: 0, priority: 0, family: 0, colour: '#000000', width: 0, material: null, bench: 0, grade: 1, shape: false, gauge: 0, rack: false, turnouts: false, passage: false },
     ...schema.kinds.map((k) => ({
       id: k.id, half: k.half ?? 2, priority: k.priority ?? 0, family: FAMILIES[k.family] ?? 3, colour: k.colour ?? '#ffffff',
       // Drawn and shaped (5.15b): see the adapter's schema.
       width: k.width ?? 0, material: k.material ?? null, bench: k.bench ?? 0, grade: k.grade ?? 1,
       shape: k.shape ?? Boolean(k.material), gauge: k.gauge ?? 0, rack: k.rack ?? false,
-      turnouts: k.turnouts ?? false,
+      turnouts: k.turnouts ?? false, passage: k.passage ?? false,
     }))];
   return { classes, subclasses, kindTable, kinds, subFlags };
 }

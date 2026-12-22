@@ -10,6 +10,9 @@
  *      decode thread) are gathered whenever the tiles with tunnels change,
  *      at most every GATHER_MS, and made into tubes there ('tunnel-tubes',
  *      groups.js).
+ *      What a small way's tube is for, walking or driving, and how wide its
+ *      way is, the landscape model says ('tunnel-way', ways.js, 5.22b),
+ *      asked once a tunnel, those within WAY_NEAR of the camera.
  *   2. A tube that runs on past those tiles is followed to its portals
  *      through zoom-13 tiles ('tunnel-trace', trace.js), once a session per
  *      tunnel (and once ever: the decode thread keeps the answer).
@@ -47,19 +50,25 @@
 import { VIEW, hostOf } from '../../core/scheduler.js';
 import { geodeticToEcef } from '../../core/math.js';
 import { GroundPoints } from '../terrain/ground-points.js';
-import { TUBE_END, TUBE_POINT, LINE_FLOATS, LINE_MOST } from './groups.js';
+import { TUBE_END, TUBE_POINT, LINE_FLOATS, LINE_MOST, partOf } from './groups.js';
 import { placeOn } from './trace.js';
-import { sectionFor, tableEntry, floorProfile, clearanceFor, outlineAt, wallRound, lookFor, ceilingSpan, vaultUp, LOOK, MATERIAL } from './sections.js';
+import { sectionFor, tableEntry, floorProfile, clearanceFor, outlineAt, wallRound, lookFor, ceilingSpan, vaultUp, LOOK, MATERIAL, ROOF, WALKS } from './sections.js';
 import { meshPoints, spineOf, boreWide, MESH_END, POINT_DOUBLES } from './mesh.js';
-import { fitPoints, fitTube, SHORT, COLLAR_WIDTH } from './fit.js';
+import { fitPoints, fitTube, coveredPart, SHORT, COLLAR_WIDTH } from './fit.js';
 import { boreCut, apronPoints, addAprons, addFronts, boreMeets } from './cuts.js';
 import { placedCopy } from './placed.js';
-import { railFloors, stationFloor, gradeLimit, steepest } from './junctions.js';
+import { networkFloors, stationFloor, gradeLimit, steepest } from './junctions.js';
 import { floorKey } from '../vector/portals.js';
 import { PIN_BELOW } from '../vector/bridges.js';
 import { impliedKey, impliedPoints, impliedHolds } from './runs.js';
+import { wayLines, wayOf } from './ways.js';
+import { FRONT_AT, alongApproach, floorInFront } from './fronts.js';
 
 const GATHER_MS = 400;
+/* What small ways' tubes are for (ways.js, 5.22b): asked for those within WAY_NEAR metres of the camera, WAY_MOST at once
+ * that lie within WAY_SPAN of the nearest, WAY_TRIES times in all, WAY_AGAIN_MS apart and at most WAY_TIMEOUT_MS long;
+ * then a tube goes on without. */
+const WAY_NEAR = 2500, WAY_MOST = 8, WAY_SPAN = 400, WAY_TRIES = 2, WAY_AGAIN_MS = 4000, WAY_TIMEOUT_MS = 12000;
 /* A tube gone from the tiles round the camera (they moved: its open end with them) keeps being drawn until the
  * tube that takes its place has its mesh (or has no room: onItsWay), RETIRE_MS where none does (5.17w, his words on
  * 5.17v: "I entered, and then it closed the hole behind me!": inside the Ceneri tunnel its open end moved with the
@@ -76,11 +85,7 @@ const TRACE_IN = 10;
 /* Metres a traced tunnel may pass an open end (or any point of the tube between its ends) and be the same one; and
  * its portal or junction ends (5.17w: a traced tunnel's ends are placed from coarser tiles). */
 const MATCH = 30, END_MATCH = 60;
-/* The ground of a portal's approach, metres out along it: right in front of it (NEAR, the road the floor is at)
- * and on beyond (APPROACH, its line); and the finest level asked for. A run's end this close to a tube's end gives
- * its approach's line. */
-const NEAR = [0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4];
-const APPROACH = [5, 7, 9, 11, 13, 15, 18, 21, 24];
+/* A run's end this close to a tube's end gives its approach's line (fronts.js). */
 const APPROACH_MATCH = 3;
 /* A run's end this close to a portal gives the ways that may cross over it (runs.js `over`, 5.18n: a tube of several
  * lines comes out of one mouth; within the cells #approachIndex looks in). */
@@ -89,11 +94,6 @@ const OVER_MATCH = 7;
  * point; the lists of the tubes themselves are not to be pushed out), and metres from the camera they are read within
  * (the detail tiles round Bellinzona had 194, the nearest read first: the rest as the camera comes near). */
 const IMPLIED_BATCH = 12, IMPLIED_NEAR = 1500;
-/* The road in front of a portal: the ground NEAR, each taken back to the portal along the line through the ground
- * to RISE_REACH metres out (its rise out of the portal), their median (a portal mapped a little inside the hillside
- * has its face in the first metres out: under half of them); unless that is NEAR_OVER over the approach's line at
- * the portal (most of them on the face: the line's). */
-const NEAR_OVER = 1.5, RISE_REACH = 9;
 /* Metres a portal's floor found again may move and count as the same (#frontsCame; a tube's signature has centimetres). */
 const FLOOR_SAME = 0.005;
 const GROUND_LEVEL = 17;
@@ -121,12 +121,18 @@ const FACE_MOST = 0.44;
 /* Metres a near tube's JOIN end and its whole tunnel's may lie apart and be the same (5.17t: by Giubiasco 23 m), and
  * its portal and a whole tunnel's end that is not one (at Vezia 74 m). */
 const JOIN_MATCH = 60, PORTAL_MATCH = 100;
-/* Metres a tube's line may pass a JOIN end of another and lend it its table entry (#joinedEntry, 5.18g); metres a
- * railway portal no track runs out of may lie from one that has one and take its floor (#twinPortal, 5.18g). */
-const PORTAL_TWIN = 60;
-/* Milliseconds at least between two makings of the railway network's floors (#railNetwork, 5.18h). */
-const RAIL_MS = 500;
+/* Metres a tube's line may pass a JOIN end of another and lend it its table entry (#related, 5.18g); a tube's twin (5.22b):
+ * TWIN_LEAST metres or longer, all but TWIN_OFF of TWIN_PLACES places along it within TWIN_APART metres of the other's
+ * line (the base tunnels' two tubes lie 40 to 70 m apart, by Vezia up to 190 m for a kilometre). Metres a railway portal
+ * no track runs out of may lie from one that has one and take its floor (#twinPortal, 5.18g). */
 const JOIN_ENTRY = 25;
+const TWIN_LEAST = 1000, TWIN_PLACES = 12, TWIN_OFF = 4, TWIN_APART = 80;
+const PORTAL_TWIN = 60;
+/* A railway that climbs this much a metre and more (its kind's `grade`: a funicular, a rack railway) goes on climbing in
+ * its tunnel to an end the data closes (#closedFloor, 5.22b). */
+const CLIMBS = 0.15;
+/* Milliseconds at least between two makings of the networks' floors (#networks, 5.18h). */
+const NET_MS = 500;
 const GROUNDS_MOST = 256;
 /* The Web Mercator zoom a mesh's positions on the map are in (the pass scales them to the photos'). */
 const MESH_ZOOM = 20;
@@ -147,7 +153,7 @@ export class TunnelSet {
   /**
    * @param scheduler  where its jobs run (core/local-scheduler.js; core/scheduler.js has the same client interface)
    * @param terrain    { sourceList }: the terrain services (terrain/source.js), for the ground round the portals
-   * @param vector     the road tiles as far as the tunnels go: { source: { templates, schema }, kinds, tiles (key →
+   * @param vector     the road tiles as far as the tunnels go: { source: { templates, schema, widths }, kinds, tiles (key →
    *                   { level, tunnels }), tunnelVersion, decks (features/decks.js) }
    * @param sink       where what is placed goes (workers/tunnels.js): mesh(mesh, data, copy) → a promise kept once it
    *                   is drawn, unused(mesh) (one made but not wanted any more), lists(lists) (after every change)
@@ -164,6 +170,7 @@ export class TunnelSet {
     this.retiring = [];            // records gone, drawn until the tubes taking their place are (r.successors)
     this.wholes = [];              // whole tunnels traced this session
     this.traces = new Map();       // trace key → 'pending' | 'failed'
+    this.ways = new Map();         // tube key → what the landscape model has along it (ways.js wayOf), null: no answer
     this.meshes = [];              // what the pass draws
     this.portals = [];             // where the terrain is opened
     this.cuts = [];                // the bores cut out of what is built (cuts.js), and a number that changes with them
@@ -183,9 +190,9 @@ export class TunnelSet {
     this.ground = new GroundPoints(terrain.sourceList, { most: GROUND_LEVEL, least: LEAST_LEVEL, tilesMost: GROUND_TILES_MOST,
       listsMost: GROUNDS_MOST, tries: GROUND_TRIES, againMs: GROUND_AGAIN_MS, stats: this.stats, label: 'tunnels' });
     this.eye = { lon: 0, lat: 0 };   // the camera, for the order of the jobs (#pick)
-    this.railNet = new Map();      // railway tube key → its floor's heights through junctions (#railNetwork, 5.18h)
-    this.railDirty = false;
-    this.railAt = 0;
+    this.netFloors = new Map();    // tube key → its floor's heights through junctions (#networks, 5.18h)
+    this.netDirty = false;
+    this.netAt = 0;
     this.approaches = null;        // the runs' approach ends by cell (#approachOf), for one tunnelVersion
     this.implied = new Map();      // implied run key → whether its ground showed its way passing under (#impliedProbes, 5.18p)
     this.impliedAsked = new Map(); // implied run key → its ground's list while it is read
@@ -199,21 +206,22 @@ export class TunnelSet {
   }
 
   /** What can start now (the console's swissgpu.settled waits for none of it, 5.18e; the jobs out the scheduler
-   *  counts): the tubes to find, and per tube not settled its mesh, its trace or a ground tile it waits for (one to be
-   *  tried again later is not); a mesh till it is drawn (5.22a: made, and on its way to the render thread, it counted as
-   *  done, and a body put in the last tube to come was set on the ground over it). Into `why` by kind. */
-  pending(now = performance.now(), why = { tubes: 0, mesh: 0, trace: 0, ground: 0, implied: 0 }) {
+   *  counts): the tubes to find, and per tube not settled what it is for, its mesh, its trace or a ground tile it waits
+   *  for (one to be tried again later is not); a mesh till it is drawn (5.22a: made, and on its way to the render thread,
+   *  it counted as done, and a body put in the last tube to come was set on the ground over it). Into `why` by kind. */
+  pending(now = performance.now(), why = { tubes: 0, ways: 0, mesh: 0, trace: 0, ground: 0, implied: 0 }) {
     why.tubes = this.tubesWanted || this.tubesBusy ? 1 : 0;
-    why.mesh = why.trace = why.ground = 0;
+    why.ways = why.mesh = why.trace = why.ground = 0;
     for (const r of this.records.values()) {
       if (r.settled) continue;
-      if (r.meshBusy || (r.meshWanted && !(r.meshAgainAt > now))) why.mesh++;
+      if (r.wayWanted) why.ways++;
+      else if (r.meshBusy || (r.meshWanted && !(r.meshAgainAt > now))) why.mesh++;
       else if (r.traceWanted) why.trace++;
       else if (r.grounds?.some((g) => g.state === 'tiles' && g.tiles.some((t) => t.state === 'wanted'))) why.ground++;
     }
     // (And the implied runs whose ground is still to read: 5.18p.)
     why.implied = this.impliedAsked.size + (this.impliedMore ? 1 : 0);
-    return why.tubes + why.mesh + why.trace + why.ground + why.implied;
+    return why.tubes + why.ways + why.mesh + why.trace + why.ground + why.implied;
   }
 
   /** Whether the open track is built in 3D (the setting): a railway tube's bed then stands as high as its (5.18c),
@@ -233,8 +241,7 @@ export class TunnelSet {
     if (!this.enabled || !this.vector.source) return;
     if (this.vector.tunnelVersion !== this.seenVersion) {
       this.seenVersion = this.vector.tunnelVersion;
-      this.changedAt = now;
-      this.tubesWanted = true;
+      this.#regroup(now);
     }
     this.eye.lon = camera.lon; this.eye.lat = camera.lat;
     this.#impliedProbes(now);
@@ -246,7 +253,7 @@ export class TunnelSet {
     }
     for (const r of this.records.values()) { this.asking = r; this.#advance(r); }
     this.asking = null;
-    if (this.railDirty && now - this.railAt >= RAIL_MS) this.#railNetwork(now);
+    if (this.netDirty && now - this.netAt >= NET_MS) this.#networks(now);
     if (this.retiring.length && this.retiring.some((r) => r.retireBy < now)) {
       this.retiring = this.retiring.filter((r) => {
         if (r.retireBy >= now) return true;
@@ -273,8 +280,16 @@ export class TunnelSet {
       if ((this.liftTries.get(c.portal) ?? 0) !== c.tries) continue;
       this.lifts.set(c.portal, c.lift);
       this.liftTries.set(c.portal, c.tries + 1);
-      r.settled = false;
+      this.#again(r);
     }
+  }
+
+  /* Record r is to be placed again, something it goes by having changed: looked at from the next turn on (#advance), and
+   * until it has been (`behind`) not taken for done by a mesh made for it as it was (5.22b: up to 5.22a it was, and kept
+   * the floor its network had before, by how fast the answers came: 17 of 80 tubes in Zurich). */
+  #again(r) {
+    r.settled = false;
+    r.behind = true;
   }
 
   /** How a portal's floor was found (#portalFloor: the ground right in front, the approach's line, the height and the
@@ -288,9 +303,9 @@ export class TunnelSet {
     const decks = this.vector.decks, out = this.#approachOf(end);
     return { near: r2(g.near), line: r2(g.line), height: r2(g.height), slope: r2(g.slope),
       bridge: out ? out.bridge === true : null, decksOn: decks ? decks.active : null, deckless: g.bridge && !g.decked, straight: !g.pts.known,
-      decks: decks ? [...NEAR, ...APPROACH].map((d, i) => r2(decks.heightAt(g.lonlat[2 * i], g.lonlat[2 * i + 1]))) : null,
+      decks: decks ? FRONT_AT.map((d, i) => r2(decks.heightAt(g.lonlat[2 * i], g.lonlat[2 * i + 1]))) : null,
       levels: [...g.levels],
-      along: [...NEAR, ...APPROACH].map((d, i) => [d, r2(g.heights[i]), +g.lonlat[2 * i].toFixed(6), +g.lonlat[2 * i + 1].toFixed(6)]) };
+      along: FRONT_AT.map((d, i) => [d, r2(g.heights[i]), +g.lonlat[2 * i].toFixed(6), +g.lonlat[2 * i + 1].toFixed(6)]) };
   }
 
   /** Metres a portal's floor has followed the road in front of it (portal-checks.js align), for the probe. */
@@ -303,9 +318,9 @@ export class TunnelSet {
   /*
    * The next job, the nearest tube's first (5.17t: the roads' detail zoom, and the tunnels with it, now loads 5 km
    * round; 5.17s took every ground tile wanted before any mesh, in the order asked, so the tube beside the camera
-   * waited for the ground along tunnels kilometres off): tubes by their distance from the camera, each its mesh, its
-   * trace or the ground it waits for (all of a long tube's, however far: its fit needs the whole); then any other
-   * ground tile wanted.
+   * waited for the ground along tunnels kilometres off): tubes by their distance from the camera, each what it is for,
+   * its mesh, its trace or the ground it waits for (all of a long tube's, however far: its fit needs the whole); then any
+   * other ground tile wanted.
    */
   #pick(cls) {
     if (!this.enabled || cls !== VIEW) return false;
@@ -314,12 +329,16 @@ export class TunnelSet {
     const order = this.pickOrder ??= [];
     order.length = 0;
     for (const r of this.records.values()) {
-      if ((r.meshWanted && !(r.meshAgainAt > now)) || r.traceWanted || r.grounds?.length) order.push(r);
+      if (r.wayWanted || (r.meshWanted && !(r.meshAgainAt > now)) || r.traceWanted || r.grounds?.length) order.push(r);
     }
     for (const r of order) r.pickD = this.#distance(r, m);
     order.sort((a, b) => a.pickD - b.pickD);
     const ground = this.ground;
     for (const r of order) {
+      if (r.wayWanted) {
+        if (this.client.canRun(hostOf(this.vector.source.widths.identify))) { this.#runWays(r, order); return true; }
+        continue;
+      }
       if (r.meshWanted && !(r.meshAgainAt > now)) { this.#runMesh(r); return true; }
       if (r.traceWanted && this.client.canRun(r.traceHost)) { this.#runTrace(r); return true; }
       for (const g of r.grounds ?? []) {
@@ -332,9 +351,39 @@ export class TunnelSet {
 
   /* Metres from the camera to the nearest of a record's tube's box (0 inside it). */
   #distance(r, m) {
-    const b = r.lineBox ??= lineBox(r.tube.points), eye = this.eye;
+    const b = boxOf(r), eye = this.eye;
     const dx = Math.max(b[0] - eye.lon, 0, eye.lon - b[2]) * m, dy = Math.max(b[1] - eye.lat, 0, eye.lat - b[3]) * 111132;
     return Math.hypot(dx, dy);
+  }
+
+  /* What record r's tube is for, and those of the others near it that wait for theirs (`order`: the nearest the camera
+   * first), in one call. */
+  async #runWays(r, order) {
+    const [lon, lat] = r.tube.points, m = 111320 * Math.cos((lat * Math.PI) / 180);
+    const near = order.filter((q) => q.wayWanted && Math.hypot((q.tube.points[0] - lon) * m, (q.tube.points[1] - lat) * 111132) <= WAY_SPAN).slice(0, WAY_MOST);
+    for (const q of near) { q.wayWanted = false; q.wayBusy = true; }
+    const { widths: spec, schema } = this.vector.source;
+    try {
+      const got = await this.client.run('tunnel-way', { tunnels: near.map((q) => ({ key: q.tube.key, lines: wayLines(q.tube) })), spec, classes: schema.widthClasses.objektart },
+        { cls: VIEW, cost: 1, host: hostOf(spec.identify), timeout: WAY_TIMEOUT_MS });
+      near.forEach((q, i) => this.ways.set(q.tube.key, got.along[i]));
+      this.stats.wayBytes = (this.stats.wayBytes ?? 0) + got.bytes;
+    } catch (err) {
+      if (err.name === 'AbortError') return;
+      for (const q of near) {
+        q.wayFails = (q.wayFails ?? 0) + 1;
+        if (q.wayFails < WAY_TRIES) q.wayAgainAt = performance.now() + WAY_AGAIN_MS; else this.ways.set(q.tube.key, null);
+      }
+      if (near.some((q) => q.wayFails >= WAY_TRIES)) { this.stats.failed++; console.warn(`[tunnels] what they are for: ${err.message}`); }
+    } finally {
+      for (const q of near) q.wayBusy = false;
+    }
+  }
+
+  /* The runs are to be made into tubes again (#runTubes), GATHER_MS from now: whatever else comes in meanwhile with them. */
+  #regroup(now = performance.now()) {
+    this.tubesWanted = true;
+    this.changedAt = now;
   }
 
   async #runTubes() {
@@ -359,7 +408,7 @@ export class TunnelSet {
       for (const tube of more) { tube.implied = true; tubes.push(tube); }
       this.#reconcile(tubes);
     } catch (err) {
-      if (err.name !== 'AbortError') { console.warn(`[tunnels] tubes: ${err.message}`); this.tubesWanted = true; this.changedAt = performance.now(); }
+      if (err.name !== 'AbortError') { console.warn(`[tunnels] tubes: ${err.message}`); this.#regroup(); }
     } finally {
       this.tubesBusy = false;
     }
@@ -386,7 +435,7 @@ export class TunnelSet {
       this.implied.set(key, ok);
       if (ok) kept = true;
     }
-    if (kept) { this.tubesWanted = true; this.changedAt = now; }
+    if (kept) this.#regroup(now);
     if (version === this.impliedSeen && this.impliedAsked.size >= IMPLIED_BATCH) return;
     // The runs not looked at yet, the nearest first (and those of tiles gone forgotten).
     const live = new Set(), fresh = [], m = 111320 * Math.cos((this.eye.lat * Math.PI) / 180);
@@ -438,20 +487,16 @@ export class TunnelSet {
     return hints;
   }
 
-  /* The new tubes against the old: the same tube (its key and length) keeps its state; the rest go. */
+  /* The new tubes against the old: the same tube (its key, its length and its kind) keeps its state; the rest go. */
   #reconcile(tubes) {
     const next = new Map();
     for (const tube of tubes) {
       const old = this.records.get(tube.key);
-      if (old && Math.abs(old.tube.length - tube.length) < 1) { next.set(tube.key, old); continue; }
+      if (old && Math.abs(old.given.length - tube.length) < 1 && old.given.kind === tube.kind) { next.set(tube.key, old); continue; }
       next.set(tube.key, this.#record(tube));
     }
     const now = performance.now();
-    for (const [key, r] of this.records) {
-      if (next.get(key) === r) continue;
-      if (r.mesh && !r.dropped) { r.retireBy = now + RETIRE_MS; r.dropped = true; this.retiring.push(r); }
-      else this.#drop(r);
-    }
+    for (const [key, r] of this.records) if (next.get(key) !== r) this.#letGo(r, now);
     // (Which new tubes take each one's place, those gone before too: a tube may move on again before it has a mesh.)
     for (const r of this.retiring) r.successors = [...next.values()].filter((q) => replaces(q, r));
     this.records = next;
@@ -459,26 +504,43 @@ export class TunnelSet {
     this.#lists();
   }
 
-  #record(tube) {
+  /* A tube's record: `given` the tube as the runs made it, `tube` as it is built (#shorten). */
+  #record(tube, given = tube) {
     const kind = (this.vector.kinds ?? []).find((k) => k?.id === tube.kind) ?? null;
     return {
-      tube, kind, whole: null, wholeAt: null, traceWanted: false, traceHost: '', traced: false,
+      tube, given, kind, whole: null, wholeAt: null, traceWanted: false, traceHost: '', traced: false,
       rule: null, section: null, fit: null, skipped: false, entry: null, sig: '', meshWanted: false, meshBusy: false, mesh: null, failed: 0,
-      behind: false,   // its placing changed while its mesh was made (#advance)
+      known: false,    // whether it is known what it is for (#wayKnown: `kind` is then what it is drawn as)
+      behind: false,   // it is to be placed again, whatever mesh comes in for it meanwhile (#again)
       provisional: false,   // a portal's floor waits for its bridge's deck (#advance, the probe's grade)
-      portalAt: null,       // per end, its portal's floor as it was last placed with ([h0, h1], NaN none: #railNetwork)
+      portalAt: null,       // per end, its portal's floor as it was last placed with ([h0, h1], NaN none: #networks)
     };
   }
 
   /* ---- a tube's way to a mesh ----------------------------------------------- */
 
+  /* Whether it is known what record r's tube is for (5.22b, ways.js): of most kinds at once; of a small way once what the
+   * landscape model has along it is in (asked where the camera is near: #pick), its kind then what that says. */
+  #wayKnown(r) {
+    const { widths: spec, schema } = this.vector.source;
+    if (!r.kind?.passage || !spec?.closed) return (r.known = true);
+    const along = this.ways.get(r.tube.key);
+    if (along === undefined) {
+      r.wayWanted = !r.wayBusy && !(r.wayAgainAt > performance.now()) && this.#distance(r, 111320 * Math.cos((this.eye.lat * Math.PI) / 180)) <= WAY_NEAR;
+      return false;
+    }
+    r.kind = wayOf(r.kind, along, r.tube.kinds, schema.widthClasses.widths);
+    return (r.known = true);
+  }
+
   #advance(r) {
     // (A road or path under a railway is fitted again once the railways' profiles near it change: its fit takes their
     // ground as shaped, #underRails; one left out for want of ground over it is settled, and was never looked at again.)
-    if (r.settled && r.formKey !== undefined && r.formKey !== this.formation?.madeNear(r.lonlatBox ??= lineBox(r.tube.points))) r.settled = false;
+    if (r.settled && r.formKey !== undefined && r.formKey !== this.formation?.madeNear(boxOf(r))) r.settled = false;
     if (r.settled) return;
     // (The ground it waits for, gathered afresh by #groundFor: #pick fetches the nearest tube's first.)
     if (r.grounds) r.grounds.length = 0; else r.grounds = [];
+    if (!r.known && !this.#wayKnown(r)) return;
     const near = r.tube;
     // 1. The whole tunnel, if this is only part of it.
     const open = near.ends.filter((e) => e.type === TUBE_END.OPEN);
@@ -494,12 +556,13 @@ export class TunnelSet {
     if (open.length && !r.whole && !r.traced) return;   // the far portal is still being looked for
     // 2. Its portals' heights, and the ground along it and round its portals for its fit.
     const whole = r.whole ?? near;
-    // Its entry in the table of the longest tunnels (sections.js): by its portals or its whole's length, else that of a
-    // tube it opens into (5.18g: the Ceneri base tunnel's crossover and west tube have no portal of their own, and were
-    // drawn as old masonry with ballast while the tubes they open into were concrete); its section made again with it.
+    // Its entry in the table of the longest tunnels (sections.js): by its whole's length, else that of a tube it opens
+    // into (5.18g: the Ceneri base tunnel's crossover and west tube have no portal of their own, and were drawn as old
+    // masonry with ballast while the tubes they open into were concrete) or whose twin it is.
     if (!r.entry) {
-      const entry = tableEntry(whole) ?? (whole !== near ? tableEntry(near) : null) ?? this.#joinedEntry(r);
-      if (entry) { r.entry = entry; r.rule = null; }
+      const entry = tableEntry(whole) ?? (whole !== near ? tableEntry(near) : null);
+      if (entry) this.#enter(r, entry);
+      else for (const q of this.records.values()) if (q.entry && this.#related(r, q)) { this.#enter(r, q.entry); break; }
     }
     // A short whole tunnel must fit under the ground (one whose far end was not found is not known to be short).
     const short = Boolean(r.whole) && whole.length <= SHORT;
@@ -515,8 +578,8 @@ export class TunnelSet {
       // (A floor found on the ground under its bridge, the deck not in yet, is only for now: #frontsCame. From 3.5 km
       // the old Ceneri line's portals onto bridges were up to 15 m low, until the bridges came.)
       if (g.bridge && !g.decked) r.provisional = true;
-      // (And how far the road in front as drawn has moved it: alignPortals. Kept, for the railway network while its
-      // ground is read again: #railNetwork.)
+      // (And how far the road in front as drawn has moved it: alignPortals. Kept, for its network while its ground is
+      // read again: #networks.)
       if (g.state === 'done') (r.portalAt ??= [NaN, NaN])[e] = heights[e] = g.height + (this.lifts.get(portalKey(mine, near.family)) ?? 0);
       else if (g.state !== 'failed') waiting = true;
     }
@@ -536,25 +599,32 @@ export class TunnelSet {
       if (h === null) h = this.#joinedFloor(r, we);
       if (h !== null) heights[e] = h;
     }
+    r.rule ??= sectionFor(near, r.kind, r.entry, whole.length);
+    // (A closed end of a line that climbs, 5.22b.)
+    for (let e = 0; e < 2; e++) {
+      if (whole.ends[e].type !== TUBE_END.CLOSED || !Number.isFinite(heights[1 - e])) continue;
+      const h = this.#closedFloor(r, e, heights[1 - e], short);
+      if (h === null) waiting = true; else heights[e] = h;
+    }
     // The near tube's own portals' approaches: their rise outwards (the ground out of a portal is held against it), and
     // whether they go on as bridges (nothing of those is cut away in front of the mouth: cuts.js).
     const fronts = near.ends.map((n) => (n.type === TUBE_END.PORTAL ? this.#portalFloor(this.#floorEnd(n, near.family), near.family) : null));
     if (fronts.some((g) => g?.state === 'tiles')) waiting = true;
     const slopes = fronts.map((g) => g?.slope ?? 0), decks = fronts.map((g) => g?.bridge === true);
-    r.rule ??= sectionFor(near, r.kind, r.entry, whole.length);
     // The ground along the whole of it, round its portals and beside it there (a long tube's middle from coarser
     // tiles: fit.js), and along the ways that may cross over its portals (5.18n).
     const overs = near.ends.map((n) => (n.type === TUBE_END.PORTAL ? this.#oversAt(n) : []));
     const overKey = overs.map((list) => list.map((w) => `${w.line}@${w.points[0].toFixed(6)},${w.points[1].toFixed(6)}`).join(';')).join('/');
-    const fg = this.#groundFor(`f|${near.key}|${short ? 1 : 0}|${overKey}`, () => fitPoints(near, short, r.rule, overs));
+    // (For the tube as long as it is: one made again longer or shorter has the same key.)
+    const fg = this.#groundFor(`f|${near.key}|${near.points.length}|${short ? 1 : 0}|${overKey}`, () => fitPoints(near, short, r.rule, overs));
     if (fg.state === 'tiles') waiting = true;
     if (waiting) return;
     // 3. The floor by its portals.
     const length = whole.length;
     const pa = whole.points, pb = whole.points.length - TUBE_POINT;
-    // (A railway tube in a network of them: its JOIN ends at the heights the network gives there, and through the
-    // points where others open into it too, junctions.js.)
-    const net = near.family === 2 ? this.railNet.get(near.key) : null;
+    // (One in a network of tubes: its JOIN ends at the heights the network gives there, and through the points where
+    // others open into it too, junctions.js.)
+    const net = this.netFloors.get(near.key);
     if (net) for (let e = 0; e < 2; e++) if (whole.ends[e].type === TUBE_END.JOIN && !byPortal[e] && Number.isFinite(net.ends[e])) heights[e] = net.ends[e];
     const floor = net?.stations.length ? stationFloor(length, heights, net.stations)
       : floorProfile(length, heights[0], heights[1], r.entry, pa[1], pa[pb + 1]);
@@ -562,21 +632,30 @@ export class TunnelSet {
     r.unplaced = false;
     // (A road or path under a railway: fitted under the railway's ground as shaped, whose profiles near it are in its
     // signature: it is fitted again as they come.)
-    const form = near.family !== 2 && this.formation ? this.formation.madeNear(r.lonlatBox ??= lineBox(near.points)) : '';
+    const form = near.family !== 2 && this.formation ? this.formation.madeNear(boxOf(r)) : '';
     if (near.family !== 2 && this.formation) r.formKey = form;
-    const sig = `${heights[0].toFixed(2)}|${heights[1].toFixed(2)}|${r.entry?.name ?? ''}|${this.trackBed}|${r.railSig ?? ''}|${form}|${overKey}|${decks}`;
-    if (sig === r.sig) return;
+    const sig = `${heights[0].toFixed(2)}|${heights[1].toFixed(2)}|${r.entry?.name ?? ''}|${this.trackBed}|${r.netSig ?? ''}|${form}|${overKey}|${decks}`;
+    if (sig === r.sig) {
+      // (Placed as it is: done, unless its mesh is still to come. 5.22b: up to 5.22a one looked at again for nothing was
+      // never done again, and worked out at every turn.)
+      r.behind = false;
+      r.settled = r.skipped || (Boolean(r.mesh) && !r.meshBusy && !r.meshWanted);
+      return;
+    }
     // (One whose mesh is still being made is placed again once that is in: #mesh leaves it unsettled. 5.18h: the
     // Ceneri west tube's stations came while its first mesh was made, and it kept its level floor.)
     if (r.meshBusy) { r.behind = true; return; }
     r.behind = false;
     r.sig = sig;
-    if (near.family === 2) this.railDirty = true;
+    if (netOf(r)) this.netDirty = true;
     const at = r.wholeAt ?? { s0: 0, sign: 1 };
     r.baseAt = (s) => floor(at.s0 + at.sign * s);
     // 4. Fitted to the ground: its section where it is shallow, its portals' faces, its floor kept under the ground;
     // or no room for it at all.
     const known = fg.state === 'done' ? (form ? this.#underRails(fg.heights, fg.pts) : fg.heights) : null;
+    // (Only as far as it is under the ground, where the data closes one of its ends: 5.22b.)
+    const part = known ? coveredPart(near, fg.pts, known, r.baseAt, clearanceFor(near, r.kind), (at.sign < 0 ? [heights[1], heights[0]] : heights).map(Number.isFinite)) : null;
+    if (part) { this.#shorten(r, part); return; }
     r.fit = fitTube({
       tube: near, floorAt: r.baseAt, section: r.rule, clearance: clearanceFor(near, r.kind), kind: r.kind, short, slopes,
       pts: fg.pts, heights: known, bare: fg.state === 'done' ? fg.heights : null, beds: form && short && known ? this.#bedsOver(fg.pts) : null,
@@ -604,6 +683,38 @@ export class TunnelSet {
     this.#joins(r);
   }
 
+  /* The floor of record r's tunnel at its closed end e, its other end's portal at `from`, where its line climbs (CLIMBS,
+   * 5.22b: up to 5.22a level with its portal, as any other's; the funicular's lower tunnel at Lugano, falling 1 in 4 from
+   * its portal, ran out of the hill half-way and was not built): a short one goes on as its way in front of that portal
+   * climbs; a longer one runs to its station, taken right under the ground there; no steeper than its kind. NaN where it
+   * is not known (any other line's), null while the ground is read. */
+  #closedFloor(r, e, from, short) {
+    const whole = r.whole ?? r.tube, grade = r.tube.family === 2 ? r.kind?.grade ?? 0 : 0;
+    if (!(grade >= CLIMBS)) return NaN;
+    if (short) return from - (this.#portalEnd(r, 1 - e)?.g.run ?? NaN) * whole.length;
+    const g = this.#groundFor(`c|${r.tube.family}|${whole.ends[e].lon.toFixed(5)},${whole.ends[e].lat.toFixed(5)}`, () => ({ lonlat: [whole.ends[e].lon, whole.ends[e].lat] }));
+    if (g.state === 'tiles') return null;
+    const most = grade * whole.length;
+    return g.state === 'done' ? Math.max(from - most, Math.min(from + most, g.heights[0] - r.rule.height - ROOF)) : NaN;
+  }
+
+  /* Record r's tube is built from its sample k0 to its sample k1 only (fit.js coveredPart, 5.22b): a record of its own in
+   * its place, placed at the next turn. */
+  #shorten(r, [k0, k1]) {
+    const q = Object.assign(this.#record(partOf(r.tube, k0, k1), r.given), { kind: r.kind, known: r.known, entry: r.entry, traced: r.traced });
+    if (r.whole && r.whole !== r.tube) this.#adoptWhole(q, r.whole);
+    this.records.set(r.tube.key, q);
+    this.#letGo(r, performance.now());
+    r.successors = [q];
+  }
+
+  /* A record's tube is drawn no more: at once where it has no mesh, else once the tubes in its place have theirs
+   * (`successors`), RETIRE_MS from now at the most. */
+  #letGo(r, now) {
+    if (r.mesh && !r.dropped) { r.retireBy = now + RETIRE_MS; r.dropped = true; this.retiring.push(r); }
+    else this.#drop(r);
+  }
+
   /* ---- where a tube opens into another (5.17m) --------------------------------------------------------------------
    * A branch's floor runs from its own portal and is only kept under the ground (fit.js), the floor of the tube it
    * opens into from that one's: where they meet the two may lie a metre apart, a step across the way into the branch.
@@ -615,10 +726,12 @@ export class TunnelSet {
       // (A JOIN end meets a bore of its own family: groups.js makes them per family.)
       if (q === r || q.dropped || q.tube.family !== r.tube.family) continue;
       // One not placed for want of a floor whose (whole tunnel's) JOIN end lies in this bore is placed again now
-      // (5.17t: the Ceneri base tunnel's west tube was looked at before the east one had a floor, and never again).
-      if (q.unplaced && q.settled) {
+      // (5.17t: the Ceneri base tunnel's west tube was looked at before the east one had a floor, and never again); one
+      // left out as well, once (5.22b: stairs up from a station's passage looked at before it, level at the street's
+      // height, had no room under the ground there; the 141 m passage at Lausanne's station came or not that way).
+      if ((q.unplaced || (q.skipped && !(q.joinAsked ??= new Set()).has(r.tube.key))) && q.settled) {
         const ends = [...q.tube.ends, ...(q.whole && q.whole !== q.tube ? q.whole.ends : [])];
-        if (ends.some((e) => e.type === TUBE_END.JOIN && this.#inBoreOf(r, e.lon, e.lat))) q.settled = false;
+        if (ends.some((e) => e.type === TUBE_END.JOIN && this.#inBoreOf(r, e.lon, e.lat))) { q.joinAsked?.add(r.tube.key); this.#again(q); }
         continue;
       }
       if (q.skipped || !q.section || !q.fitFloor) continue;
@@ -644,16 +757,19 @@ export class TunnelSet {
     return { mine, g: this.#portalFloor(this.#floorEnd(mine, near.family), near.family) };
   }
 
-  /* ---- railway floors through junctions (5.18h, junctions.js) ------------------------------------------------------
-   * The railway tubes joined to each other: their portals' floors fixed, every point where one opens into another a
-   * station of that one, the heights between spread so the grades are even (railFloors). Made again (at most every
-   * RAIL_MS) once a railway tube was placed or changed; a tube whose stations moved is placed again. */
-  #railNetwork(now) {
-    this.railDirty = false;
-    this.railAt = now;
+  /* ---- floors through junctions (5.18h, junctions.js) --------------------------------------------------------------
+   * The tubes joined to each other, the railways' and (5.22b) the roads' for cars (netOf): their portals' floors fixed,
+   * every point where one opens into another a station of that one, the heights between spread so the grades are even
+   * (networkFloors). Made again (at most every NET_MS) once one of them was placed or changed; a tube whose stations
+   * moved is placed again. (Up to 5.22a a road tunnel of several tubes went by which was placed first: the first level
+   * at its portal's height, the next up to the other's: Zurich's Milchbuck tunnel level for 1.6 km and 38 m too low
+   * there, unless its tubes' ground happened to come in the right order.) */
+  #networks(now) {
+    this.netDirty = false;
+    this.netAt = now;
     const tubes = [], links = [];
-    const rails = [...this.records.values()].filter((r) => r.tube.family === 2 && !r.dropped);
-    for (const q of rails) {
+    const joined = [...this.records.values()].filter((r) => netOf(r) && !r.dropped);
+    for (const q of joined) {
       const near = q.tube, whole = q.whole ?? near, w = q.wholeAt ?? { s0: 0, sign: 1 };
       // Where it opens into another, metres along its whole tunnel: that tunnel's JOIN ends (its near tube's own JOIN
       // end there first: groups.js runs it JOIN_INTO back into the bore it opens into), and its near tube's JOIN ends
@@ -680,15 +796,15 @@ export class TunnelSet {
         // (Its floor as found; while its ground is read again (dropped, or its bridge's deck came), the one it was
         // placed with: 5.18j, the Ceneri viaduct portal's ground was read again while the network was made, it was
         // made without that portal, the junction 1 m low, and the viaduct tube kept its floor 2.2 m over the other's.)
-        if (p.g.state === 'done') fixed[e] = p.g.height + (this.lifts.get(portalKey(p.mine, 2)) ?? 0);
+        if (p.g.state === 'done') fixed[e] = p.g.height + (this.lifts.get(portalKey(p.mine, near.family)) ?? 0);
         else if (p.g.state !== 'failed') fixed[e] = q.portalAt?.[e] ?? NaN;
       }
       tubes.push({ key: near.key, length: whole.length, fixed, limit: gradeLimit(q.kind, q.entry) });
       for (const { p, at } of points) {
-        for (const r of rails) {
+        for (const r of joined) {
           // (Its section as fitted, or the rule it starts from: one being fitted again keeps its links meanwhile.)
           const half = r.section?.half ?? r.rule?.half;
-          if (r === q || !half) continue;
+          if (r === q || !half || netOf(r) !== netOf(q)) continue;
           const there = this.#inBoreOf(r, p.lon, p.lat, half);
           if (!there) continue;
           const wr = r.wholeAt ?? { s0: 0, sign: 1 };
@@ -697,13 +813,13 @@ export class TunnelSet {
         }
       }
     }
-    this.railNet = railFloors(tubes, links);
-    for (const r of rails) {
-      const n = this.railNet.get(r.tube.key);
+    this.netFloors = networkFloors(tubes, links);
+    for (const r of joined) {
+      const n = this.netFloors.get(r.tube.key);
       const whole = r.whole ?? r.tube;
       const joins = n ? [0, 1].filter((e) => whole.ends[e].type === TUBE_END.JOIN && Number.isFinite(n.ends[e])).map((e) => e + '=' + n.ends[e].toFixed(2)) : [];
       const sig = [...(n?.stations ?? []).map(([s, h]) => s.toFixed(0) + ':' + h.toFixed(2)), ...joins].join(',');
-      if (sig !== (r.railSig ?? '')) { r.railSig = sig; r.settled = false; }
+      if (sig !== (r.netSig ?? '')) { r.netSig = sig; this.#again(r); }
     }
   }
 
@@ -797,21 +913,31 @@ export class TunnelSet {
     return best;
   }
 
-  /* The table entry of a tube one of record r's JOIN ends opens into (5.18g), or null: the first with one whose line
-   * passes within JOIN_ENTRY metres of that end. */
-  #joinedEntry(r) {
-    for (const end of r.tube.ends) {
-      if (end.type !== TUBE_END.JOIN) continue;
-      const mLon = 111320 * Math.cos((end.lat * Math.PI) / 180);
-      for (const q of this.records.values()) {
-        if (q === r || !q.entry || q.tube.family !== r.tube.family) continue;
-        const p = q.tube.points;
-        for (let k = 0; k < p.length; k += TUBE_POINT) {
-          if (Math.hypot((p[k] - end.lon) * mLon, (p[k + 1] - end.lat) * 111132) <= JOIN_ENTRY) return q.entry;
-        }
-      }
+  /* Record r is a tube of a tunnel of the table: its section made again as that one's; and those of its tubes placed
+   * before it was known (5.22b). */
+  #enter(r, entry) {
+    r.entry = entry;
+    r.rule = null;
+    this.#again(r);
+    for (const q of this.records.values()) if (!q.entry && this.#related(q, r)) this.#enter(q, entry);
+  }
+
+  /* Whether record r's tube is of the same tunnel as q's (5.18g, 5.22b): it opens into it, or is its twin. */
+  #related(r, q) {
+    if (q === r || q.tube.family !== r.tube.family) return false;
+    const p = r.tube.points, o = q.tube.points, mLon = 111320 * Math.cos((p[1] * Math.PI) / 180);
+    const near = (lon, lat, reach) => {
+      for (let k = 0; k < o.length; k += TUBE_POINT) if (Math.hypot((o[k] - lon) * mLon, (o[k + 1] - lat) * 111132) <= reach) return true;
+      return false;
+    };
+    if (r.tube.ends.some((end) => end.type === TUBE_END.JOIN && near(end.lon, end.lat, JOIN_ENTRY))) return true;
+    if (r.tube.length < TWIN_LEAST) return false;
+    let off = 0;
+    for (let i = 0; i < TWIN_PLACES && off <= TWIN_OFF; i++) {
+      const k = Math.floor(((i + 0.5) / TWIN_PLACES) * (p.length / TUBE_POINT)) * TUBE_POINT;
+      if (!near(p[k], p[k + 1], TWIN_APART)) off++;
     }
-    return null;
+    return off <= TWIN_OFF;
   }
 
   /* The floor of the tube a JOIN end of record r opens into, there (its fitted floor), or null: none placed, or the
@@ -836,7 +962,7 @@ export class TunnelSet {
     let best = null;
     for (const q of this.records.values()) {
       if (q === r || q.dropped || !q.section || q.tube.family !== r.tube.family) continue;
-      const box = lineBox(q.tube.points), mm = 30 / 111132;
+      const box = boxOf(q), mm = 30 / 111132;
       if (end.lon < box[0] - 2 * mm || end.lon > box[2] + 2 * mm || end.lat < box[1] - mm || end.lat > box[3] + mm) continue;
       const at = placeOn(q.tube, end.lon, end.lat);
       const off = Math.abs(at.across - at.middle), reach = q.section.half + at.extra + JOIN_NEAR;
@@ -850,7 +976,7 @@ export class TunnelSet {
 
   /* Where a point lies along record q's tube if it is inside its bore (within JOIN_NEAR of its walls), else null. */
   #inBoreOf(q, lon, lat, half = q.section.half) {
-    const box = lineBox(q.tube.points), m = 30 / 111132;
+    const box = boxOf(q), m = 30 / 111132;
     if (lon < box[0] - 2 * m || lon > box[2] + 2 * m || lat < box[1] - m || lat > box[3] + m) return null;
     const at = placeOn(q.tube, lon, lat);
     const inside = Math.abs(at.across - at.middle) <= half + at.extra + JOIN_NEAR && at.s >= 0 && at.s <= q.tube.length;
@@ -869,7 +995,7 @@ export class TunnelSet {
       // Placed before b had a floor: its floor is fitted again from b's there (#advance, #joinedFloor), once.
       if (!a.joinFrom?.has(b.tube.key) && !b.joinFrom?.has(a.tube.key) && !(a.joinAsked ??= new Set()).has(b.tube.key)) {
         a.joinAsked.add(b.tube.key);
-        a.settled = false;
+        this.#again(a);
       }
       // (One it already meets keeps it: an end inside two bores at once takes the first.)
       if (was && was.key !== b.tube.key) continue;
@@ -897,10 +1023,10 @@ export class TunnelSet {
    * again. */
 
   #crossings(r) {
-    const a = r.tube, boxA = lineBox(a.points);
+    const a = r.tube, boxA = boxOf(r);
     for (const q of this.records.values()) {
       if (q === r || q.dropped || q.skipped || !q.section || !q.fitFloor) continue;
-      const b = q.tube, boxB = lineBox(b.points);
+      const b = q.tube, boxB = boxOf(q);
       if (boxA[0] > boxB[2] || boxB[0] > boxA[2] || boxA[1] > boxB[3] || boxB[1] > boxA[3]) continue;
       const x = crossingOf(a.points, b.points);
       if (!x) continue;
@@ -988,7 +1114,11 @@ export class TunnelSet {
         family: near.family, lon, lat, templates: this.vector.source.templates, schema: this.vector.source.schema, priority: 'low',
       }, { cls: VIEW, cost: 4, host: r.traceHost, timeout: 90000 });
       if (got.tube) {
-        if (!this.wholes.some((w) => w.key === got.tube.key)) this.wholes.push(got.tube);
+        if (!this.wholes.some((w) => w.key === got.tube.key)) {
+          this.wholes.push(got.tube);
+          // (Its portals say where the bores there run, #spineHints: grouped with them whenever it came in, 5.22b.)
+          if (got.tube.ends.some((q) => q.type === TUBE_END.PORTAL)) this.#regroup();
+        }
         this.stats.traced++;
         this.stats.traceTiles += got.tiles;
         this.stats.traceBytes += got.bytes;
@@ -1011,37 +1141,18 @@ export class TunnelSet {
 
   /* ---- the ground ------------------------------------------------------------ */
 
-  /* A portal's floor: the road right in front of it (his words on 5.17c: "base of tunnel must be base of road in
-   * front of it (nearest one)"), the ground along its approach (a bridge's deck where one meets it): the first
-   * metres out taken back to the portal at the rise of the ground to RISE_REACH out, their median; unless that
-   * stands on the hillside's face over the line through the approach's ground on beyond (Siegel's). Once its tiles
-   * are in, `height` and `slope` (its rise a metre out). */
+  /* A portal's floor: the road right in front of it, from the ground along its approach (fronts.js floorInFront), or a
+   * bridge's deck where one meets it. Once its tiles are in: `height`, `slope`, `run`, `near` and `line`. */
   #portalFloor(end, family) {
-    const ALL = [...NEAR, ...APPROACH];
     const out = this.#approachOf(end);
-    const g = this.#groundFor(frontKey(end, family), () => ({ lonlat: alongApproach(end, out?.approach ?? null, ALL), end, family, known: out !== null }));
+    const g = this.#groundFor(frontKey(end, family), () => ({ lonlat: alongApproach(end, out?.approach ?? null), end, family, known: out !== null }));
     if (g.state === 'done' && g.height === undefined) {
-      const nd = [], nh = [], ds = [], hs = [], rd = [], rh = [];
       // A deck over the approach is its own only where the way goes on as a bridge (5.17s: by Giubiasco a road
       // crossing over the 443 m tube's approach right at its portal stood its floor on the road's deck, 8 m over the
       // tracks going on).
       const own = out?.bridge === true ? this.#decksOver(g.lonlat) : null;
-      ALL.forEach((d, i) => {
-        const h = Number.isFinite(own?.heights[i]) ? own.heights[i] : g.heights[i];
-        if (!Number.isFinite(h)) return;
-        if (d < APPROACH[0]) { nd.push(d); nh.push(h); } else { ds.push(d); hs.push(h); }
-        if (d <= RISE_REACH) { rd.push(d); rh.push(h); }
-      });
-      // (A railway's approach climbs 5% at the most, a road's 15%: 5.17r.)
-      const steepest = family === 'rail' || family === 2 ? 0.05 : 0.15;
-      const line = ds.length >= 3 ? approachLine(ds, hs, steepest) : { height: ds.length ? hs[0] : NaN, slope: 0 };
-      const rise = rd.length >= 3 ? approachLine(rd, rh, steepest).slope : line.slope;
-      const front = nd.length >= 3 ? median(nd.map((d, i) => nh[i] - rise * d)) : NaN;
-      const onFace = Number.isFinite(line.height) && front > line.height + NEAR_OVER;
-      g.height = Number.isFinite(front) && !onFace ? front : line.height;
-      g.slope = onFace ? line.slope : rise;
-      g.near = front;
-      g.line = line.height;
+      const heights = own ? g.heights.map((h, i) => (Number.isFinite(own.heights[i]) ? own.heights[i] : h)) : g.heights;
+      Object.assign(g, floorInFront(heights, family === 'rail' || family === 2, out?.grade ?? 0));
       // Its own deck not in yet (5.17x, his words on 5.17w: "do you not see that the right tunnel
       // is under the rails?": by Giubiasco the Ceneri base tunnel's single-track portal runs straight onto its viaduct,
       // whose deck came after the floor was found on the ground under it, 7 m lower): from the ground for now, and
@@ -1097,7 +1208,7 @@ export class TunnelSet {
         if (e.type !== TUBE_END.PORTAL || !again.has(frontKey(this.#floorEnd(e, family), family))) continue;
         this.lifts.delete(portalKey(e, family));
         this.liftTries.delete(portalKey(e, family));
-        r.settled = false;
+        this.#again(r);
       }
     }
   }
@@ -1462,7 +1573,8 @@ export class TunnelSet {
   report() {
     const r2 = (v) => Math.round(v * 100) / 100;
     const tubes = [...this.records.values()].map((r) => ({
-      kind: r.tube.kind, family: r.tube.family, length: Math.round(r.tube.length), tracks: r.tube.tracks,
+      kind: r.tube.kind, use: r.known ? r.kind?.id ?? null : null, width: r.known ? r.kind?.width ?? null : null,
+      family: r.tube.family, length: Math.round(r.tube.length), tracks: r.tube.tracks,
       ends: r.tube.ends.map((e) => ({ type: e.type, lon: e.lon, lat: e.lat, dirX: e.dirX, dirY: e.dirY })),
       whole: r.whole && r.whole !== r.tube ? { key: r.whole.key, length: Math.round(r.whole.length), ends: r.whole.ends.map((e) => ({ type: e.type, lon: e.lon, lat: e.lat })) } : null,
       traced: r.traced, unplaced: Boolean(r.unplaced), entry: r.entry?.name ?? null,
@@ -1490,14 +1602,14 @@ export class TunnelSet {
       collarWidth: r.fit?.collarWidth ?? null,
       dipped: r.fit?.floor?.dipped ?? 0, out: r.fit?.floor?.out ?? 0,
       floor: r.floorAt ? [r.floorAt(0), r.floorAt(r.tube.length)] : null,
-      // Its floor along it (kept under the ground: fit.js), [s, height] at most every 10 m and 41 of them.
+      // Its floor along it (kept under the ground: fit.js), [s, height] (floorSamples).
       profile: r.floorAt ? floorSamples(r) : null,
       // Its line, [lon, lat, s] at most every 25 m and 60 of them (5.17n: the live checks place cameras along it).
       line: lineSamples(r.tube),
       // A railway's steepest grade and its limit (5.18h, junctions.js gradeLimit): over it, flagged.
       // (Not of one left undrawn: its floor is none.)
       grade: r.tube.family === 2 && r.floorAt && !r.skipped ? gradeOf(r) : null,
-      rail: r.railSig || null,
+      net: r.netSig || null,
       places: r.tube.tracks > 1 || (r.tube.lines && r.tube.lines[0] > 1) ? placesOf(r.tube) : null,
       mesh: r.mesh ? { id: r.mesh.id, triangles: r.mesh.indexCount / 3, bytes: r.mesh.bytes, radius: Math.round(r.mesh.radius),
         look: r.mesh.look, flags: r.mesh.flags, aprons: r.mesh.cut?.aprons?.length ?? 0 } : null,
@@ -1506,7 +1618,7 @@ export class TunnelSet {
         with: this.meshes.find((m) => m.cutIndex === other)?.record.tube.key ?? null, pieces: pieces.length })) : [],
     }));
     return {
-      ...this.stats, enabled: this.enabled, bytes: this.gpuBytes, tubes, railNet: this.railNet.size,
+      ...this.stats, enabled: this.enabled, bytes: this.gpuBytes, tubes, netFloors: this.netFloors.size,
       handovers: this.#handovers(),
       // The whole tunnels traced (#runTrace), which tubes take as theirs (offWhole).
       wholes: this.wholes.map((w) => ({ key: w.key, length: Math.round(w.length), ends: w.ends.map((e) => [e.type, Math.round(e.lat * 1e5) / 1e5, Math.round(e.lon * 1e5) / 1e5]) })),
@@ -1521,9 +1633,10 @@ export class TunnelSet {
 export const MESH_FIELDS = ['id', 'origin', 'originLonLat', 'zoom', 'mercOrigin', 'center', 'radius', 'indexCount', 'bytes', 'lampStep', 'lamp',
   'lampColour', 'lampSize', 'look', 'flags', 'ways', 'wall', 'spring', 'inner', 'kerb', 'ceiling', 'crown', 'portals', 'cut'];
 
-/* A tube's floor along it for the probe: [s, height] at most every 10 m (41 at most), its ends among them. */
+/* A tube's floor along it for the probe: [s, height] every 2 m of a short one, else at most every 10 m (41 at most), its
+ * ends among them. */
 function floorSamples(r) {
-  const L = r.tube.length, step = Math.max(10, L / 40), out = [];
+  const L = r.tube.length, step = L <= SHORT ? 2 : Math.max(10, L / 40), out = [];
   for (let s = 0; s < L; s += step) out.push([Math.round(s * 10) / 10, Math.round(r.floorAt(s) * 100) / 100]);
   out.push([Math.round(L * 10) / 10, Math.round(r.floorAt(L) * 100) / 100]);
   return out;
@@ -1664,6 +1777,17 @@ function lineBox(p) {
   return [w, so, e, no];
 }
 
+/* A record's tube's, worked out once. */
+function boxOf(r) {
+  return (r.lineBox ??= lineBox(r.tube.points));
+}
+
+/* The network a record's tube is of (#networks): the railways' or the roads' for cars (its family); 0 none, a walking way
+ * (its stairs take the heights between two floors, not the passage they lead to) or one not known yet to be none. */
+function netOf(r) {
+  return !r.known || WALKS.has(r.kind?.id) ? 0 : r.tube.family;
+}
+
 /* A record's fitted floor with its JOIN ends eased to the floors of the tubes they open into (#joins): over
  * JOIN_EASE (half its length at most) from each, a cosine ease of the difference at that end. */
 function withJoins(r) {
@@ -1723,66 +1847,6 @@ function distance(a, b) {
   return Math.hypot((a.lon - b.lon) * m, (a.lat - b.lat) * 111132);
 }
 
-/* Points `ds` metres out along a portal's approach ([lon, lat, …]): along its line where known (from the portal
- * out), then straight on along its last piece (along the portal's own way out where there is none). */
-function alongApproach(end, line, ds) {
-  const m = 111320 * Math.cos((end.lat * Math.PI) / 180);
-  const xs = [0], ys = [0];
-  if (line) for (let i = 0; i < line.length; i += 2) { xs.push((line[i] - end.lon) * m); ys.push((line[i + 1] - end.lat) * 111132); }
-  const out = new Float64Array(ds.length * 2);
-  let seg = 0, at = 0;
-  ds.forEach((d, i) => {
-    while (seg + 1 < xs.length) {
-      const l = Math.hypot(xs[seg + 1] - xs[seg], ys[seg + 1] - ys[seg]);
-      if (at + l >= d && l > 1e-6) break;
-      at += l;
-      seg++;
-    }
-    let x, y;
-    if (seg + 1 < xs.length) {
-      const l = Math.hypot(xs[seg + 1] - xs[seg], ys[seg + 1] - ys[seg]), f = (d - at) / l;
-      x = xs[seg] + (xs[seg + 1] - xs[seg]) * f;
-      y = ys[seg] + (ys[seg + 1] - ys[seg]) * f;
-    } else {
-      const last = xs.length - 1;
-      let dx = last ? xs[last] - xs[last - 1] : end.dirX, dy = last ? ys[last] - ys[last - 1] : end.dirY;
-      const l = Math.hypot(dx, dy);
-      if (l > 1e-6) { dx /= l; dy /= l; } else { dx = end.dirX; dy = end.dirY; }
-      x = xs[last] + dx * (d - at);
-      y = ys[last] + dy * (d - at);
-    }
-    out[2 * i] = end.lon + x / m;
-    out[2 * i + 1] = end.lat + y / 111132;
-  });
-  return out;
-}
-
-/* The line through an approach's ground (metres out `ds`, heights `hs`): its height at the portal and its rise a
- * metre out. Siegel's repeated median (each point's median slope to the others, the median of those; then the
- * median height left): half the points may be wrong (a pier, a wall, a spike in the terrain beside the road) where
- * Theil and Sen's median of all slopes gives way at under a third; the slope held to ±30 %. */
-function approachLine(ds, hs, steepest = 0.3) {
-  const each = [];
-  for (let i = 0; i < ds.length; i++) {
-    const slopes = [];
-    for (let j = 0; j < ds.length; j++) if (ds[j] !== ds[i]) slopes.push((hs[j] - hs[i]) / (ds[j] - ds[i]));
-    if (slopes.length) each.push(median(slopes));
-  }
-  const slope = Math.max(-steepest, Math.min(steepest, each.length ? median(each) : 0));
-  // (5.17r) The line the way runs on, not the hillside's face over its first metres: of the heights carried back at
-  // that slope the lower quarter's (by the 441 m tube's portal by Giubiasco the face fell 8 m from 6 to 15 m out;
-  // the median, carried back at the 30% the face gave, stood the floor 8 m over the tracks going on).
-  const back = ds.map((d, i) => hs[i] - slope * d).sort((a, b) => a - b);
-  return { height: back[Math.floor((back.length - 1) * 0.25)], slope };
-}
-
-/* The median of numbers (sorts them). */
-function median(v) {
-  v.sort((a, b) => a - b);
-  const h = v.length >> 1;
-  return v.length % 2 ? v[h] : 0.5 * (v[h - 1] + v[h]);
-}
-
 export { MATERIAL };
 
 /* The box round a tube's mesh (degrees, [west, south, east, north]): its spine and 30 m round (the bodies' questions
@@ -1833,7 +1897,7 @@ function offWhole(near, w) {
  * hillside's surface. */
 function replaces(q, r) {
   if (q === r || q.tube.family !== r.tube.family) return false;
-  const a = lineBox(q.tube.points), b = lineBox(r.tube.points), dl = 0.0005;
+  const a = boxOf(q), b = boxOf(r), dl = 0.0005;
   if (a[0] > b[2] + dl || b[0] > a[2] + dl || a[1] > b[3] + dl || b[1] > a[3] + dl) return false;
   return onLine(q.tube, r.tube) || onLine(r.tube, q.tube);
 }

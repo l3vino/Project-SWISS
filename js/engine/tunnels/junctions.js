@@ -1,4 +1,4 @@
-/* junctions.js — railway floors through junctions (Stage 5.18h).
+/* junctions.js — the floors of tunnels through junctions (Stage 5.18h: railways; 5.22b: roads for cars too).
  *
  * His words on 5.18g: "what is this ramp? it's a train... it should defenetly not be that steep". Each tube's floor ran
  * only between its own two ends (sections.js floorProfile), and a tube opening into another took that one's height
@@ -6,7 +6,7 @@
  * tunnel's west tube leaves its portal onto a viaduct 5.9 m over the east tube's, kept that height to the junction,
  * and the 134 m crossover between the tubes climbed it alone: 4.3%, where AlpTransit's flat route climbs 1.25% at most.
  *
- * So the railway tubes joined to each other are taken together: each tube's ends and the points along it where
+ * So the tubes joined to each other are taken together: each tube's ends and the points along it where
  * another's JOIN end opens into it, or where its own opens into another partway along its tunnel (its stations), are
  * the nodes, the stretches of tube between them the links (as long as they are), the portals' floors (their viaducts'
  * decks among them) fixed. Every other node takes the average of its neighbours' heights, each weighted by one over how
@@ -36,7 +36,7 @@ function unionFind() {
 }
 
 /**
- * The heights through a railway network's junctions.
+ * The heights through a network's junctions.
  * @param tubes  [{ key, length, fixed: [h0, h1], limit }]: metres; a portal's floor where it is known, NaN otherwise;
  *               the steepest its floor may climb (gradeLimit; none given: no limit)
  * @param links  [{ from, at, to, s }]: the point `at` metres along tube `from` (an end of it, or partway along where its
@@ -45,7 +45,7 @@ function unionFind() {
  * @returns Map key → { ends: [h0, h1], stations: [[s, h], …] sorted by s }, for each tube of a network with a fixed
  *          height (where none is known, no tube of it is in the map)
  */
-export function railFloors(tubes, links) {
+export function networkFloors(tubes, links) {
   const byKey = new Map(tubes.map((t) => [t.key, t]));
   // Nodes: each tube's two ends and the points along it the links name (its stations); the two points a link joins
   // are one node (`same`).
@@ -160,12 +160,13 @@ export function stationFloor(length, ends, stations) {
   };
 }
 
-/* The steepest a railway's floor may climb (5.18h, for the probe's check): AlpTransit's flat route 12.5 per mille (the
- * base tunnels: sections.js section 'tube'), a standard-gauge line 28 (the Gotthard line's ramps were built at up to
- * 28, the Lötschberg's at 27: 25 flagged the old Ceneri line's tunnels, 2.1–2.5% as measured), narrow gauge 70 (the
- * Bernina's adhesion); rack railways and funiculars none. */
+/* The steepest a tunnel's floor may climb. A road's: as its kind (5.22b). A railway's (5.18h, for the probe's check too):
+ * AlpTransit's flat route 12.5 per mille (the base tunnels: sections.js section 'tube'), a standard-gauge line 28 (the
+ * Gotthard line's ramps were built at up to 28, the Lötschberg's at 27: 25 flagged the old Ceneri line's tunnels,
+ * 2.1–2.5% as measured), narrow gauge 70 (the Bernina's adhesion); rack railways and funiculars none. */
 export function gradeLimit(kind, entry) {
   const id = kind?.id ?? '';
+  if (kind?.family === 1) return kind.grade;
   if (id === 'rack' || id === 'rack_rail' || id === 'funicular') return Infinity;
   if (id === 'narrow_gauge' || entry?.section === 'metre') return 0.07;
   if (entry?.section === 'tube') return 0.0125;

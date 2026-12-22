@@ -181,6 +181,12 @@
  * over a slope dug the high side down to it). */
 #define FILL_PRIORITY 1.0
 INLINE int raises_only(double priority) { return priority > FILL_PRIORITY - 0.5 && priority < FILL_PRIORITY + 0.5; }
+/* Whether two pieces' boxes lie more than rx, ry apart (quantized units). */
+INLINE int boxes_apart(const RoadPiece *A, const RoadPiece *B, double rx, double ry) {
+  const double ax0 = A->u0 < A->u1 ? A->u0 : A->u1, ax1 = A->u0 < A->u1 ? A->u1 : A->u0, ay0 = A->v0 < A->v1 ? A->v0 : A->v1, ay1 = A->v0 < A->v1 ? A->v1 : A->v0;
+  const double bx0 = B->u0 < B->u1 ? B->u0 : B->u1, bx1 = B->u0 < B->u1 ? B->u1 : B->u0, by0 = B->v0 < B->v1 ? B->v0 : B->v1, by1 = B->v0 < B->v1 ? B->v1 : B->v0;
+  return ax0 > bx1 + rx || bx0 > ax1 + rx || ay0 > by1 + ry || by0 > ay1 + ry;
+}
 
 /* ---- a triangulation that can be split ------------------------------------ */
 
@@ -1281,6 +1287,22 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
     }
     P->used = 1;
     st->used++;
+  }
+  /* One left as it is where earth is filled in over a tube holds its own height there all the same, over the earth as its
+   * kind does (5.22b: left out, it had no say, and the earth raised a level track's bed where a passage runs under it, a
+   * bump in the rails). */
+  for (u32 e = 0; e < count; e++) {
+    if (!prep[e].used || !raises_only(pieces[e].priority)) continue;
+    for (u32 i = 0; i < count; i++) {
+      Prep *P = &prep[i];
+      if (!P->level || pieces[i].priority < pieces[e].priority) continue;
+      const double rx = (P->half + prep[e].half + 0.5) / mu, ry = (P->half + prep[e].half + 0.5) / mv;
+      if (boxes_apart(&pieces[i], &pieces[e], rx, ry)) continue;
+      P->level = 0;
+      P->used = 1;
+      st->skipped--;
+      st->used++;
+    }
   }
   /* The edge rule's planes: across the end of the piece ending at each square end, as the run's are; where no piece
    * here ends at one, through its pin, across the piece's own way (5.18x10: through the pin, which lies on the tube's

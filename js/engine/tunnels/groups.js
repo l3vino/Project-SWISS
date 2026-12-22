@@ -98,7 +98,7 @@ const M_LAT = 111132;
  * @param priority  kind id → importance (the most important kind names a tube)
  * @param hints  [{ lon, lat, rank }]: points a bore's spine is to run through (5.18a: tunnels.js spineHints), the
  *               higher rank first; a cluster with none on any of its chains takes its longest
- * @returns [{ key, family, kind, layer, tracks, oneway (every line in it one way), length,
+ * @returns [{ key, family, kind, kinds (every kind its lines have), layer, tracks, oneway (every line in it one way), length,
  *            points: Float64Array, TUBE_POINT per sample: lon, lat, metres along, the bore's middle that many metres
  *              right of the spine, metres it reaches beyond one line either side,
  *            lines: Float32Array, LINE_FLOATS per sample (where its lines are: tunnel.c's tracks),
@@ -710,7 +710,23 @@ function boreOf(spine, others, frame, priority) {
   let kind = null;
   for (const kd of kinds) if (kind === null || (priority[kd] ?? 0) > (priority[kind] ?? 0)) kind = kd;
   const key = tubeKey(spine.family, ends[0].lon, ends[0].lat, ends[1].lon, ends[1].lat);
-  return { tube: { key, family: spine.family, kind, layer, tracks, oneway: spine.oneway === true, length: spine.length, points, lines: lineAt, ends }, left };
+  return { tube: { key, family: spine.family, kind, kinds: [...kinds], layer, tracks, oneway: spine.oneway === true, length: spine.length, points, lines: lineAt, ends }, left };
+}
+
+/**
+ * A tube's part from its sample k0 to its sample k1, closed where it was cut (5.22b: tunnels.js, one whose floor comes out
+ * of the ground before its line's data ends).
+ */
+export function partOf(tube, k0, k1) {
+  const last = tube.points.length / TUBE_POINT - 1, points = tube.points.slice(k0 * TUBE_POINT, (k1 + 1) * TUBE_POINT), s0 = points[2];
+  for (let i = 2; i < points.length; i += TUBE_POINT) points[i] -= s0;
+  const ends = tube.ends.map((end, e) => {
+    if (e ? k1 === last : k0 === 0) return end;
+    const o = e ? points.length - TUBE_POINT : 0, q = e ? o - TUBE_POINT : TUBE_POINT, m = 111320 * Math.cos((points[o + 1] * Math.PI) / 180);
+    const dx = (points[o] - points[q]) * m, dy = (points[o + 1] - points[q + 1]) * M_LAT, len = Math.hypot(dx, dy) || 1;
+    return { type: TUBE_END.CLOSED, lon: points[o], lat: points[o + 1], dirX: dx / len, dirY: dy / len };
+  });
+  return { ...tube, length: points[points.length - TUBE_POINT + 2], points, lines: tube.lines.slice(k0 * LINE_FLOATS, (k1 + 1) * LINE_FLOATS), ends };
 }
 
 /* A turnout where a line's data ends by another track (5.18j, his words on 5.18i: "rails when 2 "connect" are not

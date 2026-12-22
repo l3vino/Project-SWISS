@@ -1444,6 +1444,15 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   for (let m = 0; m < 16; m += 0.25) for (const x of [0, u0, 4 * u0]) pastCliff = Math.max(pastCliff, heightAt(byCliff, x, earthAt[0] + m * unitsN) - 1005);
   const edgePinLine = `on a tile's edge a pin 2 m under the road held to ${lowEdge.toFixed(3)} m, earth into a cliff beside it ${pastCliff.toFixed(2)} m over the ground there at most`;
   if (!(Math.abs(lowEdge) < 0.02 && pastCliff < 0.05)) problems.push(edgePinLine);
+  // (a4f) A track on level ground, left as it is there, and earth 0.4 m high filled in across it over a passage's tube
+  // (5.22b): the track's bed stays where it is, 2.4 m either side of its middle, the earth beside it stands.
+  const level = tileOf(vs.map(() => 0), 1000, 1001), acrossIt = [-10, 0, 10].map((m) => Qm / 2 + (m / mLat) * Qm), offTrack = (m) => Qm / 2 + (m / mLat) * Qm;
+  const underTrack = shapeOf(level.slice(), hrect, new Float32Array([0.3 * Qm, Qm / 2, 0.7 * Qm, Qm / 2, 0, 0.4 * mLon, 2.6, 0.04, 60, 0,
+    Qm / 2, acrossIt[0], Qm / 2, acrossIt[1], 0, 10, 3, 1, 1, 9, Qm / 2, acrossIt[1], Qm / 2, acrossIt[2], 10, 20, 3, 1, 1, 9,
+    ...acrossIt.flatMap((v, k) => [Qm / 2, v, Qm / 2, v, 10 * k, 1000.4, 3, 0, -1, 9])]));
+  const bump = Math.max(...[-2.4, 0, 2.4].map((m) => heightAt(underTrack, Qm / 2, offTrack(m)) - 1000)), besideIt = heightAt(underTrack, Qm / 2, offTrack(9.5)) - 1000;
+  const bumpLine = `a level track with earth 0.4 m high laid across it raised ${bump.toFixed(3)} m, the earth beside it ${besideIt.toFixed(2)} m high`;
+  if (!(bump < 0.01 && besideIt > 0.3)) problems.push(bumpLine);
   if (after.status !== 0) problems.push(`hillside status ${after.status}`);
   if (!(worstTilt < 0.01)) problems.push(`the road on the hillside tilts ${(worstTilt * 100).toFixed(1)}% across`);
   if (!(worstAlong < 0.5)) problems.push(`the road's middle moved ${worstAlong.toFixed(2)} m`);
@@ -1866,7 +1875,7 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   if (drawn.triangles !== g1.tc) problems.push(`physics stands on ${g1.tc} triangles, ${drawn.triangles} are drawn`);
   console.log(`terrain under roads: a 30% hillside's road ${(worstTilt * 100).toFixed(2)}% across (its middle within ${worstAlong.toFixed(2)} m), ` +
     `closed ${hillOpen.open ? `but for ${hillOpen.open} edges with corners on them (≤ ${hillOpen.step.toFixed(3)} m)` : 'everywhere'}, ` +
-    `${cutMarks} vertices marked cut and ${fillMarks} fill; a pin 2 m up held to ${atPin.toFixed(3)} m, ${halfWay.toFixed(2)} m 16 m on, ${farOff.toFixed(3)} m 45 m on; a portal 7 m under it held to ${atPortal.toFixed(3)} m, a deck as low left alone (${deckLeft.toFixed(3)} m); ${floorLine}; ${earthLine}; ${mouthLine}; ${edgePinLine}; ` +
+    `${cutMarks} vertices marked cut and ${fillMarks} fill; a pin 2 m up held to ${atPin.toFixed(3)} m, ${halfWay.toFixed(2)} m 16 m on, ${farOff.toFixed(3)} m 45 m on; a portal 7 m under it held to ${atPortal.toFixed(3)} m, a deck as low left alone (${deckLeft.toFixed(3)} m); ${floorLine}; ${earthLine}; ${mouthLine}; ${edgePinLine}; ${bumpLine}; ` +
     `Göschenen ${out.count} pieces (${drawn.used} cut in), ` +
     `triangles ${g0.tc} → ${g1.tc}, ${steep} pieces over 10% across before, at most ${(worstAfter * 100).toFixed(1)}% after, closed ` +
     `${gOpen.open ? `but for ${gOpen.open} edges with corners on them (≤ ${gOpen.step.toFixed(3)} m)` : 'everywhere'}; ` +
@@ -1900,8 +1909,8 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   if (boxes.length !== 1) problems.push(`${boxes.length} rectangles planned for a village`);
   const answer = JSON.parse(fs.readFileSync(new URL('../tools/fixtures/identify-goeschenen-14-8582-5785.json', import.meta.url), 'utf8'));
   const roads = new Map();
-  const rows = readAnswer(answer, 'objektart', rules.classes, roads);
-  readAnswer(answer, 'objektart', rules.classes, roads);   // a second answer with the same roads adds none
+  const rows = readAnswer(answer, { field: 'objektart' }, rules.classes, roads);
+  readAnswer(answer, { field: 'objektart' }, rules.classes, roads);   // a second answer with the same roads adds none
   const m = matchWidths(tile, roads, rules);
   // By kind: the share of its length matched, and the class most of it took.
   const f32 = new Float32Array(tile.words.buffer, tile.words.byteOffset, tile.words.length);
@@ -2641,6 +2650,86 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
     `to a dead end under a town ${(500 - stEnd).toFixed(1)} m down; ${underLine}; ${crossLine}; ${fillLine}; ${risingLine}; ${oneLine}; ${earthLine}; ${bedLine}`;
   console.log(`tunnels: stand-in ${rail.length} railway tube, ${t0?.tracks} tracks, ${t0?.length.toFixed(0)} m, ends ${t0?.ends.map((e) => e.type).join('/')}; ` +
     `Göschenen ${gRuns.length} runs → ${gTubes.length} tubes; ${impliedLine}; ${meshLine}; ${fitLine} — ${problems.length ? `WRONG: ${problems.join('; ')}` : 'as built'}`);
+  if (problems.length) process.exitCode = 1;
+}
+
+/* ---- 23b. what a tunnel is for, by the data (5.22b: engine/tunnels/ways.js, formats/road-widths.js roadsAlong), and a
+ * line that climbs, its end closed (fit.js coveredPart, groups.js partOf): the tile of Lugano's station (its transport
+ * layer) and the landscape model's answer along its ten small tunnels, all walking passages, each as wide as its class
+ * and drawn as one, the one under all the station's tracks 5.2 m; a main road's and the railways' as before; with no
+ * answer, one that steps run into for walking, one alone a road. The funicular's lower tunnel falling 1 in 4 from its
+ * portal: built as far as the ground covers it. The longest tunnels' table: a twin tube shorter than its entry. A portal's
+ * floor by the ground in front of it (fronts.js), as the elevation model has it: a level bit, then steps. */
+{
+  const { instantiateCore } = await import('../js/core/wasm.js');
+  const { decodeVectorTile, schemaTables } = await import('../js/formats/vector-tile.js');
+  const { TRANSPORT } = await import('../js/adapters/swisstopo-transport.js');
+  const { default: SWISS } = await import('../js/adapters/swisstopo.js');
+  const { tunnelRuns, END } = await import('../js/engine/tunnels/runs.js');
+  const { tubesFrom, partOf, TUBE_END } = await import('../js/engine/tunnels/groups.js');
+  const { wayLines, wayOf } = await import('../js/engine/tunnels/ways.js');
+  const { identifyAlongUrl, readAnswer, roadsAlong } = await import('../js/formats/road-widths.js');
+  const { sectionFor, lookFor, tableEntry, floorProfile, clearanceFor, LOOK } = await import('../js/engine/tunnels/sections.js');
+  const { fitPoints, fitTube, coveredPart } = await import('../js/engine/tunnels/fit.js');
+  const problems = [], core = instantiateCore(mod), kinds = schemaTables(TRANSPORT).kinds, kindOf = (id) => kinds.find((k) => k.id === id);
+  const { widths, objektart } = TRANSPORT.widthClasses, spec = SWISS.vector.widths;
+  const vt = decodeVectorTile(core, new Uint8Array(fs.readFileSync(new URL('../tools/fixtures/vt-lugano-14-8599-5828.pbf', import.meta.url))), { z: 14, x: 8599, y: 5828, schema: TRANSPORT });
+  const runs = tunnelRuns(vt.block, 14, 8599, 5828, kinds), tubes = tubesFrom(runs, Object.fromEntries(kinds.map((k) => [k.id, k.priority])));
+  const roads = new Map();
+  readAnswer(JSON.parse(fs.readFileSync(new URL('../tools/fixtures/identify-lugano-tunnels.json', import.meta.url), 'utf8')), spec, objektart, roads);
+  const small = tubes.filter((t) => kindOf(t.kind).passage), by = (metres) => small.find((t) => Math.abs(t.length - metres) < 0.6);
+  // (a) Each asked along its own line, in one call; what for and how wide by the answer.
+  const url = new URL(identifyAlongUrl(spec, small.flatMap(wayLines))), asked = JSON.parse(url.searchParams.get('geometry')).paths;
+  if (asked.length !== 1 || url.searchParams.get('geometryType') !== 'esriGeometryPolyline') problems.push(`asked with ${asked.length} lines`);
+  const uses = small.map((t) => wayOf(kindOf(t.kind), roadsAlong(wayLines(t), roads), t.kinds, widths));
+  const said = small.map((t, i) => `${t.length.toFixed(0)} m ${t.kind} → ${uses[i].id} ${uses[i].width} m`).join(', ');
+  if (small.length !== 10 || uses.some((k) => k.id !== 'passage' || !k.exact)) problems.push(`Lugano's small tunnels: ${said}`);
+  const sectionOf = (t, kind) => { const sec = sectionFor(t, kind, null); return { sec, look: lookFor(t, kind, sec, null).look, wide: 2 * sec.half }; };
+  const main = sectionOf(by(100.1), uses[small.indexOf(by(100.1))]), narrow = sectionOf(by(51.9), uses[small.indexOf(by(51.9))]);
+  if (!(main.look === LOOK.FOOT && Math.abs(main.wide - 5.9) < 0.01 && main.sec.height === 3 && narrow.look === LOOK.FOOT && Math.abs(narrow.wide - 3) < 0.01 && narrow.sec.height === 2.6))
+    problems.push(`the passages ${main.wide.toFixed(1)} × ${main.sec.height} and ${narrow.wide.toFixed(1)} × ${narrow.sec.height} m, looks ${main.look}, ${narrow.look}`);
+  // (b) No answer: by what runs into it. A street nothing closes, a main road, a railway: what they are.
+  const alone = by(39.1), stepped = by(51.9), silent = [alone, stepped].map((t) => wayOf(kindOf(t.kind), null, t.kinds, widths).id).join(', ');
+  if (silent !== 'minor, passage') problems.push(`with no answer: ${silent}`);
+  const street = wayOf(kindOf('minor'), [{ code: 4, closed: false, metres: 30 }, { code: 6, closed: true, metres: 12 }], ['minor'], widths), asRoad = sectionOf(alone, street);
+  if (!(street.id === 'minor' && street.width === 5.2 && asRoad.look === LOOK.ROAD && Math.abs(asRoad.wide - 6.8) < 0.01)) problems.push(`a street: ${street.id}, ${asRoad.wide.toFixed(1)} m wide`);
+  const others = tubes.filter((t) => !kindOf(t.kind).passage).map((t) => `${t.kind} ${lookFor(t, kindOf(t.kind), sectionFor(t, kindOf(t.kind), null), null).look === (t.family === 2 ? LOOK.RAIL : t.kind === 'path' ? LOOK.FOOT : LOOK.ROAD)}`);
+  if (others.some((o) => o.endsWith('false'))) problems.push(`the others look like: ${others.join(', ')}`);
+  // (c) The funicular: how steeply it may climb out of its portals; its lower tunnel, the ground over it (as the elevation
+  // model has it, by the metres from the closed end, the house's courtyard at its first 26) covering 53 of its 90 m.
+  const funicular = kindOf('funicular'), lower = tubes.find((t) => t.kind === 'funicular' && Math.abs(t.length - 90.4) < 0.5);
+  const grades = runs.filter((r) => r.kind === 'funicular').flatMap((r) => r.ends.filter((e) => e.type === END.PORTAL).map((e) => e.grade));
+  if (grades.length !== 2 || grades.some((g) => g !== 1)) problems.push(`the funicular's ways out climb ${grades}`);
+  const over = [[0, 280.4], [26, 281.1], [29, 282.9], [34, 286.1], [40, 294.9], [43, 298.6], [58, 299], [61, 303.4], [87, 304.7], [120, 305]];
+  const groundAt = (s) => { const i = over.findIndex(([x]) => x >= s); if (i <= 0) return over[0][1]; const [a, za] = over[i - 1], [b, zb] = over[i]; return za + ((zb - za) * (s - a)) / (b - a); };
+  const m = 111320 * Math.cos((46.0047 * Math.PI) / 180), end = lower.ends[lower.ends[0].type === TUBE_END.PORTAL ? 1 : 0];
+  const heightsOf = (pts) => Float64Array.from({ length: pts.lonlat.length / 2 }, (_, i) => groundAt(Math.hypot((pts.lonlat[2 * i] - end.lon) * m, (pts.lonlat[2 * i + 1] - end.lat) * 111132)));
+  const sec = sectionFor(lower, funicular, null), clearance = clearanceFor(lower, funicular), floor = (s) => 301.2 - 0.25 * s;
+  const pts = fitPoints(lower, true, sec), part = coveredPart(lower, pts, heightsOf(pts), floor, clearance, [true, true]);
+  const cut = part ? partOf(lower, ...part) : null, cutPts = cut ? fitPoints(cut, true, sec) : null;
+  const built = cut ? fitTube({ tube: cut, floorAt: floor, section: sec, clearance, kind: funicular, short: true, slopes: [0.25, 0], pts: cutPts, heights: heightsOf(cutPts) }) : null;
+  const under = built?.section ? Math.min(...[0.2, 0.4, 0.6, 0.8, 1].map((f) => heightsOf({ lonlat: cut.points.slice(5 * Math.round(f * (cut.points.length / 5 - 1)), 5 * Math.round(f * (cut.points.length / 5 - 1)) + 2) })[0] - built.floorAt(f * cut.length) - built.section.height)) : NaN;
+  const climbs = `the funicular's lower tunnel at Lugano, falling 1 in 4: ${cut ? cut.length.toFixed(0) : 'none'} of its ${lower.length.toFixed(0)} m built, its end ${cut?.ends[1].type === TUBE_END.CLOSED ? 'closed' : 'open'} ` +
+    `${built?.section ? `under ${under.toFixed(1)} m of ground at the least` : 'not built'}`;
+  if (!(cut && cut.length > 48 && cut.length < 56 && cut.ends[1].type === TUBE_END.CLOSED && cut.lines.length / 7 === cut.points.length / 5 && built?.section && under > 0.3 &&
+        coveredPart(cut, cutPts, heightsOf(cutPts), floor, clearance, [true, true]) === null && coveredPart(lower, pts, heightsOf(pts), floor, clearance, [false, false]) === null)) problems.push(climbs);
+  // (d) The table: the Ceneri base tunnel's west tube, from junction to junction, a kilometre shorter than the entry; one
+  // two kilometres and a half shorter is another tunnel.
+  const railTube = (length) => ({ family: 2, length, points: Float64Array.of(8.985, 46.15, 0, 0, 0, 8.96, 46.09, length / 2, 0, 0, 8.935, 46.03, length, 0, 0) });
+  const named = [15450, 14400, 12900].map((l) => tableEntry(railTube(l))?.name ?? 'none').join(', ');
+  if (named !== 'Ceneri Base Tunnel, Ceneri Base Tunnel, none') problems.push(`the table: ${named}`);
+  // (e) The floor at a portal: a path 2 m level, then up steps (by Bellinzona); a landing, then steps down (the 52 m passage
+  // at Lugano's station): the level bit's, not the steps' line; the funicular's: its track's line, 1 in 4 down from there.
+  const { FRONT_AT, floorInFront } = await import('../js/engine/tunnels/fronts.js');
+  const fronts = [
+    ['steps up', false, 220.70, [220.7, 220.74, 220.77, 220.8, 220.91, 221.13, 221.35, 221.73, 222.14, 222.88, 223.46, 224.54, 224.99, 224.94, 225.05, 225.05, 225.06]],
+    ['steps down', false, 325.80, [325.69, 325.77, 325.85, 325.17, 325.29, 325.11, 324.78, 324.47, 324.21, 323.41, 322.47, 321.56, 321.2, 320.01, 318.79, 317.71, 316.35]],
+    ['the funicular', true, 320.03, [319.98, 319.75, 319.52, 319.39, 319.38, 319.24, 319.11, 318.89, 318.68, 318.17, 317.63, 317.02, 316.45, 316.12, 315.39, 314.65, 311.2]],
+  ].map(([what, rail, right, heights]) => ({ what, off: floorInFront(heights, rail, 1).height - right, all: heights.length === FRONT_AT.length }));
+  const floors = `portals' floors off the ground in front of them: ${fronts.map((f) => `${f.what} ${(f.off * 100).toFixed(0)} cm`).join(', ')}`;
+  if (fronts.some((f) => !f.all || !(Math.abs(f.off) <= 0.06))) problems.push(floors);
+  console.log(`what tunnels are for: Lugano's ${small.length} small ones ${uses.every((k) => k.id === 'passage') ? 'all walking passages' : said}, asked in one call of ${url.href.length} characters, ` +
+    `${main.wide.toFixed(1)} × ${main.sec.height} m under the tracks and ${narrow.wide.toFixed(1)} × ${narrow.sec.height} m; with no answer: ${silent}; ${climbs}; ${floors} — ${problems.length ? `WRONG: ${problems.join('; ')}` : 'as built'}`);
   if (problems.length) process.exitCode = 1;
 }
 
@@ -3762,9 +3851,9 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
  * between them opening into the east one 204 m in and the west one 321 m in: the 5.9 m shared out, every grade the
  * same and under AlpTransit's 1.25%, not 4.3% on the crossover alone. */
 {
-  const { railFloors, stationFloor, gradeLimit, steepest } = await import('../js/engine/tunnels/junctions.js');
+  const { networkFloors, stationFloor, gradeLimit, steepest } = await import('../js/engine/tunnels/junctions.js');
   const problems = [];
-  const net = railFloors([
+  const net = networkFloors([
     { key: 'east', length: 6000, fixed: [216.23, NaN] },
     { key: 'west', length: 519, fixed: [222.11, NaN] },
     { key: 'cross', length: 138, fixed: [NaN, NaN] },
@@ -3778,12 +3867,12 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   // The east tube on beyond its junction, nothing fixed there: level.
   if (!(Math.abs(east.ends[1] - j1) < 0.01)) problems.push(`the east tube's far end ${east.ends[1]?.toFixed(2)} (its junction ${j1?.toFixed(2)})`);
   // A network with nothing fixed: no floors from it.
-  if (railFloors([{ key: 'a', length: 100, fixed: [NaN, NaN] }], []).size) problems.push('a network with nothing fixed was given floors');
+  if (networkFloors([{ key: 'a', length: 100, fixed: [NaN, NaN] }], []).size) problems.push('a network with nothing fixed was given floors');
   // The same junction grouped the other way (as one load did): the east portal's track runs on into the crossover and
   // the west tube ('one'), the east tube's tube ('rest', placed by its whole 7248 m tunnel) starts at the junction 200 m
   // in, partway along its tunnel (tunnels.js leaves the portal beyond that point to 'one'). Its junction is a station
   // of its own, as high as the other's, and the grades as even as the other way.
-  const other = railFloors([
+  const other = networkFloors([
     { key: 'one', length: 6181, fixed: [216.32, NaN] },
     { key: 'rest', length: 7248, fixed: [NaN, NaN] },
     { key: 'west', length: 322, fixed: [222.11, NaN] },
@@ -3793,7 +3882,7 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   const gr = [(jOne - 216.32) / 200, (k - jOne) / 139, (222.11 - k) / 322];
   // The east tube's tunnel traced on to its far portal at Vezia, 15.4 km on and 114 m higher (as one load did): its
   // long climb pulled the junction to 1.41% over the 200 m from the portal; each stretch is kept to its tube's 1.25%.
-  const far = railFloors([
+  const far = networkFloors([
     { key: 'east', length: 15445, fixed: [216.23, 330.4], limit: 0.0125 },
     { key: 'west', length: 519, fixed: [222.11, NaN], limit: 0.0125 },
     { key: 'cross', length: 138, fixed: [NaN, NaN], limit: 0.0125 },
@@ -3802,7 +3891,7 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   const fg = [(fJ - 216.23) / 200, Math.abs(fK - fJ) / 138, Math.abs(222.11 - fK) / 321];
   if (!(Math.max(...fg) <= 0.0125 + 1e-5)) problems.push(`grades with the far portal ${fg.map((g) => (g * 100).toFixed(2)).join('/')}%`);
   // Two portals too near for their heights (5.9 m over 300 m, 1.25% allowing 3.75 m): the grades either side as even.
-  const tight = railFloors([
+  const tight = networkFloors([
     { key: 'a', length: 150, fixed: [216.23, NaN], limit: 0.0125 },
     { key: 'b', length: 150, fixed: [222.13, NaN], limit: 0.0125 },
   ], [{ from: 'a', at: 150, to: 'b', s: 150 }]);

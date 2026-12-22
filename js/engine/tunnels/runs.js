@@ -92,7 +92,7 @@ export function impliedHolds(run, heights, clearance) {
  * @param kinds  the schema's kinds (schemaTables(schema).kinds): id and family per kind number
  * @param implied  whether to add the stretches where a road or path passes under another way without a tunnel in the
  *               data (5.18p, impliedOf: runs with `implied`; the tunnels' thread keeps those the ground shows)
- * @returns [{ kind, family, layer, oneway, points: Float64Array [lon, lat, …], ends: [{ type, degree, approach, bridge, pin, over }, …] }]
+ * @returns [{ kind, family, layer, oneway, points: Float64Array [lon, lat, …], ends: [{ type, degree, approach, bridge, grade, pin, over }, …] }]
  *          (approach: at a PORTAL, the line on beyond it, [lon, lat, …] from the portal out, APPROACH_KEEP metres
  *          at most, as far as the block has it; else null. bridge: whether that line goes on as a bridge. pin: where that line's road is pinned to the tunnel's
  *          floor (vector/portals.js): { x, y } the portal in the block's units, its `line`, `s` the distance along
@@ -207,6 +207,8 @@ export function tunnelRuns(block, z, x, y, kinds, { implied = false } = {}) {
     }
     return out.length ? Float64Array.from(out) : null;
   };
+  // The steepest a segment's way climbs (its kind's `grade`).
+  const gradeOf = (k) => kinds[ATTR.kind(u32[segs + k * 8 + 6])]?.grade ?? 0;
   // The open segments' ends by point (made when first asked): one starting there runs on forwards along its line, one
   // ending there backwards (a line's ends, and its points in between: a road going on through the node a tunnel
   // ends at, 5.17e).
@@ -272,6 +274,7 @@ export function tunnelRuns(block, z, x, y, kinds, { implied = false } = {}) {
           // (Whether it goes on as a bridge: only then is a deck over its first metres its own, 5.17s. On the end, not on
           // the line: a typed array's own properties do not cross to the render thread, and 5.17s's never did.)
           d.bridge = Boolean(d.approach) && onBridge(nb);
+          d.grade = gradeOf(nb);
           d.pin = pinOf(nb, side ? 1 : -1, px, py);
           d.over = overOf(px, py, l, l);
           return;
@@ -286,6 +289,7 @@ export function tunnelRuns(block, z, x, y, kinds, { implied = false } = {}) {
         if (!best) return;
         d.approach = walk(best.first, best.end, best.seg, best.step, px, py);
         d.bridge = Boolean(d.approach) && onBridge(best.seg);
+        d.grade = gradeOf(best.seg);
         d.pin = pinOf(best.seg, best.step, px, py);
         d.over = overOf(px, py, l, d.pin.line);
       };
@@ -293,6 +297,7 @@ export function tunnelRuns(block, z, x, y, kinds, { implied = false } = {}) {
       ends.forEach((d, side) => {
         d.approach = null;
         d.bridge = false;
+        d.grade = 0;
         d.pin = null;
         d.over = null;
         if (d.type === END.PORTAL) approachOf(side, d);
@@ -433,7 +438,7 @@ export function tunnelRuns(block, z, x, y, kinds, { implied = false } = {}) {
           approach.push(lonOf(u[0]), latOf(u[1]));
         }
         // (No ways over its ends: it runs on IMPLIED_PAST past what passes over it, and one crossing there is its own.)
-        return { type: END.PORTAL, degree: 0, approach: approach.length ? Float64Array.from(approach) : null, bridge: false,
+        return { type: END.PORTAL, degree: 0, approach: approach.length ? Float64Array.from(approach) : null, bridge: false, grade: kind.grade ?? 0,
           pin: { x: p[0], y: p[1], line: la, s, dir }, over: null };
       };
       // Its ground read at each crossing, and past the stretch either side.

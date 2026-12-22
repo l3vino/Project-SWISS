@@ -81,9 +81,14 @@ export const swisstopo = defineAdapter({
     // within `reach` metres. Not compressed: measured 2026-10-28, the tile
     // round Zürich HB took 20 calls and 1.35 MB (0.5 MB a km²), Göschenen's
     // one call and 80 KB; kept afterwards (workers/index-cache.js).
+    // `closed`: which value of which field says a road is closed to general
+    // traffic ("Allgemeine Verkehrsbeschränkung"; the other is "Keine"): with
+    // the class, what tells a walking passage from a street's tunnel
+    // (engine/tunnels/ways.js).
     widths: {
       identify: 'https://api3.geo.admin.ch/rest/services/api/MapServer/identify',
       layer: 'ch.swisstopo.swisstlm3d-strassen', field: 'objektart', limit: 200, reach: 600,
+      closed: { field: 'verkehrsbeschraenkung', value: 1900 },
     },
   },
 

@@ -311,7 +311,7 @@ rpc.on('road-widths', async ({ z, x, y, segments, count, extent, metres, rules, 
       let json;
       try { json = JSON.parse(decoder.decode(body)); } catch { continue; }
       // A full answer may have left roads out: its quarters are asked instead.
-      if (readAnswer(json, spec.field, rules.classes, roads) >= spec.limit) {
+      if (readAnswer(json, spec, rules.classes, roads) >= spec.limit) {
         const q = quarters(box, tile);
         if (q) { full++; queue.push(...q); }
       }

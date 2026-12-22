@@ -2,9 +2,10 @@
  * 5.18b on the decode threads). engine/tunnels/tunnels.js asks for them through its scheduler client.
  */
 
-import { vectorBytes } from '../../core/net.js';
+import { vectorBytes, fetchFile, bodyOf } from '../../core/net.js';
 import { exactCopy } from '../../core/buffer-pool.js';
 import { decodeVectorTile, schemaKinds } from '../../formats/vector-tile.js';
+import { identifyAlongUrl, readAnswer, roadsAlong } from '../../formats/road-widths.js';
 import { tunnelRuns } from '../../engine/tunnels/runs.js';
 import { tubesFrom, TUBE_POINT } from '../../engine/tunnels/groups.js';
 import { traceTunnel, placeOn, tileOf, TRACE_ZOOM } from '../../engine/tunnels/trace.js';
@@ -26,6 +27,29 @@ export function tunnelJobs(ctx) {
      * points the bores' spines are to run through (5.18a).
      */
     'tunnel-tubes': ({ runs, priority, hints }) => ({ tubes: tubesFrom(runs, priority, hints ?? []) }),
+
+    /**
+     * What the landscape model has along tunnels (5.22b, engine/tunnels/ways.js): per tunnel ({ key, lines }) the metres
+     * of its lines by the class of the road there and whether that is closed to traffic (formats/road-widths.js
+     * roadsAlong). One call for all of them that are not kept from before. `spec` the adapter's `widths`, `classes` its
+     * classes' numbers.
+     */
+    'tunnel-way': async ({ tunnels, spec, classes, priority }, signal) => {
+      const name = (t) => `tunnel-way|1|${spec.layer}|${t.key}`;
+      const along = await Promise.all(tunnels.map(async (t) => (await cacheGet(name(t)))?.along ?? null));
+      const asked = tunnels.filter((_, i) => along[i] === null);
+      if (!asked.length) return { along, bytes: 0 };
+      const response = await fetchFile(identifyAlongUrl(spec, asked.flatMap((t) => t.lines)), { signal, priority });
+      if (!response) throw new Error('no answer');
+      const body = await bodyOf(response, signal), roads = new Map();
+      readAnswer(JSON.parse(new TextDecoder().decode(body)), spec, classes, roads);
+      for (const [i, t] of tunnels.entries()) {
+        if (along[i] !== null) continue;
+        along[i] = roadsAlong(t.lines, roads);
+        await cachePut(name(t), { bytes: 100 + 50 * along[i].length, along: along[i] });
+      }
+      return { along, bytes: body.byteLength };
+    },
 
     /**
      * The whole tunnel a point inside one belongs to, from portal to portal (engine/tunnels/trace.js), through the

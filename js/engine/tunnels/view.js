@@ -344,7 +344,7 @@ export class TunnelView {
     const source = this.vector.source;
     if (!source || source === this.sent.source) return;
     this.sent.source = source;
-    this.thread.send('roads', { templates: source.templates, schema: source.schema });
+    this.thread.send('roads', { templates: source.templates, schema: source.schema, widths: source.spec.widths ?? null });
   }
 
   /* The detail tiles' tunnel runs that came or went since last sent. */

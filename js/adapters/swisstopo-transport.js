@@ -43,6 +43,10 @@
  * the steepest the line may climb, which smooths out what a coarse terrain
  * tile gets wrong along it (Swiss design limits: motorways 6 to 8%, main
  * roads 10 to 12%, standard-gauge railways 4%, rack railways 25%).
+ * `passage`: a tunnel of the kind may be a walking passage, which the tiles
+ * do not say (under Swiss stations and streets they are 'minor' as often as
+ * 'footway' or 'steps'): the landscape model is asked (5.22b:
+ * engine/tunnels/ways.js).
  */
 
 export const TRANSPORT = {
@@ -73,7 +77,7 @@ export const TRANSPORT = {
   // First match wins: a rule with a subclass before the class's own rule.
   kinds: [
     { id: 'steps', subclass: 'steps', family: 'road', half: 2, priority: 29, colour: '#f4f4f4',
-      width: 2, material: 'steps', bench: 0.2, grade: 1.0 },
+      width: 2, material: 'steps', bench: 0.2, grade: 1.0, passage: true },
     { id: 'motorway', class: 'motorway', family: 'road', half: 8, priority: 50, colour: '#e040e0',
       width: 11, material: 'asphalt', bench: 1.0, grade: 0.08 },
     { id: 'trunk', class: 'trunk', family: 'road', half: 6, priority: 48, colour: '#c050f0',
@@ -85,13 +89,13 @@ export const TRANSPORT = {
     { id: 'tertiary', class: 'tertiary', family: 'road', half: 4, priority: 42, colour: '#ffd020',
       width: 5.2, material: 'asphalt', bench: 0.5, grade: 0.16 },
     { id: 'minor', class: 'minor', family: 'road', half: 5, priority: 40, colour: '#40e0ff',
-      width: 5.2, material: 'asphalt', bench: 0.4, grade: 0.18 },
+      width: 5.2, material: 'asphalt', bench: 0.4, grade: 0.18, passage: true },
     { id: 'service', class: 'service', family: 'road', half: 3, priority: 38, colour: '#4090ff',
-      width: 3.5, material: 'asphalt', bench: 0.3, grade: 0.20 },
+      width: 3.5, material: 'asphalt', bench: 0.3, grade: 0.20, passage: true },
     { id: 'track', class: 'track', family: 'road', half: 2.5, priority: 30, colour: '#40c040',
       width: 3, material: 'track', bench: 0.3, grade: 0.25 },
     { id: 'footway', class: 'footway', family: 'road', half: 2, priority: 28, colour: '#a0ffa0',
-      width: 2, material: 'footway', bench: 0.2, grade: 0.35 },
+      width: 2, material: 'footway', bench: 0.2, grade: 0.35, passage: true },
     { id: 'path', class: 'path', family: 'road', half: 1.5, priority: 26, colour: '#80d060',
       width: 1.5, material: 'dirt', bench: 0.2, grade: 0.6 },
     { id: 'trail', class: 'trail', family: 'road', half: 0.8, priority: 24, colour: '#c0e080',

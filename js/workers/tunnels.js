@@ -8,10 +8,10 @@
  * tiles changed). The render thread keeps only what it draws and what the bodies touch (engine/tunnels/view.js).
  *
  * From the render thread: 'init' (the compiled core), 'enabled', 'camera' (where it is, when it moves), 'roads' (the
- * road service's templates and schema), 'runs' (the detail tiles' tunnel runs as they come and go), 'decks' (the
- * bridges' decks as they come and go: portal floors on their own decks), 'track' (whether the open track is built in
- * 3D: a railway tube's bed as high as its, 5.18c), 'rails' (the detail tiles' railway lines as they come and go: their
- * profiles, engine/tunnels/rail-profiles.js, 5.18d), 'checks' (what its checks of the portals against the ground as
+ * road service's templates and schema, and where the roads' own classes are asked for), 'runs' (the detail tiles' tunnel
+ * runs as they come and go), 'decks' (the bridges' decks as they come and go: portal floors on their own decks), 'track'
+ * (whether the open track is built in 3D: a railway tube's bed as high as its, 5.18c), 'rails' (the detail tiles'
+ * railway lines as they come and go: their profiles, engine/tunnels/rail-profiles.js, 5.18d), 'checks' (what its checks of the portals against the ground as
  * drawn found: portal-checks.js), 'report' (for the probe), 'lines' (the railway tubes' lines near a point: the console's
  * swissgpu.lines, 5.18g).
  * To it: 'mesh' (a request: a mesh's vertices and indices, transferred, its fields and the copy of its tube as placed;
@@ -44,7 +44,7 @@ const rpc = new Endpoint(self, 'tunnels');
 const ctx = { core: null };
 let set = null, rails = null, scheduler = null, ticking = 0;
 let listsDue = null;     // the latest lists, sent at the end of the turn (one message for many changes)
-const busy = { sent: -1, runs: 0, at: 0, why: { tubes: 0, mesh: 0, trace: 0, ground: 0 } };   // the work still to do and the runs taken last sent, when
+const busy = { sent: -1, runs: 0, at: 0, why: { tubes: 0, ways: 0, mesh: 0, trace: 0, ground: 0 } };   // the work still to do and the runs taken last sent, when
 let runsTaken = 0;       // how many times tunnel runs came or went ('runs')
 let trackOn = true;      // the open track in 3D (the setting; kept for a set made after it came)
 const railsEarly = [];   // road tiles' railway lines sent before the thread was ready
@@ -52,7 +52,7 @@ const camera = { lon: 0, lat: 0 };
 
 /* The road tiles as far as the tunnels go (TunnelSet's `vector`), as the render thread tells them. */
 const roads = {
-  source: null,          // { templates, schema }
+  source: null,          // { templates, schema, widths (the adapter's: where the roads' own classes are asked for) }
   kinds: null,           // the schema's kinds (formats/vector-tile.js)
   tiles: new Map(),      // detail tile key → { level: 0, tunnels: its runs }
   tunnelVersion: 0,
@@ -122,8 +122,8 @@ rpc.on('rails', ({ added, removed }) => { if (rails) rails.apply(added, removed)
 
 rpc.on('camera', ({ lon, lat }) => { camera.lon = lon; camera.lat = lat; });
 
-rpc.on('roads', ({ templates, schema }) => {
-  roads.source = { templates, schema };
+rpc.on('roads', ({ templates, schema, widths }) => {
+  roads.source = { templates, schema, widths };
   roads.kinds = schemaKinds(schema);
 });
 

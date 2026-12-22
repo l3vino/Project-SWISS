@@ -1,5 +1,5 @@
 {
- "build": "5.22a",
+ "build": "5.22b",
  "files": [
   "css/ui.css",
   "js/adapters/adapter.js",
@@ -92,6 +92,7 @@
   "js/engine/tunnels/clips.js",
   "js/engine/tunnels/cuts.js",
   "js/engine/tunnels/fit.js",
+  "js/engine/tunnels/fronts.js",
   "js/engine/tunnels/groups.js",
   "js/engine/tunnels/junctions.js",
   "js/engine/tunnels/mesh.js",
@@ -103,6 +104,7 @@
   "js/engine/tunnels/trace.js",
   "js/engine/tunnels/tunnels.js",
   "js/engine/tunnels/view.js",
+  "js/engine/tunnels/ways.js",
   "js/engine/uploads.js",
   "js/engine/vector/bridges.js",
   "js/engine/vector/pieces.js",

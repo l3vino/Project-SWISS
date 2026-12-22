@@ -1,5 +1,6 @@
 /* road-widths.js — each road's own width class, from the national landscape
- * model, matched onto a vector tile's segments.
+ * model, matched onto a vector tile's segments; and what the model has along
+ * a tunnel's line (5.22b, at the end).
  *
  * Runs on a decode thread (workers/codec.js, the 'road-widths' job). The
  * vector tiles (base.vt) say what kind a road is but not how wide; the
@@ -130,11 +131,12 @@ export function identifyUrl(spec, box) {
 
 /**
  * An identify answer's roads into `into` (a Map: feature id → { code,
- * lines }), the width class each has (`classes`: OBJEKTART → class number);
- * roads of no width class (squares, accesses) are left out. Returns the
- * rows it had, repeats included (whether the answer was full).
+ * closed, lines }), the width class each has (`classes`: OBJEKTART → class
+ * number) and whether it is closed to general traffic (`spec`: the adapter's
+ * `widths`); roads of no width class (squares, accesses) are left out.
+ * Returns the rows it had, repeats included (whether the answer was full).
  */
-export function readAnswer(json, field, classes, into) {
+export function readAnswer(json, { field, closed = null }, classes, into) {
   const rows = Array.isArray(json?.results) ? json.results : [];
   for (const r of rows) {
     const id = r.featureId ?? r.id;
@@ -143,7 +145,7 @@ export function readAnswer(json, field, classes, into) {
     const g = r.geometry;
     if (!code || !g) { into.set(id, null); continue; }
     const lines = g.type === 'LineString' ? [g.coordinates] : g.type === 'MultiLineString' ? g.coordinates : [];
-    into.set(id, { code, lines });
+    into.set(id, { code, closed: closed !== null && Number(r.properties[closed.field]) === closed.value, lines });
   }
   return rows.length;
 }
@@ -220,4 +222,76 @@ export function matchWidths({ z, x, y, words, count, extent, metres }, roads, { 
     matched++;
   }
   return { codes, matched, asked, modelSegments: cls.length };
+}
+
+/* ---- the roads along a line (5.22b) -------------------------------------
+ * A tunnel's own class: its line is asked along, not a rectangle round it,
+ * which would send every street over it too. */
+
+/* Metres of the lines asked about within which the service gives a road, and
+ * within which a road is beside a place of them (they are the same survey's:
+ * the tunnel's own lies some 0.1 m off, up to a metre where its line turns
+ * at a point and the tube rounds it). */
+const ALONG_REACH = 2;
+/* Metres a line asked along may be off the line given: fewer points in the call. */
+const ALONG_OFF = 0.5;
+
+/** The identify call for the roads along lines ([[[lon, lat], …], …]), however far apart these are. */
+export function identifyAlongUrl(spec, lines) {
+  const all = lines.flat(), lons = all.map((p) => p[0]), lats = all.map((p) => p[1]);
+  const west = Math.min(...lons), east = Math.max(...lons), south = Math.min(...lats), north = Math.max(...lats);
+  const mLon = 111320 * Math.cos((((south + north) / 2) * Math.PI) / 180);
+  // The map's extent over its size is how large a pixel is, the tolerance's unit: half a metre here (of a longitude's
+  // metres, the longer in degrees, which the service takes).
+  const pad = 10 / mLon, size = (d) => Math.max(1, Math.ceil((d + 2 * pad) * mLon * 2)), f = (v) => v.toFixed(6);
+  // (One line through all of them: of a geometry of several the service takes the first alone. What it crosses between
+  // two comes with it.)
+  const path = lines.flatMap((l) => thinned(l, ALONG_OFF, mLon).map((p) => [Number(f(p[0])), Number(f(p[1]))]));
+  return `${spec.identify}?geometry=${encodeURIComponent(JSON.stringify({ paths: [path] }))}&geometryType=esriGeometryPolyline&layers=all:${spec.layer}` +
+    `&mapExtent=${f(west - pad)},${f(south - pad)},${f(east + pad)},${f(north + pad)}&imageDisplay=${size(east - west)},${size(north - south)},96` +
+    `&tolerance=${2 * ALONG_REACH}&returnGeometry=true&geometryFormat=geojson&sr=4326&limit=${spec.limit}`;
+}
+
+/* A line's points less those within `off` metres of the straight way between the ones kept. */
+function thinned(line, off, mLon) {
+  const out = [line[0]];
+  for (let a = 0, b = 2; b <= line.length; b++) {
+    const [x0, y0] = line[a], [x1, y1] = line[Math.min(b, line.length - 1)];
+    const dx = (x1 - x0) * mLon, dy = (y1 - y0) * 111132, len = Math.hypot(dx, dy) || 1;
+    let far = b === line.length;
+    for (let k = a + 1; !far && k < b; k++) far = Math.abs((line[k][0] - x0) * mLon * dy - (line[k][1] - y0) * 111132 * dx) / len > off;
+    if (far) { out.push(line[b - 1]); a = b - 1; }
+  }
+  return out;
+}
+
+/**
+ * What the model's roads (`roads`, readAnswer's Map) are along lines [[[lon, lat], …], …]: the metres of them beside a
+ * road of each class, closed to general traffic or not, the most first: [{ code, closed, metres }]. Every stretch
+ * between two of their points takes the road nearest its middle that runs its way.
+ */
+export function roadsAlong(lines, roads) {
+  const [x0, y0] = lines[0][0], mLon = 111320 * Math.cos((y0 * Math.PI) / 180), sum = new Map();
+  const piece = (p, q) => {
+    const ax = (p[0] - x0) * mLon, ay = (p[1] - y0) * 111132, dx = (q[0] - p[0]) * mLon, dy = (q[1] - p[1]) * 111132;
+    return { ax, ay, dx, dy, len: Math.hypot(dx, dy) };
+  };
+  const model = [];
+  for (const road of roads.values()) for (const l of road?.lines ?? []) for (let k = 1; k < l.length; k++) model.push({ road, ...piece(l[k - 1], l[k]) });
+  for (const line of lines) {
+    for (let i = 1; i < line.length; i++) {
+      const a = piece(line[i - 1], line[i]);
+      let best = null, bestD = ALONG_REACH;
+      for (const b of model) {
+        if (!(b.len > 0) || !(a.len > 0) || Math.abs(a.dx * b.dx + a.dy * b.dy) < ALIGN * a.len * b.len) continue;
+        const px = a.ax + a.dx / 2 - b.ax, py = a.ay + a.dy / 2 - b.ay, t = Math.max(0, Math.min(1, (px * b.dx + py * b.dy) / (b.len * b.len)));
+        const d = Math.hypot(px - b.dx * t, py - b.dy * t);
+        if (d < bestD) { bestD = d; best = b.road; }
+      }
+      if (!best) continue;
+      const key = `${best.code}|${best.closed}`, was = sum.get(key);
+      if (was) was.metres += a.len; else sum.set(key, { code: best.code, closed: best.closed, metres: a.len });
+    }
+  }
+  return [...sum.values()].sort((a, b) => b.metres - a.metres);
 }
