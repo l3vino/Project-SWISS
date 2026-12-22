@@ -36,7 +36,9 @@ export class RailProfiles {
     this.core = core;
     this.send = send;
     this.client = scheduler.client('rails', { weight: 1, pick: (cls) => this.#pick(cls) });
-    this.tiles = new Map();     // road tile key → { key, lines, lon, lat, lists (while read), sent, made, box }
+    // Road tile key → { key, lines, lon, lat, lists (while read), sent, made (per line its profile and its stretches, each
+    // { points, box }), box }.
+    this.tiles = new Map();
     this.current = null;        // the road tile being read
     this.eye = { lon: 0, lat: 0 };
     this.stats = { tiles: 0, sent: 0, lines: 0, readings: 0, ms: 0 };
@@ -51,12 +53,31 @@ export class RailProfiles {
    */
   formationAt(lon, lat) {
     let best = -Infinity;
-    const m = 111320 * Math.cos((lat * Math.PI) / 180), dLon = REACH / m, dLat = REACH / M_LAT;
+    this.#linesWithin(REACH, lon, lat, (z, d) => { best = Math.max(best, z - Math.max(0, d - LEVEL_HALF) * FILL_FALL); });
+    return best;
+  }
+
+  /**
+   * The level of the railway bed a point lies on (5.22a): the profile of the nearest line within LEVEL_HALF of it; NaN
+   * where none. A railway keeps that level whatever runs under it (no earth is laid over a tube there: fit.js fillOver).
+   */
+  bedAt(lon, lat) {
+    let bed = NaN, nearest = Infinity;
+    this.#linesWithin(LEVEL_HALF, lon, lat, (z, d) => { if (d < nearest) { nearest = d; bed = z; } });
+    return bed;
+  }
+
+  /* Each line's stretch within `reach` metres of a point, whose profile is made: `each`(its height where it is nearest,
+   * how far that is). */
+  #linesWithin(reach, lon, lat, each) {
+    const m = 111320 * Math.cos((lat * Math.PI) / 180), dLon = reach / m, dLat = reach / M_LAT;
+    const near = (b) => lon >= b[0] - dLon && lon <= b[2] + dLon && lat >= b[1] - dLat && lat <= b[3] + dLat;
     for (const t of this.tiles.values()) {
-      const b = t.box;
-      if (!t.made || lon < b[0] - dLon || lon > b[2] + dLon || lat < b[1] - dLat || lat > b[3] + dLat) continue;
+      if (!t.made || !near(t.box)) continue;
       for (const { prof, stretches } of t.made) {
-        for (const p of stretches) {
+        // (Each stretch by its own box first: a road tile by Zürich's station has 3,737 pieces of track.)
+        for (const { points: p, box } of stretches) {
+          if (!near(box)) continue;
           let d = Infinity, s = 0;
           for (let i = 0; i + 5 < p.length; i += 3) {
             const ax = (lon - p[i]) * m, ay = (lat - p[i + 1]) * M_LAT, ux = (p[i + 3] - p[i]) * m, uy = (p[i + 4] - p[i + 1]) * M_LAT;
@@ -64,13 +85,12 @@ export class RailProfiles {
             const e = Math.hypot(ax - ux * f, ay - uy * f);
             if (e < d) { d = e; s = p[i + 2] + (p[i + 5] - p[i + 2]) * f; }
           }
-          if (!(d <= REACH)) continue;
+          if (!(d <= reach)) continue;
           const z = heightAt(prof, s);
-          if (Number.isFinite(z)) best = Math.max(best, z - Math.max(0, d - LEVEL_HALF) * FILL_FALL);
+          if (Number.isFinite(z)) each(z, d);
         }
       }
     }
-    return best;
   }
 
   /** The road tiles whose profiles are made within REACH of a box [west, south, east, north] (degrees), as a key:
@@ -111,21 +131,26 @@ export class RailProfiles {
     const t = this.current;
     if (!t) return;
     t.lists ??= this.#readings(t);
+    // (Each reading's heights are taken as they come and its list let go, 5.22a: a station's tracks are more lists than
+    // are kept, and those dropped meanwhile were read again.)
     let waiting = false;
     for (const r of t.lists) {
-      r.g = this.ground.list(r.key, () => ({ lonlat: r.lonlat, most: RAIL_LEVEL }));
-      if (r.g.state === 'tiles') waiting = true;
+      if (r.heights !== undefined) continue;
+      const g = this.ground.list(r.key, () => ({ lonlat: r.lonlat, most: RAIL_LEVEL }));
+      r.tiles = g.tiles;
+      if (g.state === 'tiles') { waiting = true; continue; }
+      r.heights = g.state === 'done' ? g.heights : null;
+      this.ground.lists.delete(r.key);
     }
     if (waiting) return;
     const start = performance.now();
     const lines = this.#profiles(t);
-    for (const r of t.lists) this.ground.lists.delete(r.key);
     t.lists = null;
     t.sent = true;
     // (Kept with their lines for formationAt: the profiles themselves go to the render thread.)
     const byLine = new Map(t.lines.map((l) => [l.line, l.stretches]));
-    t.made = lines.map(([line, p]) => ({ prof: p.slice(), stretches: byLine.get(line) ?? [] }));
-    t.box = boxOf(t.lines);
+    t.made = lines.map(([line, p]) => ({ prof: p.slice(), stretches: (byLine.get(line) ?? []).map((points) => ({ points, box: boxOf([points]) })) }));
+    t.box = boxOf(t.lines.flatMap((l) => l.stretches));
     this.stats.sent++;
     this.stats.ms += performance.now() - start;
     this.send(t.key, lines, lines.map(([, p]) => p.buffer));
@@ -161,7 +186,8 @@ export class RailProfiles {
           if (at >= sEnd) break;
         }
         this.stats.readings += s.length;
-        lists.push({ key: `rail|${t.key}|${line}|${k}`, line, lonlat, s: Float64Array.from(s), g: null });
+        // (tiles: the terrain tiles it still waits for; heights: once they are in, null where the ground is not known.)
+        lists.push({ key: `rail|${t.key}|${line}|${k}`, line, lonlat, s: Float64Array.from(s), tiles: [], heights: undefined });
       });
     }
     this.stats.lines += t.lines.length;
@@ -172,7 +198,7 @@ export class RailProfiles {
   #profiles(t) {
     const byLine = new Map();
     for (const r of t.lists) {
-      const prof = r.g.state === 'done' ? this.#profile(r.s, r.g.heights) : null;
+      const prof = r.heights ? this.#profile(r.s, r.heights) : null;
       if (!prof?.length) continue;
       const parts = byLine.get(r.line) ?? [];
       parts.push(prof);
@@ -213,16 +239,16 @@ export class RailProfiles {
     const lists = this.current?.lists;
     if (!lists) return false;
     const now = performance.now();
-    for (const r of lists) {
-      if (r.g?.state !== 'tiles') continue;
-      for (const t of r.g.tiles) if (this.ground.ready(t, this.client, now)) { this.ground.run(t, this.client); return true; }
-    }
+    for (const r of lists) for (const t of r.tiles) if (this.ground.ready(t, this.client, now)) { this.ground.run(t, this.client); return true; }
     return false;
   }
 }
 
-/* A profile's ([s, z, …], a NaN height at a break) height `s` metres along its line; NaN off it or at a break. */
-function heightAt(prof, s) {
+/* A profile's ([s, z, …], a NaN height at a break) height so many metres along its line; NaN off it or at a break. (The
+ * metres rounded as the profile's are, 5.22a: at a stretch's very end, where a place beyond it is nearest, they lay a hair
+ * past the profile's in one of three, and a passage under a railway's bridge knew of no railway over it.) */
+function heightAt(prof, metres) {
+  const s = Math.fround(metres);
   if (!(prof.length >= 4) || s < prof[0] || s > prof[prof.length - 2]) return NaN;
   for (let k = 0; k + 3 < prof.length; k += 2) {
     if (s > prof[k + 2]) continue;
@@ -232,15 +258,13 @@ function heightAt(prof, s) {
   return NaN;
 }
 
-/* The box [west, south, east, north] (degrees) round a road tile's railway lines' stretches (lon, lat, s, …). */
-function boxOf(lines) {
+/* The box [west, south, east, north] (degrees) round railway lines' stretches (points: lon, lat, s, …). */
+function boxOf(stretches) {
   const box = [Infinity, Infinity, -Infinity, -Infinity];
-  for (const { stretches } of lines) {
-    for (const p of stretches) {
-      for (let i = 0; i + 1 < p.length; i += 3) {
-        box[0] = Math.min(box[0], p[i]); box[1] = Math.min(box[1], p[i + 1]);
-        box[2] = Math.max(box[2], p[i]); box[3] = Math.max(box[3], p[i + 1]);
-      }
+  for (const p of stretches) {
+    for (let i = 0; i + 1 < p.length; i += 3) {
+      box[0] = Math.min(box[0], p[i]); box[1] = Math.min(box[1], p[i + 1]);
+      box[2] = Math.max(box[2], p[i]); box[3] = Math.max(box[3], p[i + 1]);
     }
   }
   return box;

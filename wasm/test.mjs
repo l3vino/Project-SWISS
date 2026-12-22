@@ -1323,17 +1323,20 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   let hwm = 0; const codes = ren.map((x) => { const c = hwm - x; if (c === 0) hwm++; return c; });
   const nv = order.length, side = (pred) => order.map((k, i) => (pred(us[k], vs[k]) ? i : -1)).filter((i) => i >= 0);
   const edges4 = [side((u) => u === 0), side((u, v) => v === 0), side((u) => u === Qm), side((u, v) => v === Qm)];
-  const hill = new Uint8Array(88 + 4 + nv * 6 + 2 + 4 + codes.length * 2 + edges4.reduce((a, e) => a + 4 + e.length * 2, 0));
-  const hd = new DataView(hill.buffer);
-  hd.setFloat32(24, 1000, true); hd.setFloat32(28, 1000 + 0.3 * mLat, true);
-  let o = 88;
-  hd.setUint32(o, nv, true); o += 4;
-  for (const arr of [zz(order.map((k) => us[k])), zz(order.map((k) => vs[k])), zz(order.map((k) => hq[k]))]) for (const x of arr) { hd.setUint16(o, x, true); o += 2; }
-  if (o % 2) o++;
-  hd.setUint32(o, codes.length / 3, true); o += 4;
-  for (const c of codes) { hd.setUint16(o, c, true); o += 2; }
-  for (const e of edges4) { hd.setUint32(o, e.length, true); o += 4; for (const x of e) { hd.setUint16(o, x, true); o += 2; } }
-  const hillBytes = hill.subarray(0, o);
+  // The tile with these heights (0..Qm a grid point) between `low` and `high` metres.
+  const tileOf = (heights, low, high) => {
+    const bytes = new Uint8Array(88 + 4 + nv * 6 + 2 + 4 + codes.length * 2 + edges4.reduce((a, e) => a + 4 + e.length * 2, 0)), d = new DataView(bytes.buffer);
+    d.setFloat32(24, low, true); d.setFloat32(28, high, true);
+    let o = 88;
+    d.setUint32(o, nv, true); o += 4;
+    for (const arr of [zz(order.map((k) => us[k])), zz(order.map((k) => vs[k])), zz(order.map((k) => heights[k]))]) for (const x of arr) { d.setUint16(o, x, true); o += 2; }
+    if (o % 2) o++;
+    d.setUint32(o, codes.length / 3, true); o += 4;
+    for (const c of codes) { d.setUint16(o, c, true); o += 2; }
+    for (const e of edges4) { d.setUint32(o, e.length, true); o += 4; for (const x of e) { d.setUint16(o, x, true); o += 2; } }
+    return bytes.subarray(0, o);
+  };
+  const hillBytes = tileOf(hq, 1000, 1000 + 0.3 * mLat);
   const road = new Float32Array([-1000, 0.45 * Qm, Qm + 1000, 0.55 * Qm, 0, mLon * 1.06, 3.0, 0.12, 40, 0]);
   const before = shapeOf(hillBytes.slice(), hrect, null), after = shapeOf(hillBytes.slice(), hrect, road);
   // Across the road (square to it) 2.4 m either side of its middle, along all of it.
@@ -1425,6 +1428,22 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   const squareEnd = intoHill(-1.25), roundEnd = intoHill(-1), atMouth = heightAt(squareEnd, Qm / 2, north(-0.1)) - mouthAt;
   const mouthLine = `a road up it into a tunnel 1 m under the ground ${atMouth.toFixed(2)} m off its floor at the mouth, the hillside behind that dug ${dugBy(squareEnd).toFixed(2)} m (${dugBy(roundEnd).toFixed(2)} m with a round end)`;
   if (!(squareEnd.status === 0 && Math.abs(atMouth) < 0.1 && dugBy(squareEnd) < 0.01 && dugBy(roundEnd) > 0.5)) problems.push(mouthLine);
+  // (a4e) Along a tile's edge (5.22a). A road crossing it pinned 2 m under its own height there: held to the pin on the
+  // edge too (up to 5.22a the floors' rule undid every pin that lowers a road). And earth over a tube beside the edge of
+  // a smaller tile, 4 m of it from the foot of a cliff 5 m high, at the height of the ground over the cliff: nothing
+  // stands over that ground (its height fitted to the cliff along the edge, it climbed on past its end, 2 m and more).
+  const crossing = new Float32Array([-1000, Qm / 2, Qm / 2, Qm / 2, 0, (0.5 + 1000 / Qm) * mLon, 3, 0.12, 40, 0]), sEdge = (1000 / Qm) * mLon;
+  const loweredTo = heightAt(before, 0, Qm / 2) - 2;
+  const lowEdge = heightAt(shapeOf(hillBytes.slice(), hrect, new Float32Array([...crossing, 0, Qm / 2, 0, Qm / 2, sEdge, loweredTo, 1, 0, -1, 0])), 0, Qm / 2) - loweredTo;
+  const small = { west: hw, south: hs, east: hw + size / 4, north: hs + size / 4 }, unitsE = (4 * Qm) / mLon, unitsN = (4 * Qm) / mLat;   // units a metre
+  const cliff = tileOf(vs.map((v) => Math.round(Qm * Math.max(0, Math.min(1, ((v / Qm - 0.5) * (N - 1)) / 2)))), 1000, 1005);
+  const earthAt = [0, 2, 4].map((m) => Qm / 2 + (m - 1) * unitsN), u0 = 0.5 * unitsE;
+  const byCliff = shapeOf(cliff.slice(), small, new Float32Array([u0, earthAt[0], u0, earthAt[1], 0, 2, 3, 1, 1, 9, u0, earthAt[1], u0, earthAt[2], 2, 4, 3, 1, 1, 9,
+    ...earthAt.flatMap((v, k) => [u0, v, u0, v, 2 * k, 1005, k ? 3 : 2, 0, -1, 9])]));
+  let pastCliff = -Infinity;
+  for (let m = 0; m < 16; m += 0.25) for (const x of [0, u0, 4 * u0]) pastCliff = Math.max(pastCliff, heightAt(byCliff, x, earthAt[0] + m * unitsN) - 1005);
+  const edgePinLine = `on a tile's edge a pin 2 m under the road held to ${lowEdge.toFixed(3)} m, earth into a cliff beside it ${pastCliff.toFixed(2)} m over the ground there at most`;
+  if (!(Math.abs(lowEdge) < 0.02 && pastCliff < 0.05)) problems.push(edgePinLine);
   if (after.status !== 0) problems.push(`hillside status ${after.status}`);
   if (!(worstTilt < 0.01)) problems.push(`the road on the hillside tilts ${(worstTilt * 100).toFixed(1)}% across`);
   if (!(worstAlong < 0.5)) problems.push(`the road's middle moved ${worstAlong.toFixed(2)} m`);
@@ -1847,7 +1866,7 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   if (drawn.triangles !== g1.tc) problems.push(`physics stands on ${g1.tc} triangles, ${drawn.triangles} are drawn`);
   console.log(`terrain under roads: a 30% hillside's road ${(worstTilt * 100).toFixed(2)}% across (its middle within ${worstAlong.toFixed(2)} m), ` +
     `closed ${hillOpen.open ? `but for ${hillOpen.open} edges with corners on them (≤ ${hillOpen.step.toFixed(3)} m)` : 'everywhere'}, ` +
-    `${cutMarks} vertices marked cut and ${fillMarks} fill; a pin 2 m up held to ${atPin.toFixed(3)} m, ${halfWay.toFixed(2)} m 16 m on, ${farOff.toFixed(3)} m 45 m on; a portal 7 m under it held to ${atPortal.toFixed(3)} m, a deck as low left alone (${deckLeft.toFixed(3)} m); ${floorLine}; ${earthLine}; ${mouthLine}; ` +
+    `${cutMarks} vertices marked cut and ${fillMarks} fill; a pin 2 m up held to ${atPin.toFixed(3)} m, ${halfWay.toFixed(2)} m 16 m on, ${farOff.toFixed(3)} m 45 m on; a portal 7 m under it held to ${atPortal.toFixed(3)} m, a deck as low left alone (${deckLeft.toFixed(3)} m); ${floorLine}; ${earthLine}; ${mouthLine}; ${edgePinLine}; ` +
     `Göschenen ${out.count} pieces (${drawn.used} cut in), ` +
     `triangles ${g0.tc} → ${g1.tc}, ${steep} pieces over 10% across before, at most ${(worstAfter * 100).toFixed(1)}% after, closed ` +
     `${gOpen.open ? `but for ${gOpen.open} edges with corners on them (≤ ${gOpen.step.toFixed(3)} m)` : 'everywhere'}; ` +
@@ -2347,12 +2366,13 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
     return { family, kind, length: L, points: pts, tracks: 1,
       ends: [{ type: TUBE_END.PORTAL, lon: 8.6, lat: 46.5, dirX: -1, dirY: 0 }, { type: far, lon: 8.6 + L / M, lat: 46.5, dirX: 1, dirY: 0 }] };
   };
-  const fitOn = (tube, ground, short = true, floorAt = () => 500, overs = null, bareGround = null) => {
+  const fitOn = (tube, ground, short = true, floorAt = () => 500, overs = null, bareGround = null, bedsAt = null) => {
     const kind = kinds.find((k) => k?.id === tube.kind), sec = sectionFor(tube, kind, null);
     const pts = fitPoints(tube, short, sec, overs), heights = new Float64Array(pts.lonlat.length / 2);
     const at = (fn) => Float64Array.from(heights, (_, i) => 500 + fn((pts.lonlat[2 * i] - 8.6) * M, (pts.lonlat[2 * i + 1] - 46.5) * 111132));
     heights.set(at(ground));
-    return fitTube({ tube, floorAt, section: sec, clearance: clearanceFor(tube, kind), kind, short, pts, heights, bare: bareGround ? at(bareGround) : null });
+    return fitTube({ tube, floorAt, section: sec, clearance: clearanceFor(tube, kind), kind, short, pts, heights, bare: bareGround ? at(bareGround) : null,
+      beds: bedsAt ? Float64Array.from(pts.ks, (k) => 500 + bedsAt(tube.points[k * 5 + 2])) : null });
   };
   // The underpass's roof as thin as the 5 m of ground over it leaves room for (0.4 m: its top 0.2 m under the road over
   // it); from its portals as mapped (5.18u: up to 5.18t it started 2 m in, where the embankment rising from its toes
@@ -2449,9 +2469,17 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   // under its embankment from its mapped ends; on the bare ground alone, not built.
   const { RailProfiles } = await import('../js/engine/tunnels/rail-profiles.js');
   const rails = new RailProfiles({ scheduler: { client: () => ({}) }, ground: null, core: null, send: () => {} });
-  const xr = 8.6 + 20 / M, railStretch = Float64Array.of(xr, 46.5 - 100 / 111132, 0, xr, 46.5 + 100 / 111132, 200);
-  rails.tiles.set('t', { key: 't', lines: [{ line: 1, stretches: [railStretch] }], sent: true,
-    made: [{ prof: Float32Array.of(0, 505.8, 200, 505.8), stretches: [railStretch] }], box: [xr, 46.5 - 100 / 111132, xr, 46.5 + 100 / 111132] });
+  const xr = 8.6 + 20 / M;
+  // (A road tile's railway lines with their profiles made, each a straight stretch north [metres east, its length, its level].)
+  const railTile = (...tracks) => {
+    const made = tracks.map(([east, long, level]) => {
+      const lon = 8.6 + east / M, [from, to] = [46.5 - 100 / 111132, 46.5 + (long - 100) / 111132];
+      return { prof: Float32Array.of(0, level, long, level), stretches: [{ points: Float64Array.of(lon, from, 0, lon, to, long), box: [lon, from, lon, to] }] };
+    });
+    const boxes = made.map((m) => m.stretches[0].box), of = (i, pick) => pick(...boxes.map((b) => b[i]));
+    return { key: 't', lines: [], sent: true, made, box: [of(0, Math.min), of(1, Math.min), of(2, Math.max), of(3, Math.max)] };
+  };
+  rails.tiles.set('t', railTile([20, 200, 505.8]));
   const onLine = rails.formationAt(xr, 46.5), off6 = rails.formationAt(xr + 6 / M, 46.5), off30 = rails.formationAt(xr + 30 / M, 46.5);
   const roadUnder = straight(40, 'minor'), underKind = kinds.find((k) => k?.id === 'minor'), underSec = sectionFor(roadUnder, underKind, null);
   const fitUnderRails = (shaped) => {
@@ -2464,6 +2492,14 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
     `${railFit.section ? `a ${railFit.section.height.toFixed(1)} m box under ${railFit.cover.toFixed(2)} m, from ${railFit.ends[0].collar.toFixed(1)} and ${railFit.ends[1].collar.toFixed(1)} m out of its portals` : 'not built'} (on the bare ground ${bareFit.section ? 'built' : 'not built'})`;
   if (!(Math.abs(onLine - 505.8) < 1e-3 && Math.abs(off6 - (505.8 - 2.2 / 1.5)) < 1e-3 && off30 === -Infinity && !bareFit.section &&
         railFit.section && !railFit.section.arch && railFit.cover > 4.5 && railFit.ends[0].collar === 0 && railFit.ends[1].collar === 0)) problems.push(underLine);
+  // (5.22a) The bed a place lies on (bedAt: a passage under it is no higher than up to that, no earth filled in over it): the
+  // nearest track's within its level width: of two 4.5 m apart, at 505 and 506 m, 1 m left of the first, 1, 3, 4.5 and 12 m
+  // right of it; and 2 m past the end of a stretch 200.7 m long (whose metres rounded end short of that).
+  const yard = new RailProfiles({ scheduler: { client: () => ({}) }, ground: null, core: null, send: () => {} });
+  yard.tiles.set('t', railTile([0, 200.7, 505], [4.5, 200.7, 506]));
+  const bedsAt = [-1, 1, 3, 4.5, 12].map((east) => yard.bedAt(8.6 + east / M, 46.5)), pastEnd = yard.bedAt(8.6, 46.5 + 102.7 / 111132);
+  const yardLine = `the beds of two tracks beside each other: ${bedsAt.join(' ')}, past their end ${pastEnd}`;
+  if (bedsAt.join() !== '505,505,506,506,NaN' || pastEnd !== 505) problems.push(yardLine);
   // (5.18n) A road crossing square over a 40 m road tunnel's east end, its line 2 m inside the end (3 m either side
   // held level: 1 m of it out past the portal), on ground 6 m over the floor: the tube runs on 1.5 m out under it (to
   // half a metre past its level width), and it is held as high as the ground the tube was fitted under (its roof and
@@ -2523,9 +2559,43 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   if (!(fl0 && fl1 && fl0.mouth && fl1.mouth && fillDs.length === 11 && Math.abs(fillDs[0]) < 1e-6 && Math.abs(fillDs[10] - 20) < 1e-6 &&
         fillZs.every((z) => Math.abs(z - fillTop) < 0.01) && !keptFit.ends[0].fill && !keptFit.ends[1].fill && nearFit.section && !nearFit.ends[0].fill && !nearFit.ends[1].fill &&
         FP.length === 11 * 7 && FL.length === 10 * 10 && Math.abs(FL[6] - (sideC + 0.3)) < 1e-3 && FP[6] === 2 && FP[13] === 3)) problems.push(fillLine);
+  // (5.22a) Bare ground rising 1 in 4 along it from its floor: filled in from the mouth until the ground covers the vault
+  // (it stopped 1 m short of the height it lays it at, the vault still standing out of the ground past that).
+  const rising = (x) => Math.max(0, x / 4), risingFit = fitOn(crossTube, () => 6, true, () => 500, null, rising);
+  const fromMouth = risingFit.ends[0].fill?.[0].points ?? [], other = risingFit.ends[1].fill?.at(-1).points ?? [];
+  const fillEnd = other.length ? 40 - Math.min(...other.filter((_, i) => i % 5 === 3)) : fromMouth.at(-2);
+  const overVault = fw ? rising(fillEnd) - fw.crown : NaN;
+  const risingLine = `with the ground rising 1 in 4 from its floor: from its mouth to ${fillEnd?.toFixed(1)} m in, where the ground lies ${overVault.toFixed(2)} m over its vault`;
+  if (!(risingFit.ends[0].fill?.[0].mouth && overVault >= 0 && overVault < 0.6)) problems.push(risingLine);
+  // (A tube with one portal, its other end opening into another: filled in over the whole of it, not its half alone.)
+  const oneFit = fitOn(straight(13, 'minor', 1, TUBE_END.JOIN), () => 6, true, () => 500, null, () => 0);
+  const oneEnd = oneFit.ends[0].fill?.at(-1).points.at(-2), oneLine = `over a 13 m one with one portal as far as ${oneEnd?.toFixed(1)} m in`;
+  if (!(oneEnd > 12.9)) problems.push(oneLine);
+  // Only its ends on open ground, as at any mouth: no earth (laid there it hid the ring of a passage's mouth by Bellinzona,
+  // and stood as a lid over a railway tunnel's). One place 2 m low in the middle: earth from where the ground covers the
+  // vault before it to where it does after. The ground not known from 10 to 30 m in: earth as far as it is known, no further.
+  const earthOf = (bare) => fitOn(crossTube, () => 6, true, () => 500, null, bare).ends
+    .flatMap((f, e) => (f.fill ?? []).map((l) => [l.points[3], l.points.at(-2)].map((d) => (e ? 40 - d : d)).sort((a, b) => a - b))).sort((a, b) => a[0] - b[0]);
+  const mouths = earthOf((x) => (x > 1 && x < 39 ? 6 : 0)), dent = earthOf((x) => (Math.abs(x - 14) < 1 ? 4 : 6)), gap = earthOf((x) => (x > 9 && x < 31 ? NaN : 0));
+  const spans = (list) => list.map((q) => q.map((s) => s.toFixed(0)).join('..')).join(', ') || 'none';
+  const earthLine = `its mouths alone in the open ${spans(mouths)}, one place 2 m low 14 m in ${spans(dent)}, not known from 10 m to 30 m ${spans(gap)}`;
+  if (!(!mouths.length && spans(dent) === '12..16' && spans(gap) === '0..8, 32..40')) problems.push(earthLine);
+  // (5.22a) A passage falling 18% from level ground under tracks from 24 m in on, their bed 0.3 m under it: a box low
+  // enough to pass under the first of them, roof and all, its floor straight; without them the whole vault, which stood
+  // out of their bed there, and no earth is laid over tracks.
+  const falls = (s) => 500 - 0.18 * s, beds = (s) => (s >= 24 && s <= 60 ? -0.3 : NaN), dives = straight(100, 'minor');
+  const tracked = fitOn(dives, () => 0, true, falls, null, null, beds), bareOne = fitOn(dives, () => 0, true, falls);
+  let underBeds = Infinity;
+  if (tracked.section) for (let s = 24; s <= 60; s += 2) underBeds = Math.min(underBeds, 500 + beds(s) - tracked.floorAt(s) - tracked.section.height);
+  // Its first track 16 m in, 2.58 m over its floor there: 8 cm more than its least box, no roof's room over that: that box.
+  const closer = fitOn(dives, () => 0, true, falls, null, null, (s) => (s >= 16 && s <= 60 ? -0.3 : NaN));
+  const bedLine = `a passage falling 18% under tracks 24 m in: ${tracked.section?.height.toFixed(2)} m high (${bareOne.section?.height.toFixed(2)} without them), ` +
+    `its ceiling ${underBeds.toFixed(2)} m under their bed at the least; 16 m in: ${closer.section?.height.toFixed(2)} m`;
+  if (!(tracked.section && !tracked.section.arch && tracked.section.height >= 2.5 && underBeds >= 0.6 - 1e-6 && underBeds < 0.7 &&
+        bareOne.section?.height > 6 && Math.abs(tracked.floorAt(24) - falls(24)) < 0.01 && Math.abs(closer.section?.height - 2.5) < 1e-6)) problems.push(bedLine);
   // 3 m of ground over a 60 m one: the least box of its kind (2.5 m inside, 0.25 m of roof and 0.2 m of soil over it:
   // 5.17h; 5.17f and g found no ground over their 2.8 m one and dug an open cutting the whole way). 2.7 m: no tube at
-  // all, the way runs in the open (tunnels.js openWays).
+  // all, the ground stays whole there.
   const flat = fitOn(straight(60, 'minor'), () => 3, true);
   if (!flat.section || Math.abs(flat.section.height - 2.5) > 1e-6 || flat.ends[0].collar !== 0 || flat.ends[1].collar !== 0 || Math.abs(flat.collarWidth - 0.25) > 1e-6)
     problems.push(`3 m of ground over a 60 m road: ${JSON.stringify(flat.section && { height: flat.section.height, collars: flat.ends.map((f) => f.collar), collarWidth: flat.collarWidth })} (a 2.5 m box from its portals expected)`);
@@ -2568,13 +2638,13 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   const fitLine = `fit: underpass a ${under.section?.height.toFixed(1)} m box from its portals (run on ${u0?.collar} m; ${pastFit.ends[0].collar} m with a second line out 0.15 m past its portal), its roof ${under.collarWidth?.toFixed(2)} m thick; ` +
     `no room: ${none.section ? 'built' : 'not built'}; hillside face ${h0?.face} m in; ${entranceLine}; ${frontLine}; ${waysLine}; a portal mapped 3 m inside the hill runs on ${inside.ends[0].collar} m out, one at the back of a cut ${cut.ends[0].collar} m; 3 m of ground over a 60 m one: ${flat.section ? `a ${flat.section.height.toFixed(1)} m box` : 'not built'}, 2.7 m: ${low.section ? 'built' : 'not built'}, a path under 2.6 m: ${pathUnder.section ? `a ${pathUnder.section.height.toFixed(1)} m box` : 'not built'}; ` +
     `under a valley the floor dips ${dip.floor.dipped.toFixed(1)} m (vault ≥ ${worstCover.toFixed(2)} m under the ground, ≤ ${(worstGrade * 100).toFixed(2)}%); ` +
-    `to a dead end under a town ${(500 - stEnd).toFixed(1)} m down; ${underLine}; ${crossLine}; ${fillLine}`;
+    `to a dead end under a town ${(500 - stEnd).toFixed(1)} m down; ${underLine}; ${crossLine}; ${fillLine}; ${risingLine}; ${oneLine}; ${earthLine}; ${bedLine}`;
   console.log(`tunnels: stand-in ${rail.length} railway tube, ${t0?.tracks} tracks, ${t0?.length.toFixed(0)} m, ends ${t0?.ends.map((e) => e.type).join('/')}; ` +
     `Göschenen ${gRuns.length} runs → ${gTubes.length} tubes; ${impliedLine}; ${meshLine}; ${fitLine} — ${problems.length ? `WRONG: ${problems.join('; ')}` : 'as built'}`);
   if (problems.length) process.exitCode = 1;
 }
 
-/* ---- 24. tubes running into each other (engine/tunnels/cuts.js boreMeets, meetsInFrame; shaders/bore.wgsl cutAt,
+/* ---- 24. tubes running into each other (engine/tunnels/cuts.js boreMeets, meetsInFrame; shaders/cut.wgsl cutAt,
  * tunnel.wgsl inMeets; 5.17m): a main tube 400 m north, a branch leaving it at 30° west from its middle (its JOIN end
  * on the main's line), a second tube 40 m east of the main, two tubes side by side 6 m apart that overlap, and a
  * branch 6 m over the floor of the tube it opens into. Only those running into each other meet; each mesh leaves out
@@ -2582,7 +2652,8 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
  * the main, one floor where two lie at one height; the main's far wall, anything of the tube 40 m off, and the vault
  * under the higher branch's floor (no slit between them) stay. */
 {
-  const { boreCut, boreMeets, meetsInFrame, CUT_FLOATS } = await import('../js/engine/tunnels/cuts.js');
+  const { boreCut, boreMeets, meetsInFrame, CUT_FLOATS, CUT_DOUBLES } = await import('../js/engine/tunnels/cuts.js');
+  const { cutAt } = await import('../tools/cut-at.mjs');
   const { POINT_DOUBLES, MESH_END } = await import('../js/engine/tunnels/mesh.js');
   const { enuBasis } = await import('../js/core/math.js');
   const problems = [];
@@ -2596,9 +2667,7 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
       p[o] = LON + (x0 + s * Math.sin(heading)) / mx; p[o + 1] = LAT + (y0 + s * Math.cos(heading)) / my; p[o + 2] = floor;
       p[o + 3] = s; p[o + 7] = 0; p[o + 8] = 1;
     }
-    const ends = [{ type: endTypes[0], dirX: -Math.sin(heading), dirY: -Math.cos(heading), collar: 0, rise: 0 },
-      { type: endTypes[1], dirX: Math.sin(heading), dirY: Math.cos(heading), collar: 0, rise: 0 }];
-    return boreCut({ points: p, count: n }, section, ends);
+    return boreCut({ points: p, count: n }, section, endTypes.map((type) => ({ type, collar: 0, rise: 0 })));
   };
   const P = MESH_END.PORTAL, J = MESH_END.JOIN;
   const main = tube(0, 0, 0, 400, 500, [P, P]);
@@ -2624,33 +2693,21 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   if (!mainsOf.includes('branch→main') || !mainsOf.includes('branchW→mainW') || mainsOf.some((q) => q.startsWith('main→') || q.startsWith('mainW→'))) {
     problems.push(`which tubes the branches open into: ${mainsOf.join(', ') || 'none'}`);
   }
-  // bore.wgsl cutAt and tunnel.wgsl inMeets, as the shaders have them, over a slot's pieces in its frame: a point
-  // (x, y, z) `own` metres over its own tube's floor (a floor's own pixel when onFloor, a walkway's top when flat).
-  const cutAt = (d, k, x, y, z, grow, fit = 1, solid = false) => {
-    const ax = d[k], ay = d[k + 1], az = d[k + 2], hA = d[k + 3], bx = d[k + 4], by = d[k + 5], bz = d[k + 6], hB = d[k + 7];
-    const len = Math.hypot(bx - ax, by - ay);
-    if (len < 1e-3) return null;
-    const dx = (bx - ax) / len, dy = (by - ay) / len, along = (x - ax) * dx + (y - ay) * dy;
-    const before = d[k + 8] < 0 ? 0 : 0.25, past = d[k + 12] < 0 ? 0 : 0.25;
-    if (along < -before || along > len + past) return null;
-    const t = Math.min(1, Math.max(0, along / len)), h = z - (az + (bz - az) * t);
-    const across = Math.abs((x - ax) * dy - (y - ay) * dx);
-    const o = [0, 1, 2, 3].map((q) => (q === 0 ? Math.abs(d[k + 8]) + (Math.abs(d[k + 12]) - Math.abs(d[k + 8])) * t : d[k + 8 + q] + (d[k + 12 + q] - d[k + 8 + q]) * t));
-    const lift = h - (across > d[k + 16] + (d[k + 17] - d[k + 16]) * t + grow ? d[k + 18] : 0);
-    if (h <= o[0] + grow && across <= hA + (hB - hA) * t + grow) return [lift, true];
-    const lowR = d[k + 19] < 0 ? -1 - d[k + 19] : d[k + 19];
-    if ((h <= o[0] && !(solid && lowR > 0)) || o[2] <= 0) return [lift, false];
-    const lower = h < o[1] && lowR > 0 ? lowR : o[3];
-    const ex = across / Math.max(o[2] * fit + grow, 0.01), ey = (h - o[1]) / Math.max(lower * fit + grow, 0.01);
-    return [lift, ex * ex + ey * ey <= 1];
-  };
-  const inMeets = (d, [x, y, z], own, onFloor, flat = false) => {
+  // tunnel.wgsl inMeets, as the shader has it, over a slot's pieces in its frame: a point (x, y, z) `own` metres over its
+  // own tube's floor (a floor's own pixel when onFloor, a walkway's top when flat).
+  const constOf = (file, name) => Number(new RegExp(`const ${name}\\b[^=]*= ([\\d.]+)`).exec(fs.readFileSync(new URL(`../js/engine/${file}`, import.meta.url), 'utf8'))?.[1]);
+  const [MEET_IN, MEET_FIT] = ['MEET_IN', 'MEET_FIT'].map((name) => constOf('shaders/tunnel.wgsl', name)), wallIn = { grow: -MEET_IN, fit: MEET_FIT };
+  // (5.22a) What is left out must lie within the other as its mesh has it, or one sees out between the two: further in
+  // than a piece may lie off its mesh. And no more than a hand's width stands past the other: half a metre of it showed.
+  const off = constOf('tunnels/cuts.js', 'MERGE_OFF');
+  if (!(MEET_IN >= 1.5 * off && MEET_IN <= 0.15)) problems.push(`the walls of tubes that meet overlap ${MEET_IN} m, their pieces up to ${off} m off`);
+  const inMeets = (d, p, own, onFloor, flat = false) => {
     if (onFloor) return false;
-    for (let k = 0; k < d.length; k += CUT_FLOATS) {
-      const r = cutAt(d, k, x, y, z, -0.1, 0.99);
-      if (!r || !r[1]) continue;
-      const under = flat ? -0.05 : Math.abs(own - r[0]) <= 0.05 ? 0.08 : -0.02;
-      if (r[0] >= -under) return true;
+    for (let k = 0; k * CUT_FLOATS < d.length; k++) {
+      const r = cutAt(d, k, p, wallIn);
+      if (!r?.in) continue;
+      const under = flat ? -0.05 : Math.abs(own - r.over) <= 0.05 ? 0.08 : -0.02;
+      if (r.over >= -under) return true;
     }
     return false;
   };
@@ -2659,6 +2716,8 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   const e = new Float64Array(3), nn = new Float64Array(3), u = new Float64Array(3);
   enuBasis(LON, LAT, e, nn, u);
   const frame = { origin: geodeticToEcef(LON, LAT, 0), east: e, north: nn, up: u };
+  // East, north and up at a place.
+  const e0 = (lon, lat) => { const a = [new Float64Array(3), new Float64Array(3), new Float64Array(3)]; enuBasis(lon, lat, ...a); return a; };
   const slot = (i) => Float32Array.from(meetsInFrame(cuts, meets[i], frame));
   const at = (east, north, h) => {
     const lon = LON + east / mx, lat = LAT + north / my, c = geodeticToEcef(lon, lat, h), o = frame.origin;
@@ -2719,20 +2778,32 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   {
     const { circle, outlineAt } = await import('../js/engine/tunnels/sections.js');
     const cs = circle({ diameter: 7.8, floor: 2.9, walkway: 1.1, kerb: 0.45 }), o = outlineAt(cs, 2);
-    const piece = [0, 0, 0, o.half, 0, 10, 0, o.half, o.top, o.archY, o.archA, o.archH, o.top, o.archY, o.archA, o.archH, o.inner, o.inner, o.kerb, o.lowR];
-    const r = cutAt(piece, 0, 7, 5, o.archY - 1.6, -0.1, 0.99), r0 = cutAt([...piece.slice(0, 19), 0], 0, 7, 5, o.archY - 1.6, -0.1, 0.99);
-    if (!(o.lowR > 3.8) || r[1] || !r0[1]) problems.push(`a wide bored tube's lower half: lowR ${o.lowR}, inside ${r[1]} (stretched ${r0[1]})`);
+    const pieceOf = (q, kerb = q.kerb, lowR = q.lowR) => [0, 0, 0, q.half, 0, 10, 0, q.half, q.top, q.archY, q.archA, q.archH, q.top, q.archY, q.archA, q.archH,
+      q.inner, q.inner, kerb, lowR, 0, 0, 0, 0];
+    const room = wallIn, ground = { grow: 0.02, solid: true };
+    const r = cutAt(pieceOf(o), 0, [7, 5, o.archY - 1.6], room), r0 = cutAt(pieceOf(o, o.kerb, 0), 0, [7, 5, o.archY - 1.6], room);
+    if (!(o.lowR > 3.8) || r.in || !r0.in) problems.push(`a wide bored tube's lower half: lowR ${o.lowR}, inside ${r.in} (stretched ${r0.in})`);
     // Its walkways (5.18m): under their top beside the floor, within for the ground (terrain.wgsl inBore, solid: it
     // showed through them by the Ceneri base tunnel's mouth), not for a room (the meets); outside its circle neither.
-    const one = outlineAt(cs, 1), p1 = [0, 0, 0, one.half, 0, 10, 0, one.half, one.top, one.archY, one.archA, one.archH, one.top, one.archY, one.archA, one.archH, one.inner, one.inner, 0, one.lowR];
-    const walk = cutAt(p1, 0, 2.7, 5, 0.2, 0.02, 1, true), room = cutAt(p1, 0, 2.7, 5, 0.2, -0.1, 0.99), past = cutAt(p1, 0, 3.3, 5, 0.2, 0.02, 1, true);
-    if (!walk[1] || room[1] || past[1]) problems.push(`a bored tube's walkways: ground cut ${walk[1]}, room ${room[1]}, outside its circle ${past[1]}`);
+    const one = outlineAt(cs, 1), p1 = pieceOf(one, 0);
+    const walk = cutAt(p1, 0, [2.7, 5, 0.2], ground), inRoom = cutAt(p1, 0, [2.7, 5, 0.2], room), past = cutAt(p1, 0, [3.3, 5, 0.2], ground);
+    if (!walk.in || inRoom.in || past.in) problems.push(`a bored tube's walkways: ground cut ${walk.in}, room ${inRoom.in}, outside its circle ${past.in}`);
     // (5.18m) A branch's cap (tunnel.c MAT_CAP) goes wherever it lies in this room (tunnel.wgsl fsMeet: grow 0), a wall
-    // only from MEET_IN (0.5 m) in: 0.2 m under its vault (the Ceneri junction's branches' crowns stand 0.12 m under
-    // their caverns' vaults: their caps' tops stayed, a band across the top of the way into the cavern).
-    const vaultTop = one.archY + one.archH * 0.99;
-    const capIn = cutAt(p1, 0, 0, 5, vaultTop - 0.2, 0, 0.99), wallIn = cutAt(p1, 0, 0, 5, vaultTop - 0.2, -0.5, 0.99);
-    if (!capIn[1] || wallIn[1]) problems.push(`0.2 m under a vault: a cap left out ${capIn[1]}, a wall left out ${wallIn[1]}`);
+    // only from MEET_IN in: half that under its vault (the Ceneri junction's branches' crowns stand 0.12 m under their
+    // caverns' vaults: their caps' tops stayed, a band across the top of the way into the cavern).
+    const under = [0, 5, one.archY + one.archH * MEET_FIT - MEET_IN / 2], capOut = cutAt(p1, 0, under, { fit: MEET_FIT }), wallOut = cutAt(p1, 0, under, wallIn);
+    if (!capOut.in || wallOut.in) problems.push(`${MEET_IN / 2} m under a vault: a cap left out ${capOut.in}, a wall left out ${wallOut.in}`);
+    // (5.22a) What of a stair's walls and ceiling stands in the passage it meets goes at every height, from MEET_IN in: in
+    // a vaulted one (its arch from 3 m up) over the floor up to near its vault, in a box up to its ceiling (a band half a
+    // metre high under the arch's foot, or under the ceiling, was left hanging across the passage).
+    const { box: boxOf, horseshoe } = await import('../js/engine/tunnels/sections.js');
+    const leftAt = (q, across, top) => {
+      const d = pieceOf(outlineAt(q, 1)), left = [];
+      for (let h = 0.05; h < top; h += 0.05) if (!cutAt(d, 0, [across, 5, h], wallIn).in) left.push(Math.round(h * 100) / 100);
+      return left;
+    };
+    const hanging = [...leftAt(horseshoe({ width: 6, height: 5.5, spring: 3 }), 1, 4.6), ...leftAt(boxOf({ width: 3, height: 2.6 }), 0.5, 2.5)];
+    if (hanging.length) problems.push(`left hanging across a passage at ${hanging[0]} to ${hanging.at(-1)} m`);
   }
   // A branch leaving a railway's bore at 5° (groups.js): beside it for its first 230 m (one bore, as wide as both),
   // then a bore of its own from where it leaves. Its open end (JOIN) inside the room it opens into: its line there
@@ -2881,7 +2952,7 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   const clipAt = grid ? [overGround(grid, 4, 0, 2.5), overGround(grid, 4, 0, 2.7), overGround(grid, 4, 2, 3.1), overGround(grid, 4, 2, 3.3), overGround(grid, 20, 0, 6)] : [];
   // (5.18v) Its lining's end (ringMesh): round its walls and roof, its end face on the slice (5.18x9: the roof's east
   // corner 9.2 m in, its west one 12.8 m in, its east foot at the mouth), its outer side in to where the ground is 0.3 m
-  // over that (0.4 m out, its corner mitred: the east corner's 11.36 m in); every face turned towards its
+  // over that (0.4 m out, its corner mitred: the east corner's 11.36 m in, and on to the next row of corners, 12 m); every face turned towards its
   // normal, out of the tube (and up). (5.18v's fix) Its points 25 cm apart round its 19 m (walls, roof and feet: at the
   // profile's own 4 points it ran straight between them while the cut curved), each inner one on the cut, within 2 cm;
   // its feet run on down to 0.5 m under the floor, and the floor's end goes down as far across the mouth. (5.18v's second
@@ -3109,7 +3180,7 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   if (!(grid && grid.rows === 37 && grid.d0 === -0.5 && Math.abs(lastIn - 17.5) < 1e-9 && grid.cols === 11 && Math.abs(grid.cStep - 0.7) < 1e-9 &&
         Math.abs(grid.ground[0] - (-0.25 - 0.3 * 3.5)) < 0.01 && grid.slice && Math.abs(grid.slice.beta - 2) < 1e-9 && Math.abs(grid.slice.gamma + 0.6) < 1e-6 && Math.abs(grid.slice.a + 1) < 1e-4 &&
         Math.abs(grid.values[0] + 0.9) < 1e-4 && clipAt.join() === 'false,true,false,true,false' &&
-        ringTris > 0 && ringMat && ring.facing === ringTris && Math.abs(cornerE - 9.2) < 0.01 && Math.abs(cornerW - 12.8) < 0.01 && Math.abs(outerE - 11.36) < 0.1 &&
+        ringTris > 0 && ringMat && ring.facing === ringTris && Math.abs(cornerE - 9.2) < 0.01 && Math.abs(cornerW - 12.8) < 0.01 && near(outerE, 12) &&
         inner >= 60 && offCut === 0 && Math.abs(footE + 0.5) < 1e-3 && Math.abs(footW + 0.5) < 1e-3 && floorEnd &&
         roofAt(3) === 1 && Math.abs(pushAt(3) + 0.1) < 1e-4 && roofAt(2.5) === 0 && roofAt(0.5) === 0 && pushAt(0.5) >= 0.5 - 1e-6 &&
         wavyGrid && wavyRoof < 0.5 && wavyStep < 0.001 && bored.tris.length > 0 && bored.facing === bored.tris.length && Math.abs(boredFoot + 0.5) < 1e-3 && boredOver === 0 &&
@@ -3117,10 +3188,83 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
         bevel.tris.length > 0 && bevel.facing === bevel.tris.length &&
         unknown === null && missed.length === 1 && axisOnly?.rows === 25 && axisOnly.cols === 2 && axisOnly.coarse && ringMesh(boxTube, 0, axisOnly, boxOrigin) === null &&
         first && !first.coarse && kept && again && !wanted.length)) problems.push(clipLine);
-  // (5.18m) A portal's first piece runs a metre in the way the mesh's first ring faces (its line's first stretch), so
-  // the terrain's bore ends on the portal's own plane, where the bore's middle drifts right going in (3.05 to 3.76 m
-  // over 38 m, as by the Ceneri base tunnel's north portal); up to now the first piece ran on along the drifting
-  // middle, turned against the portal (0.17 m inside the mouth at its left wall there: the ground's step stood in it).
+  // (5.22a) A portal's mouth for the shader (mouthRows; tunnel.wgsl tThrough: whether the eye looks in by it), a frame of
+  // its own: in a tube turning 51° and 24° within 42 m on a floor rising 8 cm a metre, through a hillside oblique to it at
+  // both ends, places by either mouth read back from its rows as they were set out: metres in, right of the middle as the
+  // tube runs, up over its floor. (Until then the way at the place looked at was taken for the mouth's: by a bend the eye
+  // counted as looking in from the side, and a strip of the far side's roof was left open.)
+  let mouthLine = '';
+  {
+    const { tubeAlong, M_LAT, metresLon } = await import('../tools/tubes.mjs'), { box } = await import('../js/engine/tunnels/sections.js');
+    const { mouthRows, behindSlice, NO_SLICE } = await import('../js/engine/tunnels/clips.js');
+    const at = { lon: LON, lat: LAT }, corners = [[0, 0], [0, 12], [12, 22], [30, 26]], floor = (s) => 500 + 0.08 * s, mx2 = metresLon(LAT);
+    // (Its points a metre or two apart, as the groups' lines have them.)
+    const line = [corners[0], ...corners.slice(1).flatMap((b, i) => { const a = corners[i], n = Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 2); return Array.from({ length: n }, (_, k) => [a[0] + ((b[0] - a[0]) * (k + 1)) / n, a[1] + ((b[1] - a[1]) * (k + 1)) / n]); })];
+    const ends = [[corners[0], corners[1]], [corners[3], corners[2]]].map(([a, b]) => { const l = Math.hypot(b[0] - a[0], b[1] - a[1]); return { a, x: (b[0] - a[0]) / l, y: (b[1] - a[1]) / l }; });
+    // Metres in from a portal's mouth and right of the way in there.
+    const byEnd = (q, e, n) => [(e - q.a[0]) * q.x + (n - q.a[1]) * q.y, (e - q.a[0]) * q.y - (n - q.a[1]) * q.x];
+    const groundAt = (lon, lat) => { const h = ends.map((q) => { const [d, c] = byEnd(q, (lon - LON) * mx2, (lat - LAT) * M_LAT); return (d - 2 + 0.3 * c) / 1.5; }); return 501 + Math.min(20, ...h); };
+    const tube = tubeAlong(at, line, box({ width: 5, height: 3, walkway: 0, kerb: 0 }), floor, { ground: groundAt }), origin = toEcef(LON, LAT, 500), L = tube.length;
+    let off = 0, places = 0, behind = 0;
+    const slices = ends.map((q, e) => {
+      const g = tube.clips[e], rows = mouthRows(tube, e, g, origin), v = (k) => [rows[4 * k], rows[4 * k + 1], rows[4 * k + 2]], dotted = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+      for (const d of [-0.5, 0, 1, 4]) for (const c of [-2, 0, 2]) for (const y of [0, 1.5, 3]) {
+        const s = Math.max(0, d), [x, z] = [q.a[0] + q.x * d + q.y * c * (e ? -1 : 1), q.a[1] + q.y * d - q.x * c * (e ? -1 : 1)];
+        const p = toEcef(LON + x / mx2, LAT + z / M_LAT, floor(e ? L - s : s) + y).map((w, k) => w - origin[k] - rows[k]);
+        const read = [dotted(p, v(1)) + rows[16], dotted(p, v(2)), dotted(p, v(3)) - rows[15] * dotted(p, v(1))];
+        if (d >= 0) off = Math.max(off, ...[d, c, y].map((w, k) => Math.abs(w - read[k])));
+        places++;
+        if ((read[0] >= rows[3] + rows[7] * read[2] + rows[11] * read[1]) !== behindSlice(g, d, c, y)) behind++;
+      }
+      return g.slice;
+    });
+    const none = mouthRows(tube, 0, { ...tube.clips[0], slice: null }, origin);
+    mouthLine = `a tube's two mouths in frames of their own, ${slices.map((z) => (z ? `leaning back ${z.beta.toFixed(2)} and turned ${z.gamma.toFixed(2)}` : 'no slice')).join(' and ')}: ${places} places by them read back within ${(off * 100).toFixed(1)} cm, ` +
+      `${behind} on the wrong side of the slice; one without a slice ${none[15] === NO_SLICE ? 'marked' : 'not marked'}`;
+    if (!(slices.every((z) => z && Math.abs(z.gamma) > 0.1) && Math.sign(slices[0].gamma) !== Math.sign(slices[1].gamma) && off < 0.02 && behind === 0 && none[15] === NO_SLICE)) problems.push(mouthLine);
+  }
+  // (5.22a) The lining's end along a bend: an underpass 38 m long turning 100° within 14 m, the ground 1.2 m over its
+  // floor all along the outside of the bend, 6 m elsewhere. Its outer side runs on beside the wall as far as the grids reach,
+  // nothing of it inside the tube. (Up to 5.18y in four straight pieces, across the bend: a post in the open in the
+  // middle of the road, as in Lugano's 39 m underpass.)
+  let bendLine = '';
+  {
+    const { tubeAlong, M_LAT, metresLon } = await import('../tools/tubes.mjs'), { box } = await import('../js/engine/tunnels/sections.js');
+    const mx2 = metresLon(LAT), turn = (100 * Math.PI) / 180, R = 14 / turn, line = Array.from({ length: 39 }, (_, s) => {
+      const a = Math.min(turn, Math.max(0, (s - 12) / R)), x = R * (1 - Math.cos(a)), y = Math.min(s, 12) + R * Math.sin(a), on = Math.max(0, s - 26);
+      return [x + on * Math.sin(a), y + on * Math.cos(a)];
+    });
+    // Where a place is along that line: metres along it, right of it, over its floor.
+    const near2 = (x, z) => line.slice(1).reduce((best, b, k) => {
+      const a = line[k], [dx, dy] = [b[0] - a[0], b[1] - a[1]], l = Math.hypot(dx, dy), t = Math.min(1, Math.max(0, ((x - a[0]) * dx + (z - a[1]) * dy) / (l * l))), [px, pz] = [x - a[0] - t * dx, z - a[1] - t * dy];
+      const far = Math.hypot(px, pz);
+      return far < best.far ? { far, s: k + t * l, c: (dy * px - dx * pz) / l } : best;
+    }, { far: Infinity });
+    // (Low on its left, the outside of a bend to the right.)
+    const groundAt = (lon, lat) => { const q = near2((lon - LON) * mx2, (lat - LAT) * M_LAT), open = Math.min(q.s, 38 - q.s) < 1; return 500 + (open ? -0.05 : q.c < -1 ? 1.2 : 6); };
+    const tube = tubeAlong({ lon: LON, lat: LAT }, line, box({ width: 8.4, height: 3.2, walkway: 0.8, kerb: 0.2 }), 500, { ground: groundAt }), origin = toEcef(LON, LAT, 500), up2 = toEcef(LON, LAT, 1).map((v, k) => v - toEcef(LON, LAT, 0)[k]);
+    const east = toEcef(LON + 1 / mx2, LAT, 500).map((v, k) => v - origin[k]), north = toEcef(LON, LAT + 1 / M_LAT, 500).map((v, k) => v - origin[k]), on = (p, a) => p[0] * a[0] + p[1] * a[1] + p[2] * a[2];
+    let inside = 0, longest = 0, tried = 0, turned = 0, all = 0;
+    for (let e = 0; e < 2; e++) {
+      const r = readRing(ringMesh(tube, e, tube.clips[e], origin));
+      all += r.tris.length; turned += r.facing;
+      for (const tri of r.tris) {
+        longest = Math.max(longest, ...tri.map((v) => (e ? 38 - v.s : v.s)));
+        // (Places all over each face.)
+        for (const w of [[1, 1, 1], [4, 1, 1], [1, 4, 1], [1, 1, 4], [1, 1, 0], [0, 1, 1], [1, 0, 1]]) {
+          const sum = w[0] + w[1] + w[2], p = [0, 1, 2].map((k) => (w[0] * tri[0].p[k] + w[1] * tri[1].p[k] + w[2] * tri[2].p[k]) / sum), h = on(p, up2), q = near2(on(p, east), on(p, north));
+          tried++;
+          if (h > 0.25 && h < 3.1 && Math.abs(q.c) < 4.1 && q.s > 0.5 && q.s < 37.5) inside++;
+        }
+      }
+    }
+    bendLine = `its lining's end along a bend of 100° beside low ground, ${longest.toFixed(1)} m in: ${inside} of ${tried} places on it inside the tube, ${turned} of ${all} faces turned towards their normals`;
+    if (!(longest > 15 && inside === 0 && all > 0 && turned === all)) problems.push(bendLine);
+  }
+  // (5.18m) The terrain's bore ends on the portal's own plane, square to its line's first stretch, where the bore's
+  // middle drifts right going in (3.05 to 3.76 m over 38 m, as by the Ceneri base tunnel's north portal): up to 5.18l its
+  // end stood square to the drifting middle, 0.17 m inside the mouth at its left wall there (the ground's step stood in
+  // it). Since 5.22a every piece ends on its ring's plane.
   let endLine = '', faceLine = '';
   {
     const n = 51, p = new Float64Array(n * POINT_DOUBLES);
@@ -3128,23 +3272,18 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
       const s = 2 * k, o = k * POINT_DOUBLES;
       p[o] = LON; p[o + 1] = LAT + s / my; p[o + 2] = 500; p[o + 3] = s; p[o + 7] = 3.05 + 0.0187 * Math.min(s, 38); p[o + 8] = 3.28;
     }
-    const c = boreCut({ points: p, count: n }, sec, [{ type: P, dirX: 0, dirY: -1, collar: 0, rise: 0 }, { type: P, dirX: 0, dirY: 1, collar: 0, rise: 0 }]);
-    const ends = [];
-    for (const [i, j] of [[0, 1], [c.count - 1, c.count - 2]]) {
-      let a = i, b = j;
-      const step = j > i ? 1 : -1;
-      while (c.flags[a] & 2) { a += step; b += step; }
-      // (Past the terrain's own point MOUTH_PAST out of the portal, 5.18p: the first piece in from the portal.)
-      a += step; b += step;
-      const pa = c.points.subarray(a * 9, a * 9 + 3), pb = c.points.subarray(b * 9, b * 9 + 3);
-      const e = new Float64Array(3), nn = new Float64Array(3), u = new Float64Array(3);
-      enuBasis(LON, LAT, e, nn, u);
-      const d = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];
-      const east = d[0] * e[0] + d[1] * e[1] + d[2] * e[2], north = d[0] * nn[0] + d[1] * nn[1] + d[2] * nn[2];
-      ends.push({ turned: Math.abs(Math.atan2(east, Math.abs(north))) * 180 / Math.PI, long: Math.hypot(east, north) });
-    }
-    endLine = `a portal's first piece ${ends.map((q) => `${q.long.toFixed(2)} m, turned ${q.turned.toFixed(3)}°`).join(' / ')} against its plane (12.8 m out ${(12.8 * Math.tan(Math.max(...ends.map((q) => q.turned)) * Math.PI / 180) * 100).toFixed(1)} cm)`;
-    if (!ends.every((q) => q.turned < 0.01 && Math.abs(q.long - 1) < 0.01)) problems.push(endLine);
+    const c = boreCut({ points: p, count: n }, sec, [{ type: P }, { type: P }]);
+    const { cutsInFrame } = await import('../js/engine/tunnels/cuts.js');
+    const [east, north, up] = e0(LON, LAT), d = cutsInFrame([c], { origin: geodeticToEcef(LON, LAT, 500), east, north, up }, [-100, -50, -50], [200, 250, 100], true);
+    // Its own first and last piece (next to those past its mouths): how far north of the one the other corner of its end lies.
+    const turned = (k, e) => {
+      const f = d.slice(k * CUT_FLOATS, (k + 1) * CUT_FLOATS), l = Math.hypot(f[4] - f[0], f[5] - f[1]), ux = (f[4] - f[0]) / l, uy = (f[5] - f[1]) / l;
+      const [left, right] = [-f[3], f[3]].map((a) => uy * (e ? f[21] + f[23] * a : -(f[20] + f[22] * a)) - ux * a);
+      return Math.abs(right - left) * 100;
+    };
+    const off = [turned(1, 0), turned(d.length / CUT_FLOATS - 2, 1)];
+    endLine = `a tube's ends ${off.map((v) => v.toFixed(2)).join(' and ')} cm off their portals' planes across them`;
+    if (!(Math.max(...off) < 0.5)) problems.push(endLine);
   }
   // (5.18m) An end opening into another along that one (tunnels.js #joinFacing), here 5° off its own line: the mesh's
   // last 5 cm face that way (mesh.js meshPoints `facing`: its end ring and cap with them), and its room runs on 5 cm
@@ -3159,12 +3298,12 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
     const at = (i) => [(mp.points[i * POINT_DOUBLES] - LON) * mx, (mp.points[i * POINT_DOUBLES + 1] - LAT) * my];
     const [ax, ay] = at(mp.count - 2), [bx, by] = at(mp.count - 1);
     const meshWay = Math.atan2(bx - ax, by - ay) * 180 / Math.PI, meshStep = mp.points[(mp.count - 1) * POINT_DOUBLES + 3] - mp.points[(mp.count - 2) * POINT_DOUBLES + 3];
-    const c = boreCut(mp, sec, [{ type: P, dirX: 0, dirY: -1, collar: 0, rise: 0 }, { type: J, dirX: face[0], dirY: face[1], collar: 0, rise: 0 }]);
+    const c = boreCut(mp, sec, [{ type: P }, { type: J }]);
     const e3 = new Float64Array(3), n3 = new Float64Array(3), u3 = new Float64Array(3);
     enuBasis(LON, LAT, e3, n3, u3);
     const en = (d) => [d[0] * e3[0] + d[1] * e3[1] + d[2] * e3[2], d[0] * n3[0] + d[1] * n3[1] + d[2] * n3[2]];
     const endE = geodeticToEcef(mp.points[(mp.count - 1) * POINT_DOUBLES], mp.points[(mp.count - 1) * POINT_DOUBLES + 1], 500);
-    const q1 = (c.count - 1) * 9, q0 = (c.count - 2) * 9;
+    const q1 = (c.count - 1) * CUT_DOUBLES, q0 = (c.count - 2) * CUT_DOUBLES;
     const [px, py] = en([c.points[q1] - endE[0], c.points[q1 + 1] - endE[1], c.points[q1 + 2] - endE[2]]);
     const [lx, ly] = en([c.points[q1] - c.points[q0], c.points[q1 + 1] - c.points[q0 + 1], c.points[q1 + 2] - c.points[q0 + 2]]);
     const pastWay = Math.atan2(px, py) * 180 / Math.PI, pieceWay = Math.atan2(lx, ly) * 180 / Math.PI, pastLong = Math.hypot(px, py);
@@ -3180,14 +3319,13 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
     const { ecefToGeodetic } = await import('../js/core/math.js');
     const n = 21, p = new Float64Array(n * POINT_DOUBLES);
     for (let k = 0; k < n; k++) { const s = 2 * k, o = k * POINT_DOUBLES; p[o] = LON; p[o + 1] = LAT + s / my; p[o + 2] = 500; p[o + 3] = s; p[o + 8] = 1; }
-    const c = boreCut({ points: p, count: n }, sec, [{ type: P, dirX: 0, dirY: -1, collar: 0, rise: 0 }, { type: P, dirX: 0, dirY: 1, collar: 3, rise: 0.02 }]);
-    const north = (i) => { const q = ecefToGeodetic([c.points[i * 9], c.points[i * 9 + 1], c.points[i * 9 + 2]]); return [(q.lat - LAT) * my - 40, q.height - 500]; };
+    const c = boreCut({ points: p, count: n }, sec, [{ type: P }, { type: P, collar: 3, rise: 0.02 }]);
+    const north = (i) => { const q = ecefToGeodetic(c.points.slice(i * CUT_DOUBLES, i * CUT_DOUBLES + 3)); return [(q.lat - LAT) * my - 40, q.height - 500]; };
     const [lastOut, lastUp] = north(c.count - 1), [terrainOut, terrainUp] = north(c.count - 2), [mouthOut] = north(c.count - 3);
     // (5.18v) The terrain's piece past the mouth (from the tube's end, a point of its own, to the bore's) cuts the ground
     // only from 0.3 m over the floor up (cuts.js STRIP_FROM: the ground the way runs on stays, and the open track runs
-    // over it), the one before from under the floor, ending exactly at the mouth (5.18v's fix: running on a quarter
-    // metre into the piece past it, it cut a slot there across the open track); the terrain's pieces carry the tube's
-    // headroom.
+    // over it), the one before from under the floor, ending exactly at the mouth (5.18v's fix: running on into the piece
+    // past it, it cut a slot there across the open track); the terrain's pieces carry the tube's headroom.
     const { cutsInFrame, addFronts, withFrontFlat, STRIP_FROM } = await import('../js/engine/tunnels/cuts.js');
     const { outlineAt } = await import('../js/engine/tunnels/sections.js');
     const { enuBasis: enu, geodeticToEcef: g2e } = await import('../js/core/math.js');
@@ -3196,9 +3334,9 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
     c.clear = 4;
     const pieces = (terrain = true, cut = c) => cutsInFrame([cut], { origin: g2e(LON, LAT + 40 / my, 500), east: fe, north: fn, up: fu }, [-100, -100, -50], [200, 200, 100], terrain, []);
     const tp = pieces();
-    // (5.18x's fourth fix) What is built is cut a metre past the mouth, and a quarter more; where its way goes on as a
-    // bridge, up to the mouth exactly, 3 m out (the bridge's deck stays in front of it).
-    const builtTo = (deck) => { c.decks[1] = deck; const b = pieces(false).slice(-CUT_FLOATS); return Math.round((b[5] + (b[12] < 0 ? 0 : 0.25)) * 100) / 100; };
+    // (5.18x's fourth fix) What is built is cut 1.25 m past the mouth; where its way goes on as a bridge, up to the mouth
+    // exactly, 3 m out (the bridge's deck stays in front of it).
+    const builtTo = (deck) => { c.decks[1] = deck; const b = pieces(false).slice(-CUT_FLOATS); return Math.round((b[5] + b[21]) * 100) / 100; };
     const built = [builtTo(true), builtTo(false)];
     // (5.18x's third fix) The ground in front of a road tunnel's hillside (addFronts): one piece more, from its mouth 3 m
     // out of its portal to 16 m in from there, as wide as its walls, its markings' metres along it 11 to 27 under 0 (54,
@@ -3215,12 +3353,224 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
     const np = tp.length / CUT_FLOATS, lastPiece = tp.slice((np - 1) * CUT_FLOATS), beforeLast = tp.slice((np - 2) * CUT_FLOATS, (np - 1) * CUT_FLOATS);
     collarLine = `a tube running on 3 m out of its portal: the terrain's bore to ${terrainOut.toFixed(2)} m out (${terrainUp.toFixed(2)} m up), what is built to ${lastOut.toFixed(2)} m; ` +
       `the mouth ${mouthOut.toFixed(2)} m out, the piece past it cutting from ${lastPiece[16]} m over the floor (the one before from ${beforeLast[16]}, ` +
-      `${beforeLast[12] < 0 ? 'ending at the mouth' : 'running on past the mouth'}), the headroom ${lastPiece[18]} m; a road tunnel's ground in front: ${frontPiece}, its road however it slopes ${flatPiece[10]} m in; what is built cut to ${built[1]} m out, onto a bridge ${built[0]} m`;
-    if (!(c.flags[c.count - 1] & 2) || c.flags[c.count - 2] & 2 || Math.abs(terrainOut - 3.4) > 0.01 || Math.abs(terrainUp - 0.068) > 0.005 || Math.abs(lastOut - 4) > 0.01 ||
-        Math.abs(mouthOut - 3) > 0.01 || Math.abs(lastPiece[16] - STRIP_FROM) > 1e-6 || Math.abs(lastPiece[17] - STRIP_FROM) > 1e-6 || beforeLast[16] !== 0 || !(beforeLast[12] < 0) ||
+      `${beforeLast[21] === 0 ? 'ending at the mouth' : 'running on past the mouth'}), the headroom ${lastPiece[18]} m; a road tunnel's ground in front: ${frontPiece}, its road however it slopes ${flatPiece[10]} m in; what is built cut to ${built[1]} m out, onto a bridge ${built[0]} m`;
+    if (!(c.flags[c.count - 1] & 2) || c.flags[c.count - 2] & 2 || Math.abs(terrainOut - 3.4) > 0.01 || Math.abs(terrainUp - 0.068) > 0.005 || Math.abs(lastOut - 4.25) > 0.01 ||
+        Math.abs(mouthOut - 3) > 0.01 || Math.abs(lastPiece[16] - STRIP_FROM) > 1e-6 || Math.abs(lastPiece[17] - STRIP_FROM) > 1e-6 || beforeLast[16] !== 0 || beforeLast[21] !== 0 ||
         built.join() !== '3,4.25' || lastPiece[18] !== 4 || !flatOk || frontPiece !== '3,-13,-11,-27,0,-16,-4' || Math.abs(fp[3] - o1.half) > 0.02 || Math.abs(fp[16] - o1.inner) > 0.02) problems.push(collarLine);
   }
-  console.log(`tubes meeting: ${pairs.join(', ')} (opening into: ${meetMains}); pieces main ${sMain.length / CUT_FLOATS}, branch ${sBranch.length / CUT_FLOATS}, side by side ${sA.length / CUT_FLOATS}/${sB.length / CUT_FLOATS}; ${joinLine}; ${clipLine}; ${frontLine}; ${railLine}; ${cliffLine}; ${endLine}; ${faceLine}; ${collarLine} — ${problems.length ? `WRONG: ${problems.join('; ')}` : 'as built'}`);
+  console.log(`tubes meeting: ${pairs.join(', ')} (opening into: ${meetMains}); pieces main ${sMain.length / CUT_FLOATS}, branch ${sBranch.length / CUT_FLOATS}, side by side ${sA.length / CUT_FLOATS}/${sB.length / CUT_FLOATS}; ${joinLine}; ${clipLine}; ${frontLine}; ${railLine}; ${cliffLine}; ${mouthLine}; ${bendLine}; ${endLine}; ${faceLine}; ${collarLine} — ${problems.length ? `WRONG: ${problems.join('; ')}` : 'as built'}`);
+  if (problems.length) process.exitCode = 1;
+}
+
+/* ---- 24a. the ground cut along the tunnels, tile by tile (engine/tunnels/cuts.js, shaders/cut.wgsl, passes/terrain.js;
+ * 5.22a): the pieces of a tube that bends and of one that widens to one side from place to place are its mesh's room
+ * exactly (between its rings, tunnel.c: each square to the mean of the ways either side of it, its walls straight on to the
+ * next); a tile's own pieces miss no place of a tube in it; a far tile's are fewer, along a chain no further off than a
+ * quarter of its own error, as wide as the bore there; in a slot the nearest come first; where tubes run into each other is
+ * the same kept as found anew, whatever their order; a tile finer ones draw part of is cut by how near its own quarters
+ * lie; the shader's slot holds as many pieces as cuts.js puts in it. */
+{
+  const { boreCut, boreMeets, cutsInFrame, cutsReach, nearestFirst, CUT_FLOATS, CUT_MOST } = await import('../js/engine/tunnels/cuts.js');
+  const { box, horseshoe, outlineAt } = await import('../js/engine/tunnels/sections.js');
+  const { POINT_DOUBLES, MESH_END } = await import('../js/engine/tunnels/mesh.js');
+  const { enuBasis } = await import('../js/core/math.js');
+  const { inPieces } = await import('../tools/cut-at.mjs');
+  const { M_LAT, metresLon } = await import('../tools/tubes.mjs');
+  const problems = [], LON = 8.95, LAT = 46, P = MESH_END.PORTAL, J = MESH_END.JOIN;
+  const rail = horseshoe({ width: 5, height: 6.2, spring: 3, walkway: 0.6, kerb: 0.35 }), road = box({ width: 8, height: 4.5 });
+  const axes = [0, 1, 2].map(() => new Float64Array(3));
+  enuBasis(LON, LAT, ...axes);
+  const frame = { origin: geodeticToEcef(LON, LAT, 500), east: axes[0], north: axes[1], up: axes[2] }, all = [[-600, -600, -100], [1200, 1200, 200]];
+  const solid = { grow: 0.02, solid: true };
+  // A tube's cut along a line of points [metres east, north, its bore's middle right of there (0), how wide (1), its floor (500)].
+  const cutOf = (line, sec = rail, ends = [P, P], collar = 0) => {
+    const p = new Float64Array(line.length * POINT_DOUBLES);
+    let s = 0;
+    line.forEach(([x, y, off = 0, wide = 1, floor = 500], k) => {
+      if (k) s += Math.hypot(x - line[k - 1][0], y - line[k - 1][1]);
+      const o = k * POINT_DOUBLES;
+      p[o] = LON + x / metresLon(LAT); p[o + 1] = LAT + y / M_LAT; p[o + 2] = floor; p[o + 3] = s; p[o + 7] = off; p[o + 8] = wide;
+    });
+    return boreCut({ points: p, count: line.length }, sec, ends.map((type) => ({ type, collar })));
+  };
+  const terrainPieces = (cut, tolerance = 0, [lo, size] = all) => cutsInFrame([cut], frame, lo, size, true, [], tolerance);
+  const count = (d) => d.length / CUT_FLOATS;
+
+  // Places all over the mesh between two rings, 1 cm in from its walls, in none of the pieces; and 0.3 m outside its walls, in one.
+  const fitOf = (line, sec) => {
+    const d = terrainPieces(cutOf(line, sec));
+    const way = (i) => { const [a, b] = [line[i], line[i + 1]], l = Math.hypot(b[0] - a[0], b[1] - a[1]); return [(b[0] - a[0]) / l, (b[1] - a[1]) / l]; };
+    const rings = line.map(([x, y, off = 0, wide = 1], k) => {
+      const a = way(Math.max(0, k - 1)), b = way(Math.min(line.length - 2, k)), l = Math.hypot(a[0] + b[0], a[1] + b[1]), w = [(a[0] + b[0]) / l, (a[1] + b[1]) / l];
+      return { x: x + off * w[1], y: y - off * w[0], rx: w[1], ry: -w[0], half: outlineAt(sec, wide).half };
+    });
+    let missed = 0, over = 0, looked = 0;
+    for (let k = 0; k + 1 < rings.length; k++) for (let i = 0; i <= 50; i++) {
+      const [A, B] = [rings[k], rings[k + 1]], t = i / 50;
+      const at = (share, more = 0) => { const a = share * A.half + more, b = share * B.half + more; return [A.x + A.rx * a + (B.x + B.rx * b - A.x - A.rx * a) * t, A.y + A.ry * a + (B.y + B.ry * b - A.y - A.ry * a) * t, 1]; };
+      for (let j = -20; j <= 20; j++) { looked++; if (!inPieces(d, at((j / 20) * 0.9975), solid)) missed++; }
+      for (const side of [-1, 1]) if (inPieces(d, at(side, side * 0.3), solid)) over++;
+    }
+    return { missed, over, looked, pieces: count(d) };
+  };
+  // Turning 35° right and back 20° within 12 m, its middle moving 0.4 m to the right in between (up to 5.18y each piece was a
+  // square box a quarter metre longer: outside the 35° bend a wedge 2 m wide was in none); and as a road's underpass by
+  // Lugano does, its middle 0.2 m aside over 0.3 m, twelve times over, its right wall with it: from 8 m wide to 12.8.
+  const turned = [[0, 0], [0, 30], [12 * Math.sin(35 * Math.PI / 180), 30 + 12 * Math.cos(35 * Math.PI / 180), 0.4]];
+  turned.push([turned[2][0] + 25 * Math.sin(15 * Math.PI / 180), turned[2][1] + 25 * Math.cos(15 * Math.PI / 180), 0.4]);
+  const widening = [[0, 0], [0, 10]];
+  for (let k = 1; k <= 12; k++) for (const on of [0.3, 1.5]) widening.push([0, widening.at(-1)[1] + on, 0.2 * k, 1 + (0.2 * k) / road.half]);
+  const bend = fitOf(turned, road), wider = fitOf(widening, road);
+  const fitLine = `a tube turning 35° and back 20°: ${bend.missed} of ${bend.looked} places in its mesh in none of its ${bend.pieces} pieces, ${bend.over} 0.3 m outside its walls in one; ` +
+    `one widening to its right twelve times: ${wider.missed} of ${wider.looked} and ${wider.over}, ${wider.pieces} pieces`;
+  if (bend.missed || bend.over || wider.missed || wider.over) problems.push(fitLine);
+
+  // A tile's own pieces, and how far they reach (cutsReach: a pixel outside that looks at none), against all of them: tubes
+  // turning up to 40° every 8 m, boxes of 10 to 50 m at places along them.
+  let seed = 5, missed = 0, inTube = 0, kept = 0;
+  const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+  for (let t = 0; t < 200; t++) {
+    const line = [[0, 0]];
+    for (let k = 1, h = rnd() * 6.28; k < 12; k++) { h += (rnd() - 0.5) * 1.4; line.push([line[k - 1][0] + 8 * Math.sin(h), line[k - 1][1] + 8 * Math.cos(h)]); }
+    const cut = cutOf(line), size = [10 + rnd() * 40, 10 + rnd() * 40, 1 + rnd() * 6], from = line[Math.floor(rnd() * 12)];
+    const lo = [from[0] - rnd() * size[0], from[1] - rnd() * size[1], -rnd() * size[2]], whole = terrainPieces(cut), own = terrainPieces(cut, 0, [lo, size]), r = cutsReach(own);
+    kept += own.length / whole.length / 200;
+    for (let i = 0; i < 100; i++) {
+      const q = [0, 1, 2].map((k) => lo[k] + rnd() * size[k]);
+      if (!inPieces(whole, q, solid)) continue;
+      inTube++;
+      if (!inPieces(own, q, solid) || q[2] > r.top || q[0] < r.box[0] || q[1] < r.box[1] || q[0] > r.box[2] || q[1] > r.box[3]) missed++;
+    }
+  }
+  const ownLine = `a tile's own pieces: ${missed} of ${inTube} places in a tube in none of them, ${(kept * 100).toFixed(0)} % of the tubes' kept`;
+  if (missed || inTube < 1000 || !(kept < 0.5)) problems.push(ownLine);
+
+  // A tube bending at a radius of 300 m for 300 m, a ring every 2 m: fewer pieces at 0.29 m (level 16) and 1.18 m (level 14),
+  // every point of the exact chain within that and its 5 cm of them, from mouth to mouth (0.4 m past them) all the same; no
+  // pieces of its mouths' own (cutting from 0.3 m over the floor) but exactly; a cavern in it no narrower; a passage 12 m
+  // long, its collars 0.5 m, in one piece.
+  const arc = Array.from({ length: 151 }, (_, k) => [300 - 300 * Math.cos(k / 150), 300 * Math.sin(k / 150)]), curve = cutOf(arc);
+  const [exact, fine, far] = [0, 0.294, 1.176].map((tolerance) => terrainPieces(curve, tolerance));
+  const gapTo = (q, d, j) => {
+    const w = [0, 1, 2].map((i) => d[j + 4 + i] - d[j + i]), l2 = w.reduce((n, v) => n + v * v, 0);
+    const t = Math.min(1, Math.max(0, w.reduce((n, v, i) => n + v * (q[i] - d[j + i]), 0) / l2));
+    return Math.hypot(...w.map((v, i) => q[i] - d[j + i] - v * t));
+  };
+  const offBy = (d) => {
+    let most = 0;
+    for (let k = 0; k < exact.length; k += CUT_FLOATS) {
+      let near = Infinity;
+      for (let j = 0; j < d.length; j += CUT_FLOATS) near = Math.min(near, gapTo(exact.slice(k, k + 3), d, j));
+      most = Math.max(most, near);
+    }
+    return most;
+  };
+  const sameEnds = (d) => [0, 1].every((i) => Math.abs(d[i] - exact[i]) < 1e-9 && Math.abs(d.at(4 + i - CUT_FLOATS) - exact.at(4 + i - CUT_FLOATS)) < 1e-9);
+  const mouths = (d) => { let n = 0; for (let k = 0; k < d.length; k += CUT_FLOATS) if (d[k + 16] > 0) n++; return n; };
+  const cavern = cutOf(Array.from({ length: 41 }, (_, k) => [0, 2 * k, 0, k > 15 && k < 25 ? 3 : 1])), wide = [0, 0.294].map((tolerance) => cutsReach(terrainPieces(cavern, tolerance)).widest);
+  const short = [0, 0.294].map((tolerance) => count(terrainPieces(cutOf(Array.from({ length: 7 }, (_, k) => [0, 2 * k]), road, [P, P], 0.5), tolerance)));
+  const coarseLine = `a 300 m bend in ${count(exact)} pieces, ${count(fine)} within ${offBy(fine).toFixed(2)} m at level 16, ${count(far)} within ${offBy(far).toFixed(2)} m at 14 ` +
+    `(its mouths' own: ${[exact, fine, far].map(mouths).join(', ')}); a cavern ${(2 * wide[1]).toFixed(1)} m wide there (${(2 * wide[0]).toFixed(1)}); a 12 m passage in ${short[1]} (${short[0]})`;
+  if (!(count(exact) > count(fine) && count(fine) > count(far) && offBy(fine) <= 0.345 && offBy(far) <= 1.23 && sameEnds(fine) && sameEnds(far) &&
+        mouths(exact) === 2 && !mouths(fine) && !mouths(far) && Math.abs(wide[1] - wide[0]) < 0.3 && short[1] === 1 && short[0] > 1)) problems.push(coarseLine);
+
+  // The nearest first: a 140 m piece whose near end lies 1 m off (its middle 60 m on) before a short one 20 m off.
+  const two = cutsInFrame([cutOf([[20, -5], [20, 5]]), cutOf([[1, -10], [1, 130]])], frame, ...all, false);
+  nearestFirst(two, frame, geodeticToEcef(LON, LAT, 501));
+  const place = (east, least) => { for (let k = 0; k < two.length; k += CUT_FLOATS) if (Math.abs(two[k] - east) < 0.1 && Math.hypot(two[k + 4] - two[k], two[k + 5] - two[k + 1]) > least) return k / CUT_FLOATS + 1; return 0; };
+  const nearLine = `a long piece 1 m off is number ${place(1, 100)} in its slot, a short one 20 m off number ${place(20, 5)}`;
+  if (place(1, 100) !== 1 || place(20, 5) < 2) problems.push(nearLine);
+
+  // Where tubes run into each other (boreMeets), kept per pair of cuts: a main, two branches, one 6 m over it, one far off,
+  // asked again, in another order, and with one of them placed anew, each time as found from cuts it never saw.
+  const make = () => [cutOf([[0, -200], [0, 200]]), cutOf([[0, 0], [-60, 100]], rail, [J, P]), cutOf([[0, 50], [80, 120]], road, [J, P]),
+    cutOf([[-50, 20, 0, 1, 506], [50, 20, 0, 1, 506]]), cutOf([[300, -200], [300, 200]])];
+  const cuts = make(), fresh = make(), told = (list) => JSON.stringify(boreMeets(list)), first = told(cuts), order = [3, 0, 4, 2, 1];
+  const again = told(cuts) === first, turnedRound = told(order.map((i) => cuts[i])) === told(order.map((i) => make()[i]));
+  const anew = told([cuts[0], fresh[1], cuts[2], cuts[3], cuts[4]]) === first, pairs = JSON.parse(first).reduce((n, list) => n + list.length, 0) / 2;
+  const meetLine = `${pairs} pairs of tubes meeting, the same kept as found anew: asked again ${again}, in another order ${turnedRound}, one placed anew ${anew}`;
+  if (!again || !turnedRound || !anew || pairs < 3) problems.push(meetLine);
+
+  // The terrain pass: the horizon's coarsest tiles hold the camera in their box. Three quarters of one drawn by finer tiles, its
+  // own 58 km off: not cut (kind 1); that quarter round the camera its own: cut (3).
+  globalThis.GPUBufferUsage ??= { UNIFORM: 1, COPY_DST: 2 };
+  const { TerrainPass } = await import('../js/engine/passes/terrain.js');
+  const tile = (mask) => ({ z: 3, rect: { west: 0, south: 45, east: 22.5, north: 67.5 }, origin: geodeticToEcef(11.25, 56.25, 500), minHeight: -50, maxHeight: 4800, mask, indexCount: 3, distance: 0 });
+  const pass = new TerrainPass({ createBuffer: (d) => d, createBindGroup: (d) => d, queue: { writeBuffer() {} } }, {}, { terrain: { visible: [0b0001, 0b1110].map(tile) },
+    imagery: { enabled: false, anchor: { x: 0, y: 0 } }, tunnels: { enabled: true, cuts: [curve], cutVersion: 1, portals: [] }, view: { pixelsPerRadian: 1300 } });
+  pass.update({ camera: { lon: LON, lat: LAT, height: 505, position: geodeticToEcef(LON, LAT, 505) } });
+  const kinds = [...pass.kinds.slice(0, 2)].join(), inShader = Number(/const CUT_MOST : u32 = (\d+)u;/.exec(fs.readFileSync(new URL('../js/engine/shaders/bore.wgsl', import.meta.url), 'utf8'))?.[1]);
+  const passLine = `a coarse tile cut by its own quarters' distance: kinds ${kinds}; a slot holds ${CUT_MOST} pieces, in the shader ${inShader}`;
+  if (kinds !== '1,3' || inShader !== CUT_MOST) problems.push(passLine);
+
+  console.log(`the ground cut along the tunnels: ${[fitLine, ownLine, coarseLine, nearLine, meetLine, passLine].join('; ')} — ${problems.length ? `WRONG: ${problems.join('; ')}` : 'as built'}`);
+  if (problems.length) process.exitCode = 1;
+}
+
+/* ---- 24b. what is drawn, each in a slot of its own of a GPU buffer (passes/slots.js), and which tubes are drawn, the
+ * nearest the camera first (passes/tunnels.js; 5.22a). */
+{
+  const { Slots, CutSlots } = await import('../js/engine/passes/slots.js');
+  const { TunnelsPass } = await import('../js/engine/passes/tunnels.js');
+  const { CUT_FLOATS, CUT_MOST, CUT_HEADER, CUT_SLOT_BYTES } = await import('../js/engine/tunnels/cuts.js');
+  globalThis.GPUBufferUsage ??= {};
+  const problems = [], device = { written: [], createBuffer: (d) => d, createBindGroup: (d) => d, queue: { writeBuffer: (...a) => device.written.push(a) } };
+
+  // Three slots from 1 on, four things. One keeps its slot whatever order they are drawn in, and is written once (*); a new
+  // one takes that of the one drawn longest ago, never of one drawn this frame; another version of a thing is written again.
+  const slots = new Slots(3, 1), [a, b, c, d] = [{}, {}, {}, {}];
+  const frame = (...things) => { slots.begin(); return things.map((t) => { const s = slots.take(t, t.version); return `${s}${s >= 0 && slots.changed ? '*' : ''}`; }).join(' '); };
+  const told = [frame(a, b, c), frame(c, a, b), frame(a, d), frame(b, c, d, a)], left = slots.without;
+  b.version = 2;
+  told.push(frame(d, b), frame(b));
+  const keepLine = `three slots, four things: ${told.join(', ')}; ${left} without one`;
+  if (told.join() !== '1* 2* 3*,3 1 2,1 3*,2 1* 3 -1,3 2*,2' || left !== 1) problems.push(keepLine);
+
+  // The bores' pieces: where bore.wgsl reads them, only so many as there are, CUT_MOST at the most; the spare slot stays empty.
+  const cuts = new CutSlots(device, 'test', 4, true), axes = { east: [1, 0, 0], north: [0, 1, 0], up: [0, 0, 1] };
+  const list = (n, id) => ({ id, data: Float32Array.from({ length: n * CUT_FLOATS }, (_, k) => k + 1), top: 7, box: [1, 2, 3, 4] }), three = list(3, 1), many = list(CUT_MOST + 9, 2);
+  cuts.begin();
+  const at = [cuts.take(three, axes), cuts.take(many, axes)], sizes = device.written.map((w) => [w[1] / CUT_SLOT_BYTES, w[4]]);
+  const head = [...cuts.data.slice(0, 3), cuts.words[3], ...cuts.data.slice(4, 17)].join();
+  cuts.begin();
+  cuts.take(many, axes); cuts.take(three, axes);
+  const cutLine = `pieces in slots ${at.join()}, written ${sizes.map((s) => s.join(':')).join()} floats, once: ${device.written.length === 2}`;
+  if (at.join() !== '1,2' || sizes.join() !== `1,${CUT_HEADER + 3 * CUT_FLOATS},2,${CUT_HEADER + CUT_MOST * CUT_FLOATS}` || device.written.length !== 2 ||
+      head !== `1,0,0,${CUT_MOST},0,1,0,7,0,0,1,0,1,2,3,4,1` || cuts.used !== 2 || cuts.pieces !== 3 + CUT_MOST) problems.push(cutLine);
+
+  // 300 tubes of a town 130 km behind the hills, listed first, then 300 here, the one the camera is in last: that one first, as
+  // many of those here as there is room for, the nearest; their mouths' grids by nearness too, and nothing written again.
+  const grid = () => ({ d0: 0, step: 0.5, c0: -3, cStep: 1, rows: 2, cols: 7, values: new Float32Array(14) });
+  const tube = (x) => ({ x, center: [x, 0, 0], origin: [x, 0, 0], radius: 40, cut: { widest: 5 }, mercOrigin: [0, 0], zoom: 20, portals: [0, 60], lamp: [0, 0], lampColour: [1, 1, 1], wall: [1, 1, 1], indexCount: 3, heapIndex: -1, whole: [0, 0], tube: { clips: [grid(), grid()] } });
+  const meshes = [...Array.from({ length: 300 }, (_, i) => tube(130000 + 40 * i)), ...Array.from({ length: 300 }, (_, i) => tube(40 * (299 - i)))];
+  const pass = new TunnelsPass(device, { tunnels: { enabled: true, meshes, meetsOf: () => null }, view: { sphereVisible: () => true, pixelsPerRadian: 1000 }, imagery: { enabled: false, anchor: { x: 0, y: 0 } } });
+  const room = pass.nearest.capacity, grids = pass.clips.free.length, update = () => { device.written.length = 0; pass.update({ camera: { position: [0, 0, 0] } }); return device.written.length; };
+  update();
+  const again = update(), drawn = pass.draws.map((m) => m.x), held = [...pass.clipped.subarray(0, room)].lastIndexOf(1) + 1;
+  // Too far for a mouth 10 m wide to show: 0.75 of a pixel at 13.3 km.
+  pass.tunnels.meshes = meshes.slice(0, 300);
+  update();
+  const far = pass.draws.length;
+  const tubeLine = `${drawn.length} of 300 tubes drawn, the nearest ${drawn[0]} m off, the farthest ${drawn.at(-1)}, the ${held} nearest with their mouths' grids (${grids} slots), then ${again} write a frame; of a town 130 km off ${far}`;
+  if (drawn.some((x, i) => x !== 40 * i) || drawn.length !== room || pass.clips.used !== 0 || held !== Math.min(room, grids / 2) || again !== 1 || far !== 0) problems.push(tubeLine);
+
+  // A tube's slot, where the pass writes its portals' fields and where the shader reads them (a uniform's layout: tunnel.wgsl Tube).
+  const sourceOf = (file) => fs.readFileSync(new URL(`../js/engine/${file}`, import.meta.url), 'utf8').replace(/\/\/.*$/gm, '');
+  const SIZES = { f32: [4, 4], u32: [4, 4], vec2f: [8, 8], vec3f: [12, 16], vec4f: [16, 16] }, field = {};
+  let end = 0;
+  for (const [, name, many, type, count] of /struct Tube \{([^}]*)\}/.exec(sourceOf('shaders/tunnel.wgsl'))[1].matchAll(/(\w+)\s*:\s*(array<)?(\w+)(?:, (\d+)>)?,/g)) {
+    const [size, align] = SIZES[type];
+    field[name] = Math.ceil(end / align) * align;
+    end = field[name] + size * (many ? Number(count) : 1);
+  }
+  const passSource = sourceOf('passes/tunnels.js'), written = (name) => Number(new RegExp(`\\b${name} = (\\d+)`).exec(passSource)?.[1]);
+  const [wrote, reads] = [[...['CLIP_AT', 'KERBS_AT', 'FADES_AT', 'WHOLE_AT'].map((k) => 4 * written(k)), written('SLOT_BYTES')], [field.clipA, field.kerbs, field.fades, field.whole, Math.ceil(end / 16) * 16]];
+  // And in a portal's place in the storage buffer its mouth's rows after its grid, and what says it has no slice (clips.js).
+  const { MOUTH_AT, NO_SLICE } = await import('../js/engine/tunnels/clips.js'), shader = sourceOf('shaders/tunnel.wgsl'), inShader = (name) => Number(new RegExp(`const ${name} : \\w+ = ([\\d.e]+)`).exec(shader)?.[1]);
+  const slotLine = `a tube's slot written at ${wrote.join()}, read at ${reads.join()}; a mouth's rows ${MOUTH_AT} floats after its grid's start, read ${inShader('CLIP_MOUTH')} after it`;
+  if (wrote.join() !== reads.join() || MOUTH_AT !== inShader('CLIP_MOUTH') || NO_SLICE !== inShader('NO_SLICE')) problems.push(slotLine);
+
+  console.log(`what is drawn, in its slots: ${[keepLine, cutLine, tubeLine, slotLine].join('; ')} — ${problems.length ? `WRONG: ${problems.join('; ')}` : 'as built'}`);
   if (problems.length) process.exitCode = 1;
 }
 
@@ -3256,6 +3606,121 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   console.log(`a thread's jobs for two clients: first ${firstTurns} out by turns (4 at most), all ${started.a}+${started.b} started, ` +
     `the first's ${ended.aborted} called off alone, the second's ${ended.b} done — ${ok ? 'as built' : 'WRONG'}`);
   if (!ok) process.exitCode = 1;
+}
+
+/* ---- 17a2. the ground under lists of points (engine/terrain/ground-points.js) and the railways' profiles read from it
+ * (engine/tunnels/rail-profiles.js; 5.22a): heights from the finest tile there is, a coarser one where the service turns
+ * out to have none or it fails for good; then a station's 400 tracks, the camera gone half way through reading them,
+ * another station's with new tubes coming all the while, and back: every profile comes, each tile fetched once, the
+ * tiles and lists kept no more than they may be (5.18y: 841 lists and 2,124 tiles after five towns, no profile any more). */
+{
+  const { GroundPoints } = await import('../js/engine/terrain/ground-points.js');
+  const { RailProfiles } = await import('../js/engine/tunnels/rail-profiles.js');
+  const { LocalScheduler } = await import('../js/core/local-scheduler.js');
+  const { instantiateCore } = await import('../js/core/wasm.js');
+  const { tileAt } = await import('../js/engine/terrain/tiling.js');
+  const Q = 32767, M = 111320 * Math.cos((47 * Math.PI) / 180), problems = [], pause = () => new Promise((done) => setTimeout(done, 0));
+  // A flat tile, its height its own: 1000 m a level and a metre a column.
+  const heightOf = (z, x) => 1000 * z + (x % 100);
+  const flat = (z, x) => ({ minHeight: heightOf(z, x), maxHeight: heightOf(z, x) + 1, vertexCount: 4, triangleCount: 2, indexIsU32: false, grid: 1,
+    uvh: Uint16Array.of(0, Q, 0, Q, 0, 0, Q, Q, 0, 0, 0, 0).buffer, indices: Uint16Array.of(0, 1, 3, 0, 3, 2).buffer,
+    cellStart: Uint32Array.of(0, 2).buffer, cellTris: Uint32Array.of(0, 1).buffer });
+  // A service of them: how often each was fetched, those it has not (`gone`) and those that fail (`broken`).
+  const service = (options) => {
+    const got = new Map(), gone = new Set(), broken = new Set();
+    const scheduler = new LocalScheduler({ 'terrain-ground': async ({ url }) => {
+      got.set(url, (got.get(url) ?? 0) + 1);
+      await pause();
+      if (broken.has(url)) throw new Error('broken');
+      if (gone.has(url)) return { missing: true };
+      const [z, x] = url.split('/').slice(-3).map(Number);
+      return flat(z, x);
+    } }, { most: 8, perHost: 4 });
+    const urlFor = (z, x, y) => `https://ground.test/${z}/${x}/${y}`;
+    const ground = new GroundPoints([{ adapter: { covers: (lon) => lon < 20 }, maxLevel: 18, accept: '', isAvailable: () => true, urlFor }], options);
+    return { got, gone, broken, scheduler, ground, urlAt: (z, lon, lat) => { const { x, y } = tileAt(z, lon, lat); return urlFor(z, x, y); } };
+  };
+  const warn = console.warn;
+  let warned = 0;
+  console.warn = () => { warned++; };
+  // The clock, moved on by hand.
+  const clock = performance.now.bind(performance);
+  let skew = 0;
+  performance.now = () => clock() + skew;
+  try {
+    // Four points in two tiles, the first the service has not at level 17, the second broken there; one off its area; one
+    // held to a level coarser.
+    const a = service({ tries: 3, againMs: 1 }), step = 180 / 2 ** 17;
+    const at = [8, 47, 8 + step / 4, 47, 8 + 2 * step, 47, 25, 47, 8 + 6 * step, 47];
+    a.gone.add(a.urlAt(17, 8, 47));
+    a.broken.add(a.urlAt(17, 8 + 2 * step, 47));
+    const client = a.scheduler.client('any', { pick: () => a.ground.runAny(client) });
+    const ask = () => a.ground.list('a', () => ({ lonlat: at, under: [Infinity, Infinity, Infinity, Infinity, 16] }));
+    for (let i = 0; i < 400 && ask().state === 'tiles'; i++) { a.scheduler.dispatch(); await pause(); }
+    const g = ask(), x = (z, i) => heightOf(z, tileAt(z, at[2 * i], 47).x), want = [x(16, 0), x(16, 1), x(16, 2), NaN, x(15, 4)];
+    const off = [...g.heights].filter((h, i) => !(Number.isNaN(want[i]) ? Number.isNaN(h) : Math.abs(h - want[i]) < 0.01)).length;
+    const nowhere = a.ground.list('b', () => ({ lonlat: [25, 47] })).state;
+    const tried = a.got.get(a.urlAt(17, 8 + 2 * step, 47));
+    if (!(g.state === 'done' && off === 0 && nowhere === 'failed' && tried === 3 && warned === 1 && [...g.levels].sort().join() === '15,16')) {
+      problems.push(`heights ${[...g.heights]} for ${want}, ${g.state}, off the area ${nowhere}, a broken tile tried ${tried} times, warned ${warned}, levels ${[...g.levels]}`);
+    }
+
+    // Two stations 20 km apart, each 400 tracks of 300 m, 5 m apart, four beside each other.
+    const s = service({ tilesMost: 64, listsMost: 256 });
+    const core = instantiateCore(mod);
+    const station = (lat0) => Array.from({ length: 400 }, (_, i) => {
+      const lat = lat0 + ((i >> 2) * 5) / 111132, lon = 8 + ((i & 3) * 320) / M;
+      return { line: i, stretches: [Float64Array.of(lon, lat, 0, lon + 300 / M, lat, 300)] };
+    });
+    const sent = new Map(), rails = new RailProfiles({ scheduler: s.scheduler, ground: s.ground, core, send: (key, lines) => sent.set(key, lines.length) });
+    const any = s.scheduler.client('tubes', { pick: () => s.ground.runAny(any) });
+    // A tube wants three lists in at once, over ground of its own; one more every third turn.
+    const tubes = new Set();
+    let next = 0, mostTiles = 0;
+    const turns = async (n, eye, done) => {
+      let turn = 0;
+      for (; turn < n && !done(); turn++) {
+        rails.tick(eye);
+        if (turn % 3 === 0 && next < 60) tubes.add(next++);
+        for (const i of [...tubes]) {
+          let waits = false;
+          for (let q = 0; q < 3; q++) if (s.ground.list(`t${i}|${q}`, () => ({ lonlat: [8.2 + i * 0.004, 47 + q * 0.004, 8.2008 + i * 0.004, 47 + q * 0.004] })).state === 'tiles') waits = true;
+          if (!waits) tubes.delete(i);
+        }
+        s.scheduler.dispatch();
+        await pause();
+        mostTiles = Math.max(mostTiles, [...s.ground.tiles.values()].filter((t) => t.entry).length);
+      }
+      return turn;
+    };
+    const north = { lon: 8, lat: 47.2 }, south = { lon: 8, lat: 47 };
+    rails.apply([['south', station(47)]], []);
+    await turns(12, south, () => false);
+    const halfWay = sent.size === 0 && s.got.size > 20;
+    // (Off to the other one: the first's road tile goes, and what it waited for is nobody's.)
+    rails.apply([['north', station(47.2)]], ['south']);
+    skew += 3000;
+    const fetched = s.got.size, long = await turns(400, north, () => sent.has('north') && next === 60 && !tubes.size);
+    // (The tracks' tiles, level 18, of the station left, fetched since: none.)
+    const side = (y) => Math.sign(y - tileAt(18, 8, 47.1).y), theirs = side(tileAt(18, 8, 47).y);
+    const forNobody = [...s.got.keys()].slice(fetched).filter((url) => { const [z, , y] = url.split('/').slice(-3).map(Number); return z === 18 && side(y) === theirs; }).length;
+    const left = [...s.ground.lists.values()].filter((g) => g.state === 'tiles').length;
+    skew += 3000;
+    rails.apply([['south again', station(47)]], ['north']);
+    const again = await turns(400, south, () => sent.has('south again'));
+    const twice = [...s.got.values()].filter((n) => n > 2).length;
+    const line = `two stations of 400 tracks: ${halfWay ? 'the first left half read' : 'the first not half read'}, the second's profiles in ${long} turns ` +
+      `(${sent.get('north')} lines) with 60 tubes coming, the first's again in ${again} (${sent.get('south again')}); ${s.got.size} tiles, ` +
+      `${twice} fetched more than twice, ${forNobody} for nobody, ${mostTiles} kept at most, ${s.ground.lists.size} lists (${left} left waiting)`;
+    if (!(halfWay && sent.get('north') === 400 && sent.get('south again') === 400 && tubes.size === 0 && twice === 0 && mostTiles <= 64 + 1 &&
+          s.ground.lists.size <= 256 + 3 && forNobody === 0)) problems.push(line);
+    console.log(`the ground under lists of points: a coarser tile where one is not had or fails (${tried} tries), ${line} — ${problems.length ? 'WRONG' : 'as built'}`);
+  } finally {
+    performance.now = clock;
+    console.warn = warn;
+  }
+  for (const p of problems) console.log('  WRONG:', p);
+  if (problems.length) process.exitCode = 1;
 }
 
 /* ---- 17c. a view as a link (core/view-link.js, 5.18e): written and read back the same to its last digit, Google
@@ -3357,7 +3822,9 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
  * tunnel's north end as swisstopo maps it (tools/fixtures/runs-ceneri-north.json, made by tools/grouping-test.mjs
  * --fetch), its tiles coming in in 20 orders and its runs shuffled in 20: one grouping, the east line from its portal,
  * the line into the west tube from the junction, the viaduct's track into that. Up to 5.18h (longest first, hints from
- * the tubes before) 8 ways in 50 orders. */
+ * the tubes before) 8 ways in 50 orders. And to the last bit the same with the tiles of two other towns there (5.22a: up
+ * to then all the runs there were in one frame, a tube's length by where one had been: 1.2 % more or less with a town
+ * 1.3° north of it). */
 {
   const { fixtureTiles, loadInOrder, signature, seeded, shuffled } = await import('../tools/grouping-test.mjs');
   const { tubesFrom, TUBE_END, TUBE_POINT } = await import('../js/engine/tunnels/groups.js');
@@ -3369,11 +3836,20 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
     seen.add(signature(tubesFrom(shuffled(tiles.flatMap((t) => t.runs), seeded(100 + i)), {}, [])));
   }
   // (Since 5.18k the branches end 3 m inside the caverns' end walls, not 20 m: the line into the west tube from the
-  // junction 5960 m, the viaduct's track 300 m.)
-  const want = '2|89711,461037|89869,461544 4/2 5960; 2|89717,461037|89865,461564 1/2 6180; 2|89860,461562|89869,461535 1/4 300';
+  // junction 5965 m, the viaduct's track 304 m.)
+  const want = '2|89711,461037|89868,461545 4/2 5970; 2|89717,461037|89865,461564 1/2 6180; 2|89860,461562|89869,461535 1/4 300';
   if (seen.size !== 1) problems.push(`${seen.size} groupings: ${[...seen].join(' | ')}`);
   else if (!seen.has(want)) problems.push(`grouped as ${[...seen][0]}`);
-  console.log(`tube grouping: the Ceneri junction's tiles in 40 orders, ${seen.size} grouping${seen.size === 1 ? '' : 's'} (8 in 50 up to 5.18h) — ${problems.length ? `WRONG: ${problems.join('; ')}` : 'as built'}`);
+  const runs = tiles.flatMap((t) => t.runs);
+  const town = (dLon, dLat) => runs.map((r) => ({ ...r, points: Float64Array.from(r.points, (v, i) => v + (i % 2 ? dLat : dLon)) }));
+  const alone = tubesFrom(runs), among = tubesFrom([...town(-1.1, 1.3), ...runs, ...town(0.4, -0.2)]);
+  const moved = alone.map((t) => {
+    const q = among.find((o) => o.key === t.key);
+    return !q || q.points.length !== t.points.length ? Infinity : Math.max(Math.abs(q.length - t.length), ...q.points.map((v, i) => Math.abs(v - t.points[i])));
+  });
+  if (among.length !== 3 * alone.length) problems.push(`${among.length} tubes in three towns of ${alone.length} each`);
+  if (moved.some((d) => d !== 0)) problems.push(`with two other towns' tiles its tubes ${moved.map((d) => d.toFixed(2)).join(', ')} m or degrees otherwise`);
+  console.log(`tube grouping: the Ceneri junction's tiles in 40 orders, ${seen.size} grouping${seen.size === 1 ? '' : 's'} (8 in 50 up to 5.18h), the same with two other towns' there — ${problems.length ? `WRONG: ${problems.join('; ')}` : 'as built'}`);
   if (problems.length) process.exitCode = 1;
 }
 

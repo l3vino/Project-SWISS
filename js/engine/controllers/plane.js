@@ -68,7 +68,7 @@ import { KEY } from '../camera.js';
 import { Jet } from '../aircraft/jet.js';
 import { air } from '../aircraft/atmosphere.js';
 import { groundSample } from '../terrain/ground.js';
-import { insideBore, boreRoom } from '../tunnels/bore.js';
+import { boreRoom } from '../tunnels/bore.js';
 
 const DEG = Math.PI / 180;
 
@@ -211,13 +211,14 @@ export class PlaneController {
     controls.brake = (keys & KEY.DOWN) !== 0;
     controls.level = params.planeLevel !== false;
     this.viewMode = params.planeView === 'nose' ? 'nose' : 'path';
-    this.tunnelAt = params.flyThrough ? null : params.tunnelAt;
-    this.roomAt = params.flyThrough ? null : params.tunnelRoomAt;
-    // In a tunnel's room what is built is cut away (tunnels.js roomAt): its solids do not count there.
-    const jet = this.jet, solid = solids?.active && !params.flyThrough && !this.roomAt?.(camera.lon, camera.lat, camera.height - PLANE.eye) ? solids : null;
+    const under = this.under = params.underground ?? null, wheels = camera.height - PLANE.eye;
+    under?.here(camera, wheels, ground);
+    // In a tunnel's room what is built is cut away (tunnels/placed.js roomAt): its solids do not count there.
+    const jet = this.jet, solid = solids?.active && !params.flyThrough && !under?.cleared(camera.lon, camera.lat, wheels) ? solids : null;
     jet.target = Math.min(jet.target, PLANE.most * air(camera.height, this.air).sound);
     if (jet.onGround) this.#rolling(dt, controls, camera, ground, solid);
     else this.#flying(dt, controls, camera, ground, solid);
+    under?.put(camera, camera.height - PLANE.eye, this.#tube(camera));
     if (!this.crashed) this.#view(dt, camera);
   }
 
@@ -247,7 +248,7 @@ export class PlaneController {
     if (!solid || (way.east === 0 && way.north === 0)) return false;
     // (Nor where the step goes into a tunnel's room.)
     camera.offsetLonLat(way.east, way.north, this.target);
-    if (this.roomAt?.(this.target.lon, this.target.lat, camera.height + way.up - PLANE.eye)) return false;
+    if (this.under?.cleared(this.target.lon, this.target.lat, camera.height + way.up - PLANE.eye)) return false;
     const at = solid.toLocal(camera.lon, camera.lat, camera.height, this.local), goal = this.goal;
     goal.x = at.x + way.east;
     goal.y = at.y + way.north;
@@ -257,15 +258,20 @@ export class PlaneController {
     return this.contacts.length > 0;
   }
 
-  /* The tunnel the airframe is in (its wheels in the bore's lower part), or null. */
+  /* The tunnel the airplane is in where the step has brought it, come in by its mouth (tunnels/bore.js Underground), or
+   * null. */
   #tube(camera) {
-    return this.tunnelAt ? insideBore(this.tunnelAt, camera.lon, camera.lat, camera.height - PLANE.eye, PLANE.eye + PLANE.fin) : null;
+    return this.under?.at(camera.lon, camera.lat, camera.height - PLANE.eye) ?? null;
   }
 
-  /* In a tunnel: whether a wing is against its walls or the fin against its vault. */
-  #tunnelWalls(camera) {
+  /* In a tunnel: whether a wing is against its walls or the fin against its vault, or the step went out of it into the
+   * mountain (past its closed end: up to 5.18y it was set on the hillside over it). */
+  #tunnelWalls(camera, ground) {
     const tube = this.#tube(camera);
-    if (!tube) return false;
+    if (!tube) {
+      return Boolean(this.under?.inside) && ground.sample(camera.lon, camera.lat, this.here) && this.here.accurate &&
+        this.here.height > camera.height + PLANE.fin;
+    }
     const wheels = camera.height - PLANE.eye - tube.floor;
     return camera.height + PLANE.fin > tube.top || Math.abs(tube.across) > boreRoom(tube, wheels + 0.5, wheels + PLANE.eye + 0.5, PLANE.radius);
   }
@@ -283,7 +289,12 @@ export class PlaneController {
     if (this.#walls(camera, solid, way)) { this.#crash(camera, -Infinity); return; }
     camera.translate(way.east, way.north, way.up);
     jet.transport(way.east, way.north, camera.lat);
-    if (this.#tunnelWalls(camera)) { this.#crash(camera, -Infinity); return; }
+    if (this.#tunnelWalls(camera, ground)) {
+      // (Where the step began: in the tunnel, not in the rock round it.)
+      camera.translate(-way.east, -way.north, -way.up);
+      this.#crash(camera, -Infinity);
+      return;
+    }
     const floor = this.#floor(camera, ground, solid, 0.5);
     if (!Number.isFinite(floor)) { this.aboveGround = null; return; }
     this.aboveGround = camera.height - floor;
@@ -317,19 +328,19 @@ export class PlaneController {
       return;
     }
     this.waiting = false;
-    const slope = this.here.gradE * Math.sin(jet.heading) + this.here.gradN * Math.cos(jet.heading);
+    const level = this.here.height, slope = this.here.gradE * Math.sin(jet.heading) + this.here.gradN * Math.cos(jet.heading);
     const lifted = jet.stepGround(dt, controls, camera.height, slope, way);
     if (this.#walls(camera, solid, way)) {
       // Into a wall: at walking pace it only stops; faster, a crash.
-      if (jet.speed > 15) { this.#crash(camera, this.here.height); return; }
+      if (jet.speed > 15) { this.#crash(camera, level); return; }
       jet.v[0] = jet.v[1] = jet.v[2] = 0;
       way.east = way.north = way.up = 0;
     }
     camera.translate(way.east, way.north, 0);
-    if (this.#tunnelWalls(camera)) {
-      // A wing against a tunnel's wall: at walking pace it only stops; faster, a crash.
-      if (jet.speed > 15) { this.#crash(camera, this.here.height); return; }
+    if (this.#tunnelWalls(camera, ground)) {
+      // A wing against a tunnel's wall: back to where it was; at walking pace it only stops, faster, a crash.
       camera.translate(-way.east, -way.north, 0);
+      if (jet.speed > 15) { this.#crash(camera, level); return; }
       jet.v[0] = jet.v[1] = jet.v[2] = 0;
       way.east = way.north = way.up = 0;
     }

@@ -1,5 +1,5 @@
 {
- "build": "5.18y",
+ "build": "5.22a",
  "files": [
   "css/ui.css",
   "js/adapters/adapter.js",
@@ -59,6 +59,7 @@
   "js/engine/passes/label.js",
   "js/engine/passes/path.js",
   "js/engine/passes/sky.js",
+  "js/engine/passes/slots.js",
   "js/engine/passes/terrain.js",
   "js/engine/passes/tunnels.js",
   "js/engine/profiler.js",
@@ -68,6 +69,7 @@
   "js/engine/shaders/buildings.wgsl",
   "js/engine/shaders/cables.wgsl",
   "js/engine/shaders/common.wgsl",
+  "js/engine/shaders/cut.wgsl",
   "js/engine/shaders/frame.wgsl",
   "js/engine/shaders/imagery.wgsl",
   "js/engine/shaders/label.wgsl",

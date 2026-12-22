@@ -12,7 +12,9 @@ import { FlyController } from '../js/engine/controllers/fly.js';
 import { Camera, KEY } from '../js/engine/camera.js';
 import { DEG } from '../js/core/math.js';
 import { air } from '../js/engine/aircraft/atmosphere.js';
-import { PlacedTube, TubeQuery } from '../js/engine/tunnels/placed.js';
+import { box, horseshoe } from '../js/engine/tunnels/sections.js';
+import { TUBE_END } from '../js/engine/tunnels/groups.js';
+import { M_LAT, metresLon, tubeAlong, queryOf, underground } from './tubes.mjs';
 
 const GROUND = 500;
 const LON = 7.5, LAT = 46.5;
@@ -443,9 +445,10 @@ const off = (a, b) => Math.abs(a / b - 1);
 }
 
 /* ---------------- a tunnel (5.18b) ----------------
- * A stand-in box tunnel running north 200 m under a hill 20 m high, 8 m wide
- * and 4 m high (or 2 m), walkways 1 m wide and 0.3 m up either side, its
- * collar 2 m out of the hill: what tunnels.js boreAt answers. */
+ * A box tunnel running north 200 m under a hill 20 m high, 8 m wide and 4 m
+ * high (or as high as told), walkways 1 m wide and 0.3 m up either side, its
+ * collar 2 m out of the hill (tubes.mjs; falling into tunnels, and going in by
+ * their mouths: tunnel-test.mjs). */
 const HILL = { from: 0, to: 200, height: 20 };
 const hill = {
   sample(lon, lat, out) {
@@ -456,16 +459,11 @@ const hill = {
   highest: () => GROUND + HILL.height,
   settled: () => true,
 };
-const tunnel = (high) => (lon, lat, feet) => {
-  const n = (lat - LAT) * 111195, e = (lon - LON) * 111320 * Math.cos(LAT * DEG);
-  const floor = GROUND, top = floor + high;
-  if (n < HILL.from - 2 || n > HILL.to || Math.abs(e) > 4.5 || feet < floor - 2 || feet > top + 0.5) return null;
-  return { s: n, floor, ground: floor + (Math.abs(e) > 3 ? 0.3 : 0), top, across: e, half: 4, wallHalf: 4, wallTop: high,
-    archY: 0, archA: 0, archH: 0, rightX: 1, rightY: 0 };
-};
+const HERE = { lon: LON, lat: LAT }, mLon = metresLon(LAT);
+const tunnel = (high, collar = 2) => tubeAlong(HERE, [[0, HILL.from], [0, HILL.to]], box({ width: 8, height: high, walkway: 1, kerb: 0.3 }), GROUND, { collar });
 {
   // Walking north into it from the open: the tunnel's floor all the way, never the hill over it.
-  const s = walker({ ground: hill, p: { ...params, tunnelAt: tunnel(4) } });
+  const s = walker({ ground: hill, p: { ...params, underground: underground(tunnel(4)) } });
   s.camera.translate(0, -20, 0);
   step(s, 0);
   let highest = -Infinity;
@@ -491,12 +489,7 @@ const tunnel = (high) => (lon, lat, feet) => {
     highest: () => GROUND + 20,
     settled: () => true,
   };
-  const bore = (lon, lat, feet) => {
-    const n = (lat - LAT) * 111195;
-    if (n < 0) return null;
-    return tunnel(4)(lon, lat, feet);
-  };
-  const s = walker({ ground: face, p: { ...params, tunnelAt: bore } });
+  const s = walker({ ground: face, p: { ...params, underground: underground(tunnel(4, 0)) } });
   s.camera.translate(0, -10, 0);
   step(s, 0);
   let highest = -Infinity;
@@ -506,7 +499,7 @@ const tunnel = (high) => (lon, lat, feet) => {
 }
 {
   // A low tunnel: a jump stops at its vault (the head 1.75 m up, the vault 2 m).
-  const s = walker({ ground: hill, p: { ...params, tunnelAt: tunnel(2) } });
+  const s = walker({ ground: hill, p: { ...params, underground: underground(tunnel(2)) } });
   s.camera.translate(0, 50, 0);
   s.camera.setHeight(GROUND + s.walk.eye);
   step(s, 0);
@@ -518,18 +511,18 @@ const tunnel = (high) => (lon, lat, feet) => {
 }
 {
   // A castle's wall modelled down into the hill across the tunnel 40 m in (5.17d): cut away along the bore (its room,
-  // tunnels.js roomAt), so walking north goes through it; where the bore is not, it stops you.
+  // placed.js roomAt), so walking north goes through it; were it not, it would stop you.
   const wall = { ...building({}), sweep(from, to, radius) { if (to.y > 40 - radius) to.y = Math.max(from.y, 40 - radius); return to; } };
-  const room = (lon, lat, feet) => tunnel(4)(lon, lat, feet) !== null && Math.abs((lon - LON) * 111320 * Math.cos(LAT * DEG)) <= 4;
-  const through = walker({ ground: hill, solids: wall, p: { ...params, tunnelAt: tunnel(4), tunnelRoomAt: room } });
-  const stopped = walker({ ground: hill, solids: wall, p: { ...params, tunnelAt: tunnel(4) } });
+  const through = walker({ ground: hill, solids: wall, p: { ...params, underground: underground(tunnel(4)) } });
+  const uncut = Object.assign(underground(tunnel(4)), { cleared: () => false });
+  const stopped = walker({ ground: hill, solids: wall, p: { ...params, underground: uncut } });
   for (const s of [through, stopped]) { s.camera.translate(0, 30, 0); s.camera.setHeight(GROUND + s.walk.eye); step(s, 0); run(s, 12, KEY.FORWARD); }
   report('a wall across a tunnel is cut away along it', northOf(through) > 44 && northOf(stopped) <= 40 - 0.3 + 0.05,
     `${northOf(through).toFixed(1)} m north through it (the wall at 40 m); without the bore's room stopped at ${northOf(stopped).toFixed(2)} m`);
 }
 {
   // On the hill over it: never taken in.
-  const s = walker({ ground: hill, height: GROUND + HILL.height + params.eyeHeight, p: { ...params, tunnelAt: tunnel(4) } });
+  const s = walker({ ground: hill, height: GROUND + HILL.height + params.eyeHeight, p: { ...params, underground: underground(tunnel(4)) } });
   s.camera.translate(0, 100, 0);
   s.camera.setHeight(GROUND + HILL.height + s.walk.eye);
   step(s, 0);
@@ -546,7 +539,7 @@ const tunnel = (high) => (lon, lat, feet) => {
   const camera = new Camera({ lon: LON, lat: LAT + 5 / 111195, height: GROUND + params.eyeHeight + 1, yaw: 0.15, pitch: 0, speed: 1000 });
   const fly = new FlyController();
   fly.enter();
-  const p = { ...params, tunnelAt: tunnel(6) };
+  const p = { ...params, underground: underground(tunnel(6)) };
   let highest = -Infinity, widest = 0;
   for (let i = 0; i < 18; i++) {
     fly.step(DT, KEY.FORWARD, 0, camera, hill, p);
@@ -560,30 +553,13 @@ const tunnel = (high) => (lon, lat, feet) => {
 
 {
   // Tubes running into each other (5.17m): a branch 5 m wide leaving the 8 m tunnel eastwards at 100 m, both under
-  // the hill (placed.js TubeQuery boreAt itself, over two stand-in placed tubes, as the render thread keeps them). Walking east from the tunnel's middle into the
-  // branch: the tunnel's east wall (4 m) does not hold you where the branch opens (up to 5.17l the first tube found
-  // answered, and its walls held you in it), and in the branch its walls hold you as any tunnel's.
-  const mLon = 111320 * Math.cos(LAT * DEG), M_LAT = 111195;
-  const record = (points, length, ends, half) => {
-    const xs = points.map(([e]) => LON + e / mLon), ys = points.map(([, n]) => LAT + n / M_LAT);
-    const p = new Float64Array(points.length * 5);
-    points.forEach(([e, n, s], k) => { p[k * 5] = LON + e / mLon; p[k * 5 + 1] = LAT + n / M_LAT; p[k * 5 + 2] = s; });
-    const pad = 30 / M_LAT;
-    return new PlacedTube({
-      key: `t${length}`, family: 1, length, points: p, sig: '', collarWidth: 0, portals: [null, null],
-      ends: ends.map(([e, n, dx, dy]) => ({ type: 1, lon: LON + e / mLon, lat: LAT + n / M_LAT, dirX: dx, dirY: dy })),
-      box: [Math.min(...xs) - pad, Math.min(...ys) - pad, Math.max(...xs) + pad, Math.max(...ys) + pad],
-      fit: [null, null], floor: Float32Array.of(GROUND, GROUND), floorStep: length,
-      section: { half, spring: 4, low: { top: 4, half }, arch: null, ceiling: 0, kerb: 0, walkway: 0 },
-    });
-  };
-  const main = record([[0, 0, 0], [0, 200, 200]], 200, [[0, 0, 0, -1], [0, 200, 0, 1]], 4);
-  const branch = record([[0, 100, 0], [100, 100, 100]], 100, [[0, 100, -1, 0], [100, 100, 1, 0]], 2.5);
-  const query = new TubeQuery();
-  query.tubes = [main, branch];
-  const tunnelAt = (lon, lat, feet) => query.boreAt(lon, lat, feet);
+  // the hill. Walking east from the tunnel's middle into the branch: the tunnel's east wall (4 m) does not hold you where
+  // the branch opens (up to 5.17l the first tube found answered, and its walls held you in it), and in the branch its
+  // walls hold you as any tunnel's.
+  const main = tubeAlong(HERE, [[0, 0], [0, 200]], box({ width: 8, height: 4 }), GROUND);
+  const branch = tubeAlong(HERE, [[0, 100], [100, 100]], box({ width: 5, height: 4 }), GROUND, { ends: [TUBE_END.JOIN, TUBE_END.PORTAL] });
   // Heading a little north of east (as one rarely walks straight): the branch's north wall holds you.
-  const s = walker({ ground: hill, yaw: 80 * DEG, p: { ...params, tunnelAt } });
+  const s = walker({ ground: hill, yaw: 80 * DEG, p: { ...params, underground: underground(main, branch) } });
   s.camera.translate(0, 100, 0);
   step(s, 0);
   // 20 s at a walking pace: 27 m.
@@ -600,14 +576,8 @@ const tunnel = (high) => (lon, lat, feet) => {
 {
   // A road tunnel's ventilation ceiling from 18 m in (5.18x's fix: sections.js ceilingSpan): short of it the room up to
   // the vault (7 m over the floor in the middle), under it up to the ceiling (5 m).
-  const M_LAT = 111195, points = Float64Array.of(LON, LAT, 0, 0, 0, LON, LAT + 200 / M_LAT, 200, 0, 0);
-  const query = new TubeQuery();
-  query.tubes = [new PlacedTube({
-    key: 'ceiling', family: 1, length: 200, points, sig: '', collarWidth: 0, portals: [null, null], fit: [null, null],
-    ends: [{ type: 1, lon: LON, lat: LAT, dirX: 0, dirY: -1 }, { type: 1, lon: LON, lat: LAT + 200 / M_LAT, dirX: 0, dirY: 1 }],
-    box: [LON - 0.001, LAT - 0.001, LON + 0.001, LAT + 0.003], floor: Float32Array.of(GROUND, GROUND), floorStep: 200,
-    section: { half: 5.25, spring: 3, low: { top: 3, half: 5.25 }, arch: { r: 4, y: 3 }, ceiling: 5, ceilingRuns: [18, 1e9], kerb: 0, walkway: 0 },
-  })];
+  const road = horseshoe({ width: 10.5, height: 7, spring: 3, ceiling: 5 });
+  const query = queryOf(tubeAlong(HERE, [[0, 0], [0, 200]], road, GROUND, { ceiling: [18, 1e9] }));
   const room = (s) => (query.boreAt(LON, LAT + s / M_LAT, GROUND)?.top ?? NaN) - GROUND;
   report('a road tunnel\'s headroom: the vault short of its ventilation ceiling, the ceiling under it', Math.abs(room(10) - 7) < 0.01 && Math.abs(room(30) - 5) < 0.01,
     `${room(10).toFixed(2)} m 10 m in, ${room(30).toFixed(2)} m 30 m in`);
@@ -617,14 +587,9 @@ const tunnel = (high) => (lon, lat, feet) => {
   // A road tunnel whose hillside starts in front of its portal as mapped (5.18x's third fix: clips.js frontOf, as at
   // Solduno): up to its foot the ground is the road, no bore (its walls hold nobody there); past it the floor; a walkway
   // where each starts, not before. What is built is still cut away from its mouth on (roomAt).
-  const M_LAT = 111195, mLon = 111320 * Math.cos(LAT * DEG), points = Float64Array.of(LON, LAT, 0, 0, 0, LON, LAT + 200 / M_LAT, 200, 0, 0);
-  const query = new TubeQuery(), end = { collar: 0, rise: 0 };
-  query.tubes = [new PlacedTube({
-    key: 'front', family: 1, length: 200, points, sig: '', collarWidth: 0, portals: [null, null], fit: [end, end], clips: [{ front: { bare: true, kerbs: [3.5, 5], start: 4 } }, null],
-    ends: [{ type: 1, lon: LON, lat: LAT, dirX: 0, dirY: -1 }, { type: 1, lon: LON, lat: LAT + 200 / M_LAT, dirX: 0, dirY: 1 }],
-    box: [LON - 0.001, LAT - 0.001, LON + 0.001, LAT + 0.003], floor: Float32Array.of(GROUND, GROUND), floorStep: 200,
-    section: { half: 5.25, spring: 3, low: { top: 3, half: 5.25 }, arch: { r: 4, y: 3 }, ceiling: 0, kerb: 0.25, walkway: 1 },
-  })];
+  const road = tubeAlong(HERE, [[0, 0], [0, 200]], horseshoe({ width: 10.5, height: 7, spring: 3, walkway: 1, kerb: 0.25 }), GROUND);
+  road.clips = [{ front: { bare: true, kerbs: [3.5, 5], start: 4 } }, null];
+  const query = queryOf(road), end = road.fit[0];
   const at = (s, a) => { const b = query.boreAt(LON + a / mLon, LAT + s / M_LAT, GROUND); return b ? (b.ground - GROUND).toFixed(2) : 'none'; };
   const found = [at(3, 0), at(4.3, 0), at(4.3, -4.8), at(4.3, 4.8), at(6, 4.8), at(199, 4.8)].join(' ');
   report('a road tunnel starts at its hillside\'s foot', found === 'none 0.00 0.25 0.00 0.25 0.25' && query.roomAt(LON, LAT + 1 / M_LAT, GROUND),

@@ -929,6 +929,29 @@ static double floor_weight(double d, double hold, double ramp) {
   return d <= 0 ? 1.0 : d >= ramp ? 0.0 : 1.0 - ease01(d / ramp);
 }
 
+/* The height a line of earth filled in over a tube (raises_only) has `s` metres along it: its pins', one at each of its
+ * points (js/engine/vector/portals.js), straight between them, level past its ends. Not eased from the ground under it
+ * (Stage 5.22a): by a portal that is the cliff the tube goes into, and along a tile's edge the earth climbed on with it
+ * past its end, a cone 2 m high over the tube. */
+static double earth_at(const Pins *pins, u32 line, double s) {
+  double s0 = -1e30, z0 = 0, s1 = 1e30, z1 = 0;
+  for (u32 q = 0; q < pins->n; q++) {
+    if (pins->line[q] != line) continue;
+    const double sq = pins->s[q];
+    if (sq <= s) { if (sq > s0) { s0 = sq; z0 = pins->z[q]; } }
+    else if (sq < s1) { s1 = sq; z1 = pins->z[q]; }
+  }
+  return s0 < -1e29 ? z1 : s1 > 1e29 ? z0 : z0 + (z1 - z0) * (s - s0) / (s1 - s0);
+}
+
+/* How far pin `q` lies over its road's own height there: the given profile's, else its fit's along the edge `e` (perS:
+ * the line's metres a metre of the piece). */
+static double pin_delta(const Prep *P, const Pins *pins, const ProfilePoint *given, u32 q, u32 e, double perS) {
+  double road;
+  if (!P->gCount || !given_at(given, P->gFirst, P->gCount, pins->s[q], &road)) road = P->fz[e] + P->fg[e] * ((pins->s[q] - P->s0) / perS);
+  return pins->z[q] - road;
+}
+
 static double edge_dz(const Prep *prep, const RoadPiece *pieces, const Pins *pins, const ProfilePoint *given, const u32 *list,
                       u32 from, u32 to, u32 bit, double mu, double mv, double x, double y, double zt, int *found, int *onFace,
                       double *inFace) {
@@ -948,9 +971,11 @@ static double edge_dz(const Prep *prep, const RoadPiece *pieces, const Pins *pin
      * ends), carried at most a few metres past the stretch it was fitted on. */
     double sv = (x - P->ax) * mu * P->ux + (y - P->ay) * mv * P->uy;
     /* (A line with a given profile, Stage 5.18d: that profile at the point itself, held to exactly; the tile beyond
-     * holds it there the same.) */
+     * holds it there the same. And earth over a tube: its pins'.) */
+    const int fill = raises_only(pieces[i].priority);
     double zr, tol = EDGE_TOL;
-    if (given_along(P, given, sv, &zr)) tol = 0.0;
+    if (fill) { zr = earth_at(pins, P->line, P->s0 + (P->s1 - P->s0) * sv / P->len); tol = 0.0; }
+    else if (given_along(P, given, sv, &zr)) tol = 0.0;
     else {
       if (sv < P->fa[e] - 4.0) sv = P->fa[e] - 4.0;
       if (sv > P->fb[e] + 4.0) sv = P->fb[e] + 4.0;
@@ -959,21 +984,12 @@ static double edge_dz(const Prep *prep, const RoadPiece *pieces, const Pins *pin
     /* Where the line comes off a bridge near here, the deck's height, eased
      * in as the profile does it (the pins are the same for both tiles), and
      * at the deck itself no leeway. */
-    if (pins->n && P->len > 0 && P->s1 != P->s0) {
+    if (!fill && pins->n && P->len > 0 && P->s1 != P->s0) {
       const double perS = (P->s1 - P->s0) / P->len, sl = P->s0 + sv * perS;
-      double wBest = 0, zBest = 0, wFloor = 0, zFloor = zr;
+      double wBest = 0, zBest = 0, wFloor = 0;
       for (u32 q = 0; q < pins->n; q++) {
-        if (pins->line[q] != P->line) continue;
-        double road = P->fz[e] + P->fg[e] * ((pins->s[q] - P->s0) / perS), zg;
-        if (P->gCount && given_at(given, P->gFirst, P->gCount, pins->s[q], &zg)) road = zg;   /* (as the profile is) */
-        const double delta = pins->z[q] - road;
-        /* (A floor lifts the road to it, never lowers it: Stage 5.18n.) */
-        if (pins->floor[q]) {
-          if (!(delta > 0) || !(pins->z[q] > zr)) continue;
-          const double w = floor_weight(sl - pins->s[q], pins->g[q], pin_ramp(delta)), lifted = zr + (pins->z[q] - zr) * w;
-          if (lifted > zFloor) { zFloor = lifted; if (w > wFloor) wFloor = w; }
-          continue;
-        }
+        if (pins->line[q] != P->line || pins->floor[q]) continue;
+        const double delta = pin_delta(P, pins, given, q, e, perS);
         if (m_abs(delta) > PIN_MOST && !pins->portal[q]) continue;
         const double ramp = pin_ramp(delta), d = m_abs(sl - pins->s[q]);
         if (d >= ramp) continue;
@@ -982,10 +998,19 @@ static double edge_dz(const Prep *prep, const RoadPiece *pieces, const Pins *pin
       }
       zr += (zBest - zr) * wBest;
       tol *= 1.0 - wBest;
-      if (zFloor > zr) { zr = zFloor; tol *= 1.0 - wFloor; }
+      /* Then the floors, as in the profile: each lifts what the pins made of the road, never lowers it (Stage 5.18n;
+       * up to 5.22a over the height it had before them, which undid every pin that lowers a road, along the edges). */
+      const double zPinned = zr;
+      for (u32 q = 0; q < pins->n; q++) {
+        if (pins->line[q] != P->line || !pins->floor[q] || !(pins->z[q] > zPinned)) continue;
+        const double delta = pin_delta(P, pins, given, q, e, perS);
+        if (!(delta > 0)) continue;
+        const double w = floor_weight(sl - pins->s[q], pins->g[q], pin_ramp(delta)), lifted = zPinned + (pins->z[q] - zPinned) * w;
+        if (lifted > zr) { zr = lifted; if (w > wFloor) wFloor = w; }
+      }
+      tol *= 1.0 - wFloor;
     }
     const double lo = zr - tol, hi = zr + tol;
-    const int fill = raises_only(pieces[i].priority);
     if (in <= 0) {
       const double pr = pieces[i].priority;
       if (!level || pr > prLevel || (pr == prLevel && (d < dLevel || (d == dLevel && zr < sLevel)))) {
@@ -1141,6 +1166,7 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
     if (pinP[npins]) linePortal[pinL[npins]] = 1;
     npins++;
   }
+  const Pins pinSet = { pinS, pinZ, pinG, pinL, pinP, pinF, npins };
 
   /* Each piece measured; the ones whose ground is already level across are left out. */
   for (u32 i = 0; i < count; i++) {
@@ -1638,6 +1664,12 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
     LineProfile *L = &lines[best];
     if (!L->count) { L->done = 1; continue; }
     u32 first = L->first, n = L->count;
+    /* (Earth over a tube: its pins' height, whatever the ground under it does.) */
+    if (raises_only(L->priority)) {
+      for (u32 k = first; k < first + n; k++) pz[k] = earth_at(&pinSet, best, ps[k]);
+      L->done = 1;
+      continue;
+    }
     double g = L->grade > 0 ? L->grade : 1.0;
     /* The anchored heights (1e30: none). Near a tunnel's portal (Stage 5.17e) the line is held at the floor by its pin,
      * not anchored to a junction's height (an apron, the road's first metres out of it: a road meeting it a few metres
@@ -1808,7 +1840,6 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
    * edges' rules are blended in by how near each is. */
   u32 moved = 0;
   double worstCut = 0, worstFill = 0, worstEdge = 0;
-  const Pins pinSet = { pinS, pinZ, pinG, pinL, pinP, pinF, npins };
   u8 *recompute = (u8 *)take(T.n + 4u, &oom);
   u8 *faceCode = (u8 *)take(T.n + 4u, &oom);
   double *zNew = (double *)take(T.n * 8u + 8u, &oom);

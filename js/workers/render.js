@@ -35,6 +35,8 @@ import { Clipmap, BAND_NEAR } from '../engine/imagery/clipmap.js';
 import { VectorTiles } from '../engine/vector/tiles.js';
 import { PIECE_FLOATS, TRACK_FLOATS } from '../engine/vector/pieces.js';
 import { TunnelView, EYE } from '../engine/tunnels/view.js';
+import { Underground } from '../engine/tunnels/bore.js';
+import { CUT_FLOATS, CUT_MOST } from '../engine/tunnels/cuts.js';
 import { LIFT_EVERY } from '../engine/tunnels/portal-checks.js';
 import { journalOf } from '../engine/journal.js';
 import { AutoScale } from '../engine/autoscale.js';
@@ -94,10 +96,6 @@ let streamFrames = 0;   // frames streamed (the tunnels' portals are checked aga
  * is cut into equal substeps no longer than 1/120 s, which keeps jumps and
  * landings the same at 30 fps and at 240. */
 const PHYSICS_HZ = 120;
-/* holdInBore: metres a tube that changed under the camera may have moved off it, and the camera itself since the
- * last step (a jump of its own, as a place searched for, is not one of the tunnel's). */
-const BORE_HOLD_OFF = 25, BORE_HOLD_JUMP = 1;
-
 /* Eyes sit at about 93.6% of standing height in adults. */
 const EYE_RATIO = 0.936;
 
@@ -291,10 +289,9 @@ rpc.on('init', async ({ canvas, wasmModule, settings, size, camera: startCamera 
     return null;
   }) ?? noThread() });
   tunnels.setEnabled(settings.layerTunnels !== false && !tunnels.thread.missing);
-  // Flying goes into them (controllers/fly.js): their floor is the ground there.
-  physics.tunnelAt = (lon, lat, feet) => (tunnels.enabled ? tunnels.boreAt(lon, lat, feet) : null);
-  // What is built is cut away along them (buildings.wgsl fsCut): there the buildings' solids do not count.
-  physics.tunnelRoomAt = (lon, lat, feet) => tunnels.roomAt(lon, lat, feet);
+  // The body goes into them by their mouths (tunnels/bore.js, controllers/): their floor is the ground there, and the
+  // solids of what is built, cut away along them (buildings.wgsl fsCut), do not count.
+  physics.underground = new Underground(tunnels);
   if (startCamera?.mode === 'walk') {
     // Back where the last session stood: settle onto the ground as it loads,
     // rather than stand on the first coarse tile and drop when detail lands.
@@ -510,14 +507,13 @@ function step(dt) {
     // A bank left by a flight cut short levels out.
     camera.level(dt);
     gatherSolids(dt);
-    holdInBore();
+    physics.underground.follow(camera);
     const n = Math.max(1, Math.ceil(dt * PHYSICS_HZ));
     const h = dt / n;
     for (let i = 0; i < n; i++) {
       // A press acts once, on the first substep.
       controller.step(h, input.keys, i === 0 ? input.pressed : 0, camera, ground, physics, solids);
     }
-    noteBore();
     if (mode === 'plane') flyPlane();
   }
   input.pressed = 0;
@@ -691,7 +687,10 @@ const arrivalWatch = { until: -Infinity, next: 0, moves: 0, moved: 0, lifts: 0 }
 function clearArrival() {
   // A flight under way keeps clear by its plan; the walker it took off
   // from stands nowhere meanwhile (its watch would look round the camera).
-  if (flight.active) return;
+  // In a tunnel, or put where one is still to come, the ground is over the
+  // body and what is built there is cut away: neither moves it (5.22a: put
+  // in one within ARRIVAL_WATCH.seconds of a flight, the eye was lifted out).
+  if (flight.active || physics.underground.inside || physics.underground.waiting) return;
   const w = controllers.walk;
   if (mode === 'fly') { aboveDrawnGround(); return; }
   if (mode !== 'walk') { arrivalWatch.until = -Infinity; return; }
@@ -734,7 +733,7 @@ function clearArrival() {
  */
 const drawnHere = groundSample();
 function aboveDrawnGround() {
-  if (flight.active || simTime >= arrivalWatch.until) return;
+  if (simTime >= arrivalWatch.until) return;
   if (!ground.drawnSample(camera.lon, camera.lat, drawnHere) || !drawnHere.accurate) return;
   const least = drawnHere.height + physics.eyeHeight;
   if (camera.height < least - 1e-3) { camera.setHeight(least); arrivalWatch.lifts++; }
@@ -770,34 +769,6 @@ function standClear(reach, look = false, fits = LANDING_ROOM.least) {
   return Math.hypot(spot.x, spot.y);
 }
 standClear.inside = false;   // the last move was out of a building (else away from a wall)
-
-/* The bore the camera was in after the last step, and its floor there (holdInBore). */
-const lastBore = { record: null, floor: 0, lon: 0, lat: 0 }, boreScratch = {};
-
-/* A tunnel that changed under the camera (5.17w): a tube took another's place, its open end moved on with the road
- * tiles round it; its line moved over a few metres where the tracks sharing its bore changed, its floor came from a
- * whole tunnel traced since, metres or tens of metres off the one before. The camera goes with it: into the nearest
- * place inside its bore, as high over its floor as it was. Up to 5.17v it was left outside the bore under the
- * hillside, and the controllers set it on the hillside's surface (5.17w's runs: 650 m over the Ceneri base tunnel,
- * 1.5 km in). Only where it is in no bore now, was in one after the last step and has not moved off since (a jump
- * of the camera itself is not one of the tunnel's); out of a portal, or up out of its open mouth, there is no bore's
- * own stretch near and nothing moves. */
-function holdInBore() {
-  if (!lastBore.record || !tunnels?.enabled) return;
-  const feet = camera.height - walkerEye();
-  if (tunnels.boreAt(camera.lon, camera.lat, feet, boreScratch)) return;
-  const mx = 111320 * Math.cos((camera.lat * Math.PI) / 180);
-  if (Math.hypot((camera.lon - lastBore.lon) * mx, (camera.lat - lastBore.lat) * 111132) > BORE_HOLD_JUMP) return;
-  const b = tunnels.boreNear(camera.lon, camera.lat, BORE_HOLD_OFF, boreScratch);
-  if (b) camera.setLonLatHeight(b.lon, b.lat, camera.height + b.floor - lastBore.floor);
-}
-
-/* After the step: the bore the camera is in (holdInBore). */
-function noteBore() {
-  const b = tunnels?.enabled ? tunnels.boreAt(camera.lon, camera.lat, camera.height - walkerEye(), boreScratch) : null;
-  lastBore.record = b ? b.record : null;
-  if (b) { lastBore.floor = b.floor; lastBore.lon = camera.lon; lastBore.lat = camera.lat; }
-}
 
 /* The walker's eye over its feet now (lower while sneaking: walk.js, CROUCH). */
 function walkerEye() {
@@ -1543,11 +1514,11 @@ function drawnSummary() {
   let portalTiles = 0, cutTiles = 0;
   for (const k of kinds) { if (k === 2) portalTiles++; else if (k === 3) cutTiles++; }
   return {
-    terrain: terrainPass?.draws.length ?? 0, portals: portalTiles, cut: cutTiles, cutPieces: terrainPass?.cutSegments ?? 0,
+    terrain: terrainPass?.draws.length ?? 0, portals: portalTiles, cut: cutTiles, cutPieces: terrainPass?.bores.pieces ?? 0,
     triangles: Math.round((terrainPass?.triangles ?? 0) + (buildingsPass?.triangles ?? 0) + (tunnelsPass?.triangles ?? 0)),
     buildings: buildingsPass?.draws.length ?? 0, cutBuildings: buildingsPass?.cutTiles ?? 0,
     tunnels: tunnelsPass?.draws.length ?? 0, inside: Boolean(tunnels?.meshes.some((m) => m.inside)),
-    meeting: tunnelsPass?.meeting ?? 0, meetPieces: tunnelsPass?.meetPieces ?? 0,
+    meeting: tunnelsPass?.meets.used ?? 0, meetPieces: tunnelsPass?.meets.pieces ?? 0,
   };
 }
 
@@ -1775,7 +1746,7 @@ function startReporting() {
 
 /** The tunnels near the camera, for the probe. */
 /* The eye's adaptation (5.18b): towards the light at the eye (1 outside, in a tunnel its lamps' and the daylight
- * falling in, tunnels.js eyeLight), in stops a second (EYE: to the dark slower than back to daylight), as the
+ * falling in, view.js eyeLight), in stops a second (EYE: to the dark slower than back to daylight), as the
  * frame's eyeGain (common.wgsl present: the scene times it before the tone curve). */
 const eye = { gain: 1, light: 1 };
 function adaptEye(dt) {
@@ -1785,6 +1756,10 @@ function adaptEye(dt) {
   eye.gain = 2 ** (Math.abs(want - now) <= step ? want : now + Math.sign(want - now) * step);
   frameUniforms.eyeGain = eye.gain;
 }
+
+/* The terrain's tiles drawn cut along the bores (passes/terrain.js kinds: 3), and how many pieces of them one holds. */
+const cutDraws = () => (terrainPass ? terrainPass.draws.filter((t, i) => terrainPass.kinds[i] === 3) : []);
+const piecesOf = (t) => (t.cut?.data?.length ?? 0) / CUT_FLOATS;
 
 /* The tunnels for the probe: the view's report (view.js: the tunnels' thread's, with what this thread knows), and
  * what is drawn of them here. */
@@ -1802,14 +1777,18 @@ async function tunnelsReport() {
     portalTiles: terrainPass ? [...terrainPass.kinds.subarray(0, terrainPass.draws.length)].filter((k) => k === 2).length : 0,
     // The terrain and what is built cut away along them: the tubes' cuts, the terrain's tiles with segments and how
     // many, the building tiles drawn with one.
-    cuts: { tubes: tunnels.cuts.length, terrain: terrainPass?.cutTiles ?? 0, segments: terrainPass?.cutSegments ?? 0, tiles: buildingsPass?.cutTiles ?? 0 },
+    cuts: { tubes: tunnels.cuts.length, terrain: terrainPass?.bores.used ?? 0, segments: terrainPass?.bores.pieces ?? 0, tiles: buildingsPass?.cutTiles ?? 0 },
     // Tubes drawn with the pieces of others running into them (passes/tunnels.js fsMeet), and how many pieces.
-    meeting: tunnelsPass?.meeting ?? 0, meetPieces: tunnelsPass?.meetPieces ?? 0,
+    meeting: tunnelsPass?.meets.used ?? 0, meetPieces: tunnelsPass?.meets.pieces ?? 0,
+    // In view, but without a slot this frame: tubes, portals' grids, others' pieces, the terrain's tiles (passes/slots.js).
+    without: { tubes: tunnelsPass?.without ?? 0, grids: tunnelsPass?.clips.without ?? 0, meets: tunnelsPass?.meets.without ?? 0, tiles: terrainPass?.bores.without ?? 0 },
+    grids: tunnelsPass?.clips.used ?? 0,
     drawnLevels: terrainPass ? terrainPass.draws.map((t, i) => `${t.z}${['', 'm', 'p', 'c'][terrainPass.kinds[i]]}`).join(' ') : '',
     // Drawn terrain tiles holding more of the bores' pieces than their slot does (passes/terrain.js: the nearest the
-    // camera kept).
-    crowded: terrainPass ? terrainPass.draws.filter((t) => (t.cut?.data?.length ?? 0) > 31 * 20).map((t) => ({
-      z: t.z, pieces: t.cut.data.length / 20, rect: [t.rect.west, t.rect.south, t.rect.east, t.rect.north] })) : [],
+    // camera kept), and the most a tile cut along them holds.
+    crowded: cutDraws().filter((t) => piecesOf(t) > CUT_MOST).map((t) => ({
+      z: t.z, pieces: piecesOf(t), rect: [t.rect.west, t.rect.south, t.rect.east, t.rect.north] })),
+    mostPieces: cutDraws().reduce((most, t) => Math.max(most, piecesOf(t)), 0),
   };
 }
 

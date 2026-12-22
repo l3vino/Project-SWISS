@@ -38,6 +38,9 @@ const JOIN_LOOK = 20;
  * Gotthard road tunnel's wide north portal at Göschenen are one bore; twin
  * single-track tubes (17 m and more) are not. */
 const TUBE_APART = 15;
+/* Metres their boxes lie apart, runs have nothing to do with each other (apart): more than two bores' lines may, and a
+ * curve bulges out between its nodes. */
+const RUNS_APART = 25;
 const TUBE_PARALLEL = 0.8;
 const TUBE_SHARE = 0.3;
 const SHARE_STEP = 4;
@@ -103,16 +106,55 @@ const M_LAT = 111132;
  *              a line beside its spine comes out of the hill, where that is past its end; else none) }, …] }]
  */
 export function tubesFrom(runs, priority = {}, hints = []) {
-  if (!runs.length) return [];
+  return apart(runs).flatMap((near) => tubesOf(near, priority, hints));
+}
+
+/* The runs in groups that have nothing to do with each other: of one family, and nowhere within RUNS_APART. (5.22a: each
+ * group's tubes are made in metres of its own place. In one frame for all the runs there were, a degree of longitude was
+ * as long as half-way between the northernmost and the southernmost town visited: the passage at Lugano's station, 100.1 m
+ * long, was 99.0 m after a look at Olten, and with that of the lower section passages under 100 m have.) */
+function apart(runs) {
+  const boxes = runs.map((r) => boxOf([r])), near = joiner(runs.length), dLat = RUNS_APART / M_LAT;
+  // From the west: each with those begun before it that reach as far.
+  let open = [];
+  for (const i of boxes.map((_, k) => k).sort((a, b) => boxes[a].w - boxes[b].w)) {
+    const b = boxes[i], dLon = RUNS_APART / (111320 * Math.cos((Math.max(-b.s, b.n) * Math.PI) / 180));
+    open = open.filter((j) => boxes[j].e >= b.w - dLon);
+    for (const j of open) if (runs[j].family === runs[i].family && boxes[j].n >= b.s - dLat && boxes[j].s <= b.n + dLat) near.join(i, j);
+    open.push(i);
+  }
+  return near.groups(runs);
+}
+
+/* The box round runs, degrees. */
+function boxOf(runs) {
+  const b = { w: Infinity, s: Infinity, e: -Infinity, n: -Infinity };
+  for (const { points: p } of runs) {
+    for (let i = 0; i < p.length; i += 2) { b.w = Math.min(b.w, p[i]); b.e = Math.max(b.e, p[i]); b.s = Math.min(b.s, p[i + 1]); b.n = Math.max(b.n, p[i + 1]); }
+  }
+  return b;
+}
+
+/* Things joined two at a time (union–find), by their numbers up to n: join(i, j), and groups(things), them in lists of
+ * those joined, each list and the lists in the things' order. */
+function joiner(n) {
+  const parent = Array.from({ length: n }, (_, i) => i);
+  const find = (i) => { while (parent[i] !== i) i = parent[i] = parent[parent[i]]; return i; };
+  return {
+    join(i, j) { parent[find(i)] = find(j); },
+    groups(things) {
+      const lists = new Map();
+      things.forEach((t, i) => { const r = find(i); if (!lists.has(r)) lists.set(r, []); lists.get(r).push(t); });
+      return [...lists.values()];
+    },
+  };
+}
+
+/* tubesFrom for runs that may have to do with each other. */
+function tubesOf(runs, priority, hints) {
   // A local frame in metres round the middle of the runs' box (not their mean, summed as they came: 5.18j, a tube's
   // end on its key's 10 m rounding came out under one name or the other by the last bits of the sum).
-  let w = Infinity, s = Infinity, e = -Infinity, n = -Infinity;
-  for (const r of runs) {
-    for (let i = 0; i < r.points.length; i += 2) {
-      w = Math.min(w, r.points[i]); e = Math.max(e, r.points[i]); s = Math.min(s, r.points[i + 1]); n = Math.max(n, r.points[i + 1]);
-    }
-  }
-  const lon0 = (w + e) / 2, lat0 = (s + n) / 2;
+  const box = boxOf(runs), lon0 = (box.w + box.e) / 2, lat0 = (box.s + box.n) / 2;
   const M_LON = 111320 * Math.cos((lat0 * Math.PI) / 180);
   const frame = { lon0, lat0, M_LON };
 
@@ -188,17 +230,14 @@ export function tubesFrom(runs, priority = {}, hints = []) {
   for (let i = 0; i < ends.length; i++) if (!used[ends[i].run] && ends[i].mate < 0) chains.push(walk(i));
   for (let i = 0; i < rs.length; i++) if (!used[i]) chains.push(walk(2 * i));
 
-  // 3. Chains beside each other share a bore (union–find).
-  const parent = chains.map((_, i) => i);
-  const find = (i) => { while (parent[i] !== i) i = parent[i] = parent[parent[i]]; return i; };
+  // 3. Chains beside each other share a bore.
+  const sharing = joiner(chains.length);
   for (let a = 0; a < chains.length; a++) for (let b = a + 1; b < chains.length; b++) {
     const A = chains[a], B = chains[b];
     if (A.family !== B.family || !boxesNear(A.box, B.box, TUBE_APART)) continue;
     const [short, long] = A.length <= B.length ? [A, B] : [B, A];
-    if (sharesBore(short, long)) parent[find(a)] = find(b);
+    if (sharesBore(short, long)) sharing.join(a, b);
   }
-  const clusters = new Map();
-  chains.forEach((c, i) => { const r = find(i); if (!clusters.has(r)) clusters.set(r, []); clusters.get(r).push(c); });
 
   // 4. Per cluster, bores: the chain a hint lies on (the highest rank), else the longest up to SPINE_CAP, else the one
   // from the stronger end, else from the east (firstOf), is a spine; what lies beside it, its width; what lies beyond,
@@ -215,7 +254,7 @@ export function tubesFrom(runs, priority = {}, hints = []) {
     return best;
   };
   const tubes = [];
-  for (let members of clusters.values()) {
+  for (let members of sharing.groups(chains)) {
     while (members.length) {
       const ranks = hs.length && members.length > 1 ? members.map(rankOf) : null;
       let si = 0;

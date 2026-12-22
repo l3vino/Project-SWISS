@@ -1015,6 +1015,25 @@ export class VectorTiles {
   }
 
   /**
+   * The tunnels' runs (engine/tunnels/runs.js) of the detail tiles within `within` metres of a place; null while one of
+   * them is still to come.
+   */
+  tunnelsNear(lon, lat, within) {
+    if (!this.source) return null;
+    const z = this.levels[0], n = 2 ** z, mx = mercX(lon) * n, my = mercY(lat) * n;
+    const r = (within * n) / (EARTH * Math.cos((lat * Math.PI) / 180)), out = [];
+    for (let y = Math.floor(my - r); y <= Math.floor(my + r); y++) {
+      for (let x = Math.floor(mx - r); x <= Math.floor(mx + r); x++) {
+        const key = keyOf(z, x, y), t = this.tiles.get(key);
+        if (!this.#covered(0, x, y) || this.missing.has(key)) continue;
+        if (t?.state !== READY) return null;
+        if (t.tunnels) out.push(...t.tunnels);
+      }
+    }
+    return out;
+  }
+
+  /**
    * The pieces to cut into a terrain tile (pieces.js): { pieces, tracks, profiles, sig },
    * the pieces a fresh Float32Array (null if there are none) that can be handed
    * to a decode thread, the railways' track pieces likewise (null for none,

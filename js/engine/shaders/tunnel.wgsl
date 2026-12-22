@@ -103,6 +103,8 @@ struct Tube {
   // the line between the two its road looks as in the open.
   kerbs      : vec4f,
   fades      : vec2f,
+  // Per portal, 1: the eye is in the tube, or in one it runs into, behind the slice its lining ends on there (5.22a).
+  whole      : vec2f,
 };
 
 @group(1) @binding(0) var<uniform> tube : Tube;
@@ -697,7 +699,68 @@ fn fs(in : VSOut) -> @location(0) vec4f {
 // its floor runs on.
 const CLIP_SLACK : f32 = 0.1;
 const CLIP_FRONT : f32 = -2.0;
-const CLIP_OUT : f32 = 0.5;     // metres out of its mouth a portal's grid starts (clips.js)
+const CLIP_OUT : f32 = 0.5;     // metres out of its mouth a portal's grid starts, past its widest it reaches (clips.js)
+
+// Portal e's grid at a place `d` metres in from it and `x` right of the bore's middle: between its four nearest places
+// (as at its first row in front of that); `ways`: a road tunnel's ways instead.
+fn tClipAt(e : u32, d : f32, x : f32, ways : bool) -> f32 {
+  let a = tube.clipA[e];
+  let b = tube.clipB[e];
+  let r = clamp((d - a.x) / a.y, 0.0, b.x - 1.0);
+  let c = clamp((x - a.z) / a.w, 0.0, b.y - 1.0);
+  let r0 = min(floor(r), b.x - 2.0);
+  let c0 = min(floor(c), b.y - 2.0);
+  let n = u32(b.y);
+  let i = u32(b.z) + select(0u, u32(b.x) * n, ways) + u32(r0) * n + u32(c0);
+  let fc = c - c0;
+  return mix(mix(clipGround[i], clipGround[i + 1u], fc), mix(clipGround[i + n], clipGround[i + n + 1u], fc), r - r0);
+}
+
+// Portal e's mouth (clips.js mouthRows): a frame of its own at the slice its lining ends on: the floor's middle there (from
+// the mesh's origin), the way in, the way right as the tube runs and up, each with a number of the slice (metres in from the
+// portal at the floor's middle, more a metre up, more a metre right) or the floor's rise a metre in (NO_SLICE: it has no
+// slice); then that place's metres in from the portal, and the vault's crown there.
+const CLIP_MOUTH : u32 = 2176u;
+const NO_SLICE : f32 = 1e3;
+fn tMouth(e : u32, row : u32) -> vec4f {
+  let i = u32(tube.clipB[e].z) + CLIP_MOUTH + 4u * row;
+  return vec4f(clipGround[i], clipGround[i + 1u], clipGround[i + 2u], clipGround[i + 3u]);
+}
+
+// Whether the eye sees a place (from the mesh's origin) in through the tube's mouth by portal e: the line between them
+// comes in through the slice there, between the walls, under the vault and under the ground there.
+fn tThrough(e : u32, rel : vec3f) -> bool {
+  if (tube.clipB[e].w < 0.5) { return false; }
+  let at = tMouth(e, 0u);
+  let way = tMouth(e, 1u);
+  let right = tMouth(e, 2u);
+  let up = tMouth(e, 3u);
+  let more = tMouth(e, 4u);
+  if (up.w >= NO_SLICE) { return false; }
+  // The eye and the place there: metres in, right, up over the floor; and how far behind the slice each lies.
+  let axes = mat3x3f(way.xyz, right.xyz, up.xyz - up.w * way.xyz);
+  let eye = (-tube.originRel - at.xyz) * axes;
+  let place = (rel - at.xyz) * axes;
+  let slice = vec3f(1.0, -right.w, -way.w);
+  let near = dot(eye, slice) + more.x - at.w;
+  let far = dot(place, slice) + more.x - at.w;
+  if (near >= 0.0 || far <= 0.0) { return false; }
+  let q = mix(eye, place, near / (near - far));
+  return abs(q.y) <= -tube.clipA[e].z - CLIP_OUT + CLIP_SLACK && q.z <= more.y + CLIP_SLACK &&
+    q.z <= tClipAt(e, more.x + q.x + tube.clipA[e].y, q.y, false) + CLIP_SLACK;
+}
+
+// Whether the eye sees a place of the tube standing over the ground kept as its roof from beneath that ground (5.22a):
+// from inside the tube, or in through one of its mouths. From there the tube is whole: the terrain leaves that ground out
+// (terrain.wgsl inBore) and this is drawn. The place: `d` metres in from portal e, `x` right of the bore's middle, `h`
+// over the floor, the grid there `g`. In front of the slice its lining ends on nothing of it is drawn. In through the
+// mouth of another tube it runs into: known only that the eye is lower than that ground.
+fn tFromBeneath(in : VSOut, e : u32, d : f32, x : f32, h : f32, g : f32) -> bool {
+  let up = tMouth(e, 3u);
+  if (up.w >= NO_SLICE || d < tMouth(e, 0u).w + tMouth(e, 1u).w * h + tMouth(e, 2u).w * x) { return false; }
+  if (select(tube.whole.x, tube.whole.y, e == 1u) > 0.5 || tThrough(e, in.rel) || tThrough(1u - e, in.rel)) { return true; }
+  return cutSlot.count > 0u && h - dot(in.world, localUp(in.world)) < g;
+}
 
 fn tOverGround(in : VSOut) -> bool {
   let m = in.material;
@@ -720,16 +783,8 @@ fn tOverGround(in : VSOut) -> bool {
     let foot = mix(tube.kerbs[2u * e], tube.kerbs[2u * e + 1u], saturate(0.5 - 0.5 * x / a.z)) + tube.fades[e];
     tOpen = exp(-max(d - foot, 0.0) / T_ROAD_IN) * min(0.25 * abs(d1 - d0), 1.0);
   }
-  let r = (d - a.x) / a.y;
-  if (r >= b.x - 1.0) { return false; }
-  let rr = max(r, 0.0);
-  let cc = clamp((x - a.z) / a.w, 0.0, b.y - 1.0);
-  let r0 = min(floor(rr), b.x - 2.0);
-  let c0 = min(floor(cc), b.y - 2.0);
-  let n = u32(b.y);
-  let i = u32(b.z) + select(0u, u32(b.x) * n, way) + u32(r0) * n + u32(c0);
-  let fc = cc - c0;
-  let g = mix(mix(clipGround[i], clipGround[i + 1u], fc), mix(clipGround[i + n], clipGround[i + n + 1u], fc), rr - r0);
+  if (d >= a.x + a.y * (b.x - 1.0)) { return false; }
+  let g = tClipAt(e, d, x, way);
   if (way) {
     tOpen = max(tOpen, 1.0 - smoothstep(CLIP_FRONT + 0.5, 0.5, g));
     if (m == T_WALKWAY) { return d < tube.kerbs[2u * e + select(0u, 1u, x > 0.0)]; }
@@ -737,7 +792,7 @@ fn tOverGround(in : VSOut) -> bool {
   }
   let hung = (m == T_FIXTURE || m == T_INSULATOR || m == T_LAMP) && in.ah.y > tube.spring && tube.crown > tube.spring;
   let h = select(in.ah.y, tube.spring + (tube.crown - tube.spring) * vaultUp(in.bore.y), hung);
-  return h > g + CLIP_SLACK;
+  return h > g + CLIP_SLACK && !tFromBeneath(in, e, d, x, h, g);
 }
 
 // A mesh with a portal's grid (passes/tunnels.js): as fs, what of it stands over the ground left out.
@@ -755,7 +810,7 @@ fn fsClip(in : VSOut) -> @location(0) vec4f {
 // one), each mesh is whole, walls, floor and vault, and stood inside the other's room: a wall across the way into a
 // branch, fins of the other's walls in the curve where they part. For a mesh other bores reach into (passes/tunnels.js
 // gives it their pieces, bore.wgsl cutSlot): what of it lies inside one of them is left out, and the two are one room.
-// Since 5.17n the pieces are the other's room exactly (bore.wgsl cutAt: the walkways beside its floor, a bored tube's
+// Since 5.17n the pieces are the other's room exactly (cut.wgsl cutAt: the walkways beside its floor, a bored tube's
 // lower half; 5.17m's claimed the room over the walkways too, and the walls left out there opened slits to the sky by
 // Giubiasco), so only MEET_IN metres within it (more than cuts.js thin() leaves a bore off its mesh, 5 cm; where two
 // cross, a hand's width of each stands past the other, the edge of the opening) and its arch MEET_FIT of its size (the
@@ -770,7 +825,7 @@ fn fsClip(in : VSOut) -> @location(0) vec4f {
 // not only from MEET_IN in (5.18m: where the branch's crown stood 0.12 m under the cavern's vault its cap's top stayed,
 // a band across the top of the way into the cavern, seen from the branch but not from the cavern, which it faces
 // away from). `own`: the point's height over this tube's own floor (its cross-section's, tunnel.c).
-const MEET_IN : f32 = 0.5;
+const MEET_IN : f32 = 0.1;
 const MEET_FIT : f32 = 0.99;
 const MEET_UNDER : f32 = 0.08;
 const MEET_TIE : f32 = 0.05;
@@ -782,9 +837,9 @@ fn inMeets(rel : vec3f, own : f32, onTop : bool, grow : f32) -> bool {
   let last = min(cutSlot.count, CUT_MOST);
   for (var i = 0u; i < last; i++) {
     let r = cutAt(cutSlot.list[i], q.xyz, grow, MEET_FIT, false);
-    if (r.y == 0.0) { continue; }
-    let under = select(select(-MEET_OVER, MEET_UNDER, abs(own - r.x) <= MEET_TIE), -MEET_TIE, onTop);
-    if (r.x >= -under) { return true; }
+    if (r.z == 0.0) { continue; }
+    let under = select(select(-MEET_OVER, MEET_UNDER, abs(own - r.y) <= MEET_TIE), -MEET_TIE, onTop);
+    if (r.y >= -under) { return true; }
   }
   return false;
 }
@@ -798,7 +853,7 @@ fn onOther(rel : vec3f) -> bool {
   var found = false;
   for (var i = 0u; i < last; i++) {
     let r = cutAt(cutSlot.list[i], q.xyz, 0.3, 1.0, false);
-    found = found || (r.y > 0.0 && r.x > -0.3);
+    found = found || (r.z > 0.0 && r.y > -0.3);
   }
   return found;
 }

@@ -51,7 +51,7 @@ export class BuildingsPass {
    */
   static async create(device, { format, timer, tilesets, imagery, vector, frame, features, materials, tunnels = null }) {
     const module = await loadShader(device, 'buildings',
-      ['common.wgsl', 'atmosphere.wgsl', 'frame.wgsl', 'imagery.wgsl', 'vector.wgsl', 'buildings.wgsl']);
+      ['common.wgsl', 'atmosphere.wgsl', 'frame.wgsl', 'imagery.wgsl', 'vector.wgsl', 'cut.wgsl', 'buildings.wgsl']);
     const blockLayout = device.createBindGroupLayout({
       label: 'building-block',
       entries: [

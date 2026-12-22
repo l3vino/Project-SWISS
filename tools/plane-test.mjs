@@ -21,6 +21,8 @@ import { PlaneController, PLANE } from '../js/engine/controllers/plane.js';
 import { Camera, KEY, FOV_Y } from '../js/engine/camera.js';
 import { DEG } from '../js/core/math.js';
 import { ladderLines } from '../js/ui/cockpit.js';
+import { box } from '../js/engine/tunnels/sections.js';
+import { tubeAlong, underground } from './tubes.mjs';
 
 const GROUND = 400;
 const ground = {
@@ -519,21 +521,17 @@ const run = (s, seconds, keys, each, tuned = params) => {
   }
 }
 
-/* ---- a tunnel (5.18b): a stand-in box 20 m wide and 12 m high running north
- * 2 km under a hill 50 m high, what tunnels.js boreAt answers ---- */
+/* ---- a tunnel (5.18b): a box 20 m wide and 12 m high running north 2 km under a
+ * hill 50 m high (tubes.mjs) ---- */
 {
-  const M_N = 111195, M_E = 111320 * Math.cos(46.5 * DEG);
+  const M_N = 111195;
   const hilly = { ...ground, sample(lon, lat, out) {
     const n = (lat - 46.5) * M_N;
     out.height = GROUND + (n >= 0 && n <= 2000 ? 50 : 0); out.gradE = out.gradN = 0; out.level = 20; out.accurate = true;
     return true;
   }, highest: () => GROUND + 50 };
-  const tunnelAt = (lon, lat, feet) => {
-    const n = (lat - 46.5) * M_N, e = (lon - 7.5) * M_E, floor = GROUND, top = floor + 12;
-    if (n < -2 || n > 2000 || Math.abs(e) > 10.5 || feet < floor - 2 || feet > top + 0.5) return null;
-    return { s: n, floor, ground: floor, top, across: e, half: 10, wallHalf: 10, wallTop: 12, archY: 0, archA: 0, archH: 0, rightX: 1, rightY: 0 };
-  };
-  const tuned = { ...params, tunnelAt };
+  const tube = tubeAlong({ lon: 7.5, lat: 46.5 }, [[0, 0], [0, 2000]], box({ width: 20, height: 12 }), GROUND, { collar: 2 });
+  const tuned = { ...params, underground: underground(tube) };
   const fly = (s, seconds) => {
     s.plane.jet.tune(tuned.plane);
     for (let i = 0, n = Math.round(seconds / DT); i < n && !s.plane.crashed; i++) s.plane.step(DT, 0, 0, s.camera, hilly, tuned, null);

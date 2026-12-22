@@ -11,20 +11,25 @@
  * and what the portals' checks against the ground as drawn found (portal-checks.js).
  *
  * The same face to the rest of the render thread as tunnels.js had up to 5.18b: meshes, portals, cuts, cutVersion,
- * meets, meetsOf, boreAt, boreNear, roomAt, eyeLight, enabled, stats, bytes.
+ * meets, meetsOf, boreAt, mouthOn, boreNear, roomAt, awaited, forget, eyeLight, enabled, stats, bytes.
  */
 
 import { enuBasis } from '../../core/math.js';
 import { meetsInFrame, withFrontFlat } from './cuts.js';
 import { PlacedTube, TubeQuery } from './placed.js';
 import { PortalChecks } from './portal-checks.js';
-import { TubeClips, ringMesh } from './clips.js';
+import { TubeClips, ringMesh, behindSlice } from './clips.js';
 
 /* The eye in a tunnel (5.18b): the lamps' light against daylight on level ground (passes/tunnels.js hands it to
  * tunnel.wgsl, which dims them by it: from daylight a tunnel is dark inside), and how fast the eye adapts, in
  * stops a second: to the dark slower than back to daylight (as Unreal's eye adaptation by default; the eye takes
  * seconds in a tunnel's mouth and less coming out into the glare). render.js does the adapting. */
 export const EYE = { interior: 1 / 16, darker: 1.2, brighter: 3 };
+
+/* Metres from a place a tunnel's line may run and the place still be in it (awaited): a junction's cavern is the widest. */
+const AWAIT_NEAR = 15;
+/* A mesh's `whole` (#inside) by both its portals, and by none. */
+const WHOLE = [1, 1], NOT_WHOLE = [0, 0];
 
 export class TunnelView {
   /**
@@ -41,9 +46,11 @@ export class TunnelView {
     this.portals = [];             // where the terrain is opened
     this.cuts = [];                // the bores cut out of what is built (cuts.js), and a number that changes with them
     this.cutVersion = 0;
+    this.withCut = [];             // per cut, its mesh
     this.meets = [];               // per cut, the other bores reaching into it (cuts.js boreMeets)
     this.stats = { tubes: 0, meshes: 0 };
-    this.busy = 0;                 // the work the thread still has to do (5.18e: the console's settled waits for none)
+    this.busy = 0;                 // the work the thread still has to do (5.18e: the console's settled waits for none),
+    this.runsTaken = 0;            // and how many of the runs' changes sent to it that counts
     this.busyWhy = null;           // and of what kinds
     this.bytes = 0;
     this.byId = new Map();         // mesh id → mesh with its buffers (listed, or about to be)
@@ -51,8 +58,9 @@ export class TunnelView {
     this.checks = new PortalChecks();
     this.clips = new TubeClips();
     this.insideBore = {};
+    this.enclosed = false;         // whether the camera is in a tube, behind the slices its lining ends on
     // What the thread has been sent (each thing once).
-    this.sent = { lon: NaN, lat: NaN, source: null, tunnelVersion: -1, runs: new Map(), deckEpoch: -1, deckOn: null, decks: new Map(), track: null,
+    this.sent = { lon: NaN, lat: NaN, source: null, tunnelVersion: -1, runs: new Map(), runsTimes: 0, deckEpoch: -1, deckOn: null, decks: new Map(), track: null,
       railVersion: -1, rails: new Map() };
     this.deckIds = 0;
     thread.on('mesh', (msg) => this.#mesh(msg));
@@ -60,7 +68,7 @@ export class TunnelView {
     thread.on('lists', (lists) => this.#lists(lists));
     // The railways' profiles made there (5.18d): the terrain is cut along them (vector/tiles.js setProfiles).
     thread.on('profiles', ({ key, lines }) => this.vector.setProfiles(key, lines));
-    thread.on('busy', ({ n, why }) => { this.busy = n; this.busyWhy = why; });
+    thread.on('busy', ({ n, why, runs }) => { this.busy = n; this.busyWhy = why; this.runsTaken = runs; });
   }
 
   setEnabled(on) {
@@ -149,21 +157,43 @@ export class TunnelView {
     rings[e] = { vbuf, ibuf, indexCount: r.indices.length };
   }
 
-  /* ---- the bodies ------------------------------------------------------------------------------------------------ */
+  /* ---- the bodies (bore.js Underground asks, every physics step; placed.js TubeQuery answers; nothing while off) ----- */
 
-  /** The tube a point is inside, or null (placed.js TubeQuery boreAt: the controllers ask every physics step). */
-  boreAt(lon, lat, feet, out, past = 0) {
-    return this.query.boreAt(lon, lat, feet, out, past);
+  /** The tube a point is inside, or null. */
+  boreAt(lon, lat, feet, own, out) {
+    return this.enabled ? this.query.boreAt(lon, lat, feet, own, out) : null;
   }
 
-  /** The nearest place inside a bore within `within` metres (placed.js TubeQuery boreNear). */
-  boreNear(lon, lat, within, out) {
-    return this.query.boreNear(lon, lat, within, out);
+  /** Where a move in the open comes into a tube by its mouth, or null. */
+  mouthOn(lon0, lat0, feet0, lon1, lat1, feet1, ground) {
+    return this.enabled ? this.query.mouthOn(lon0, lat0, feet0, lon1, lat1, feet1, ground) : null;
   }
 
-  /** Whether a body is in the room a tube takes out of what is built (placed.js TubeQuery roomAt). */
+  /** The place inside a bore within `within` metres for a body whose tube changed under it, or null. */
+  boreNear(lon, lat, within, own) {
+    return this.enabled ? this.query.boreNear(lon, lat, within, own) : null;
+  }
+
+  /** A body was put somewhere: it is looked for all along each tube. */
+  forget() {
+    this.query.forget();
+  }
+
+  /** Whether a body is in the room a tube takes out of what is built. */
   roomAt(lon, lat, feet) {
     return this.enabled && this.query.roomAt(lon, lat, feet);
+  }
+
+  /**
+   * Whether a tunnel not placed yet may run through a place: the road tile there is still to come, or a tunnel's line of it
+   * passes there and the thread still has work, or runs it has not taken (the ground there is in before the tunnels are).
+   */
+  awaited(lon, lat) {
+    if (!this.enabled || this.thread.missing) return false;
+    const runs = this.vector.tunnelsNear(lon, lat, AWAIT_NEAR);
+    if (!runs) return true;
+    const still = this.busy > 0 || this.vector.tunnelVersion !== this.sent.tunnelVersion || this.runsTaken !== this.sent.runsTimes;
+    return still && runs.some((r) => passes(r.points, lon, lat, AWAIT_NEAR));
   }
 
   /**
@@ -238,13 +268,13 @@ export class TunnelView {
       // (Its lining's ends round its mouths: their triangles, 5.18v.)
       t.rings = m ? (m.tube.rings ?? [null, null]).map((r) => (r ? r.indexCount / 3 : 0)) : null;
     }
-    const b = this.boreAt(camera.lon, camera.lat, camera.height - 1.7, {});
+    const b = this.#eyeIn(camera, {});
     return {
       ...base, enabled: this.enabled, bytes: this.bytes,
       portals: this.portals.map((q) => ({ lon: q.lon, lat: q.lat, h: q.h, half: q.mouth ?? q.half, rise: q.rise, collar: q.collar,
         // The terrain's opening there (5.17d's way, in 5.17i): its outline's half-width, how deep and how it bends.
         open: { half: q.half, spring: q.spring, before: q.before, depth: q.depth, bend: q.bend } })),
-      // The bore the camera is in, if any (as the controllers ask: feet an eye under it).
+      // The bore the eye is in, if any.
       boreHere: b ? { key: b.record.key, s: Math.round(b.s), floor: r2(b.floor), top: r2(b.top), across: r2(b.across) } : null,
     };
   }
@@ -253,7 +283,8 @@ export class TunnelView {
 
   /* A mesh made: its buffers, in a frame's upload slice; the thread is answered once they are there. */
   async #mesh({ mesh, vertices, indices, vertexCount, indexCount, stride, copy }) {
-    const m = { ...mesh, vbuf: null, ibuf: null, inside: false, insideAt: NaN, listed: false, cutIndex: -1, meet: null, tube: new PlacedTube(copy) };
+    // (`priority`, `heapIndex`: passes/tunnels.js, the nearest the camera first.)
+    const m = { ...mesh, vbuf: null, ibuf: null, inside: false, insideAt: NaN, whole: NOT_WHOLE, listed: false, cutIndex: -1, meet: null, tube: new PlacedTube(copy), priority: 0, heapIndex: -1 };
     m.tube.mesh = m;
     await this.uploads.schedule(() => {
       const vbytes = vertexCount * stride, ibytes = indexCount * 4;
@@ -286,10 +317,12 @@ export class TunnelView {
     for (const id of meshes) { const m = this.byId.get(id); if (m) this.meshes.push(m); }
     this.query.tubes = this.meshes.map((m) => m.tube);
     this.portals = portals;
-    this.cuts = this.meshes.map((m) => m.cut).filter(Boolean);
+    this.withCut = this.meshes.filter((m) => m.cut);
+    this.cuts = this.withCut.map((m) => m.cut);
     this.cutVersion++;
     this.meets = meets;
-    for (const m of this.meshes) { m.cutIndex = m.cut ? this.cuts.indexOf(m.cut) : -1; m.meet = null; }
+    for (const m of this.meshes) { m.cutIndex = -1; m.meet = null; }
+    this.withCut.forEach((m, i) => { m.cutIndex = i; });
     this.stats = stats;
     this.bytes = bytes;
     // Each portal's floor, for the road running into it (vector/portals.js), when they changed.
@@ -325,7 +358,9 @@ export class TunnelView {
     }
     for (const key of this.sent.runs.keys()) if (!live.has(key)) removed.push(key);
     for (const key of removed) this.sent.runs.delete(key);
-    if (added.length || removed.length) this.thread.send('runs', { added, removed });
+    if (!added.length && !removed.length) return;
+    this.thread.send('runs', { added, removed });
+    this.sent.runsTimes++;
   }
 
   /* The bridges' decks that came or went since last sent (features/decks.js: each tile's deck tops), and whether any
@@ -352,21 +387,51 @@ export class TunnelView {
     this.thread.send('decks', { added, removed, on });
   }
 
-  /* Which mesh the camera is in (no outdoor haze on it), and where along it; and those running into it (5.17m: one
-   * room with it, seen from inside). */
+  /* The bore the eye is in, under its vault, or null. (Up to 5.18y asked for 1.5 m under the eye: standing on the ground
+   * over a thin roof counted as inside.) */
+  #eyeIn(camera, out) {
+    const bore = this.boreAt(camera.lon, camera.lat, camera.height, undefined, out);
+    return bore && camera.height <= bore.top ? bore : null;
+  }
+
+  /* Which mesh the camera is in (`inside`: no outdoor haze on it), where along it (`insideAt`), and per portal whether it
+   * is behind the slice the lining ends on there (`whole`: from there all of the tube by that portal is seen from within,
+   * tunnel.wgsl tFromBeneath); and all those it runs on into (5.17m: one room with it, seen from inside). */
   #inside(camera) {
-    const bore = this.query.boreAt(camera.lon, camera.lat, camera.height - 1.5, this.insideBore);
-    let room = null;
-    for (const m of this.meshes) {
-      m.inside = bore !== null && bore.record === m.tube && bore.s >= 0 && bore.s <= m.tube.length;
-      if (m.inside) { m.insideAt = bore.s; room = m; }
-    }
-    if (!room || room.cutIndex < 0) return;
-    for (const { other } of this.meets[room.cutIndex] ?? []) {
-      const m = this.meshes.find((q) => q.cutIndex === other);
-      if (m && !m.inside) { m.inside = true; m.insideAt = NaN; }
+    const bore = this.#eyeIn(camera, this.insideBore), room = bore?.record.mesh ?? null;
+    for (const m of this.meshes) { m.inside = false; m.whole = NOT_WHOLE; }
+    this.enclosed = false;
+    if (!room) return;
+    const { clips, length } = room.tube, up = camera.height - bore.floor;
+    room.whole = [0, 1].map((e) => (behindSlice(clips?.[e], e ? length - bore.s : bore.s, bore.across, up) ? 1 : 0));
+    this.enclosed = room.whole[0] + room.whole[1] === 2;
+    if (!(bore.s >= 0 && bore.s <= length)) return;
+    room.inside = true;
+    room.insideAt = bore.s;
+    const next = [room];
+    for (const m of next) {
+      for (const { other } of this.meets[m.cutIndex] ?? []) {
+        const q = this.withCut[other];
+        if (!q || q.inside) continue;
+        q.inside = true;
+        q.insideAt = NaN;
+        q.whole = WHOLE;
+        next.push(q);
+      }
     }
   }
+}
+
+/* Whether a line ([lon, lat, …]) passes within `within` metres of a place. */
+function passes(line, lon, lat, within) {
+  const mLat = 111132, mLon = 111320 * Math.cos((lat * Math.PI) / 180);
+  for (let i = 0; i + 3 < line.length; i += 2) {
+    const ax = (line[i] - lon) * mLon, ay = (line[i + 1] - lat) * mLat;
+    const dx = (line[i + 2] - line[i]) * mLon, dy = (line[i + 3] - line[i + 1]) * mLat, l2 = dx * dx + dy * dy;
+    const t = l2 > 0 ? Math.min(1, Math.max(0, -(ax * dx + ay * dy) / l2)) : 0;
+    if (Math.hypot(ax + dx * t, ay + dy * t) <= within) return true;
+  }
+  return false;
 }
 
 /* A lining's end's buffers gone (#ring). */

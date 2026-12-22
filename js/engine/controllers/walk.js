@@ -70,7 +70,7 @@ import { KEY } from '../camera.js';
 import { DEG } from '../../core/math.js';
 import { groundSample } from '../terrain/ground.js';
 import { air } from '../aircraft/atmosphere.js';
-import { insideBore, boreRoom } from '../tunnels/bore.js';
+import { boreRoom } from '../tunnels/bore.js';
 
 /* Minecraft's movement (Java Edition; the constants as prismarine-physics
  * has them): a tick's length; the share of the speed kept at the end of a
@@ -116,9 +116,8 @@ const EDGE_HALVINGS = 7;
  * kerb or a generous stair. */
 export const BODY_RADIUS = 0.3;
 export const STEP_HEIGHT = 0.4;
-/* Inside a tunnel (5.18b, tunnels/bore.js): the feet at least this far under its vault, so standing on the ground
- * over a tunnel never takes you in. */
-const TUBE_HEADROOM = 0.8;
+/* A step inside a tunnel goes in parts this long at most (thrown into one by a flight's speed, its walls hold you). */
+const STRIDE_BORE = 0.5;
 
 /* The body's size and weight when the settings say nothing (Character →
  * Body): an adult's shoulders, chest and weight. */
@@ -237,30 +236,37 @@ export class WalkController {
    * guess was far off, and stands once the tile drawn under it is as
    * detailed as the view asks for and indexed. Where buildings are solid, it
    * then waits for the render thread to move it clear of them (`clearing`),
-   * and settles again wherever that is.
+   * and settles again wherever that is. Put in a tunnel (a link, a session
+   * that ended in one) it settles onto its floor, waiting for it where it is
+   * still to come: under the ground there, or till that is as fine as it gets
+   * (5.22a: it was set on the hillside over it).
    */
   #arrive(dt, camera, ground, p, solids) {
     this.arriveTime += dt;
-    const eyeOver = this.eyeHeight(p);
+    const eyeOver = this.eyeHeight(p), under = p.underground ?? null;
     this.eye = eyeOver;
-    if (!ground.sample(camera.lon, camera.lat, this.here) || !this.here.accurate) {
-      this.waiting = true;
+    const tube = under?.here(camera, camera.height - eyeOver, ground) ?? null;
+    const held = under?.awaits && (under.waiting || !ground.settled(camera.lon, camera.lat));
+    if (held || (!tube && (!ground.sample(camera.lon, camera.lat, this.here) || !this.here.accurate))) {
+      this.waiting = !held;
       this.aboveGround = null;
       return;
     }
-    let floor = this.here.height;
-    if (solids?.active) {
+    let floor = tube ? tube.ground : this.here.height;
+    if (!tube && solids?.active) {
       const at = solids.toLocal(camera.lon, camera.lat, camera.height - eyeOver, this.local);
       const built = solids.floor(at.x, at.y, at.z + ARRIVE_ROOF) + solids.origin.height;
       if (built > floor) floor = built;
     }
     const eye = floor + eyeOver;
     const close = Math.abs(camera.height - eye) < 0.25;
-    if ((close && ground.settled(camera.lon, camera.lat)) || this.arriveTime > ARRIVE_PATIENCE) {
+    if ((close && (tube || ground.settled(camera.lon, camera.lat))) || this.arriveTime > ARRIVE_PATIENCE) {
       camera.setHeight(eye);
+      under?.put(camera, floor, tube);
       this.waiting = false;
       this.aboveGround = eyeOver;
-      if (solids && !this.cleared) {
+      // (What is built is cut away round a tunnel: nothing to be moved out of there.)
+      if (solids && !tube && !this.cleared) {
         this.clearing = true;
         this.clearTime += dt;
         return;
@@ -276,6 +282,7 @@ export class WalkController {
     const gap = eye - camera.height;
     camera.setHeight(Math.abs(gap) > ARRIVE_SNAP ? eye
       : camera.height + gap * (1 - Math.exp(-ARRIVE_RESPONSE * dt)));
+    under?.put(camera, camera.height - eyeOver, tube);
     this.waiting = false;
     this.aboveGround = camera.height - floor;
   }
@@ -290,7 +297,7 @@ export class WalkController {
     // The air here, once a step (its density hardly changes within one).
     air(camera.height, this.air);
     const reach = Math.hypot(this.vEast, this.vNorth, this.vUp) * dt;
-    const n = reach > STRIDE_MOST ? Math.min(STRIDES_MOST, Math.ceil(reach / STRIDE_MOST)) : 1;
+    const n = Math.min(STRIDES_MOST, Math.max(1, Math.ceil(reach / (p.underground?.inside ? STRIDE_BORE : STRIDE_MOST))));
     // A press acts once, on the first part.
     for (let i = 0; i < n; i++) this.#move(dt / n, keys, i === 0 ? pressed : 0, camera, ground, p, solids);
   }
@@ -356,7 +363,7 @@ export class WalkController {
     }
     camera.offsetLonLat(east, north, this.spot);
     // In a tunnel its floor (a walkway's kerb up) holds the body.
-    const tube = insideBore(p.tunnelAt, this.spot.lon, this.spot.lat, feet, TUBE_HEADROOM);
+    const tube = p.underground?.at(this.spot.lon, this.spot.lat, feet);
     if (tube) return tube.ground >= low;
     const g = this.edge;
     return ground.sample(this.spot.lon, this.spot.lat, g) && g.accurate && g.height >= low &&
@@ -380,11 +387,14 @@ export class WalkController {
   #move(dt, keys, pressed, camera, ground, p, solids) {
     // The pose first: the eye eases down while sneaking, back up after
     // (unless there is no room to stand up), the feet staying put.
-    const wasEye = this.eye ?? this.eyeHeight(p);
+    const wasEye = this.eye ?? this.eyeHeight(p), under = p.underground ?? null;
     let feet = camera.height - wasEye;
-    // In a tunnel's room what is built is cut away (tunnels.js roomAt, buildings.wgsl fsCut): its solids neither
+    // Inside a tunnel its floor is known (tunnels/bore.js): the hillside over it does not count. You come into one by its
+    // mouth only (5.22a, Underground).
+    const tube = under?.here(camera, feet, ground) ?? null;
+    // In a tunnel's room what is built is cut away (tunnels/placed.js roomAt, buildings.wgsl fsCut): its solids neither
     // hold you up nor stop you there.
-    const solid = solids?.active && !p.tunnelRoomAt?.(camera.lon, camera.lat, feet) ? solids : null;
+    const solid = solids?.active && !under?.cleared(camera.lon, camera.lat, feet) ? solids : null;
     this.sneaking = (keys & KEY.DOWN) !== 0;
     let goal = this.sneaking ? 1 : 0;
     if (!this.sneaking && this.crouch > 0 && solid) {
@@ -397,13 +407,11 @@ export class WalkController {
     const eye = this.eyeHeight(p), body = this.bodyHeight(p);
     this.eye = eye;
 
-    // Nothing accurate known underfoot: hold still rather than stand on a
-    // stand-in or fall through the world. Unless falling from above the
-    // highest the terrain here can be: then there is nothing to hit yet.
-    // Inside a tunnel its floor is known (tunnels.js boreAt): the hillside
-    // over it does not count.
-    const tube = insideBore(p.tunnelAt, camera.lon, camera.lat, feet, TUBE_HEADROOM);
-    const known = tube !== null || (ground.sample(camera.lon, camera.lat, this.here) && this.here.accurate);
+    // Nothing accurate known underfoot (or a tunnel still to come where the
+    // body was put): hold still rather than stand on a stand-in or fall
+    // through the world. Unless falling from above the highest the terrain
+    // here can be: then there is nothing to hit yet.
+    const known = !under?.waiting && (tube !== null || (ground.sample(camera.lon, camera.lat, this.here) && this.here.accurate));
     const clearAir = !known && !this.grounded && feet > ground.highest(camera.lon, camera.lat);
     if (!known && !clearAir) {
       this.waiting = true;
@@ -470,7 +478,7 @@ export class WalkController {
     let into = false;
     if (moveEast !== 0 || moveNorth !== 0) {
       camera.offsetLonLat(moveEast, moveNorth, this.target);
-      into = insideBore(p.tunnelAt, this.target.lon, this.target.lat, feet, TUBE_HEADROOM) !== null;
+      into = Boolean(under?.at(this.target.lon, this.target.lat, feet));
     }
     if (known && !into && (moveEast !== 0 || moveNorth !== 0)) {
       camera.offsetLonLat(moveEast, moveNorth, this.target);
@@ -515,7 +523,7 @@ export class WalkController {
     let walls = solid;
     if (walls && (moveEast !== 0 || moveNorth !== 0)) {
       camera.offsetLonLat(moveEast, moveNorth, this.target);
-      if (p.tunnelRoomAt?.(this.target.lon, this.target.lat, feet)) walls = null;
+      if (under?.cleared(this.target.lon, this.target.lat, feet)) walls = null;
     }
     if (walls) {
       const at = solid.toLocal(camera.lon, camera.lat, feet, this.local);
@@ -542,16 +550,23 @@ export class WalkController {
 
     if (moveEast !== 0 || moveNorth !== 0) {
       camera.translate(moveEast, moveNorth, 0);
-      if (known && !insideBore(p.tunnelAt, camera.lon, camera.lat, feet, TUBE_HEADROOM) &&
-          (!ground.sample(camera.lon, camera.lat, this.here) || !this.here.accurate)) {
-        camera.translate(-moveEast, -moveNorth, 0);
-        camera.setHeight(feet + eye);
-        return;
+      if (known && !under?.at(camera.lon, camera.lat, feet)) {
+        if (!ground.sample(camera.lon, camera.lat, this.here) || !this.here.accurate) {
+          camera.translate(-moveEast, -moveNorth, 0);
+          camera.setHeight(feet + eye);
+          return;
+        }
+        // Out of a tunnel into the mountain (past its closed end, or the corner two make): not there, as flying is not.
+        // (Up to 5.18y the hillside over it was the floor there, 80 m up.)
+        if (tube && this.here.height > feet + body) {
+          camera.translate(-moveEast, -moveNorth, 0);
+          moveEast = moveNorth = this.vEast = this.vNorth = 0;
+        }
       }
     }
 
     /* ---- a tunnel: its walls hold the body (tunnels/bore.js) ---- */
-    const bore = insideBore(p.tunnelAt, camera.lon, camera.lat, feet, TUBE_HEADROOM);
+    const bore = under?.at(camera.lon, camera.lat, feet) ?? null;
     if (bore) {
       // The narrowest the bore is over the body's height (a round tube is narrower at the walkway).
       const room = boreRoom(bore, feet + STEP_HEIGHT - bore.floor, feet + body - bore.floor, BODY_RADIUS);
@@ -628,6 +643,7 @@ export class WalkController {
     }
 
     camera.setHeight(feet + eye);
+    under?.put(camera, feet, bore);
     this.aboveGround = Number.isFinite(floor) ? camera.height - floor : null;
   }
 }

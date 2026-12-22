@@ -33,7 +33,9 @@ import { loadShader } from '../shaders.js';
 import { tileMapping } from '../imagery/mercator.js';
 import { TERRAIN_VERTEX_LAYOUT, TRACK_VERTEX_LAYOUT, TILE_UNIFORM_STRIDE, TILE_UNIFORM_FLOATS } from '../terrain/format.js';
 import { enuBasis, geodeticToEcef } from '../../core/math.js';
-import { cutsInFrame, cutsNear, sameList, cutsReach, nearestFirst, CUT_FLOATS, CUT_MOST, CUT_HEADER, CUT_SLOT_FLOATS, CUT_SLOT_BYTES } from '../tunnels/cuts.js';
+import { geometricError } from '../terrain/terrain.js';
+import { cutsInFrame, cutsNear, sameList, cutsReach, nearestFirst, boreShows, CUT_FLOATS, CUT_MOST, CUT_SLOT_BYTES } from '../tunnels/cuts.js';
+import { CutSlots } from './slots.js';
 
 const MAX_TILES = 1024;
 /* What the shader reads of a tile's slot: its 64 bytes and two portals of 96 (all of its 256). */
@@ -51,9 +53,13 @@ const PORTAL_LEAST_LEVEL = 13;
  * offset as the tile's own slot is (5.17e's storage buffer of every tile's pieces after one another, rewritten and
  * made again as it grew, went with his GPU being reset). Tiles past CUT_SLOTS fall back to 5.17d's openings at the
  * portals. A tile's pieces are put nearest first again once the camera has moved RESORT metres; none are drawn where
- * the widest would look under CUT_PIXELS wide. */
+ * the widest would not show (cuts.js boreShows). */
 const CUT_SLOTS = 96;
-const RESORT = 40, CUT_PIXELS = 0.75;
+const RESORT = 40;
+/* (5.22a) The levels whose ground is cut along a coarser chain of each bore, within a quarter of the tile's own error
+ * (cuts.js coarseChain), and from which on along the exact one. */
+const COARSE_LAST = 16, COARSE_SHARE = 0.25;
+const coarseFor = (z) => (z > COARSE_LAST ? 0 : COARSE_SHARE * geometricError(z));
 /* The tile uniform's mask bit for a tile whose bores are in its cut slot (terrain.wgsl Tile.mask): the track over it
  * is left out inside them, where the tunnel's own track runs (track.wgsl, 5.18c). */
 const MASK_BORES = 0x400;
@@ -62,6 +68,26 @@ const MASK_BORES = 0x400;
  * tunnel.wgsl tDaylight falls off: under DEEP_DAYLIGHT, some 45 m in) is gone, the portals' and bores' too (5.18j). */
 const DEEP_UNDER_LIGHT = 0.06, DEEP_DAYLIGHT = 0.1;
 let cutIds = 0;
+
+/* The square of a point's distance from a box ({ lo, size }), in the same frame. */
+function boxGap(q, { lo, size }) {
+  let gap = 0;
+  for (let k = 0; k < 3; k++) gap += Math.max(0, lo[k] - q[k], q[k] - lo[k] - size[k]) ** 2;
+  return gap;
+}
+
+/* The square of a place's distance ({ lon, lat, height }) from quarter b of a tile (its east half where bit 0 is set,
+ * its north half where bit 1 is, as the tile's mask has them: terrain.wgsl), over the ground along the meridian and the
+ * parallel, and up or down to the tile's heights. (A box in the tile's own frame is no measure for the coarsest: a
+ * level-1 tile's quarters' boxes are thousands of kilometres wide and hold places hundreds of kilometres off them.) */
+function quarterGap(t, b, { lon, lat, height }) {
+  const r = t.rect, midLon = (r.west + r.east) / 2, midLat = (r.south + r.north) / 2;
+  const w = b & 1 ? midLon : r.west, e = b & 1 ? r.east : midLon, s = b & 2 ? midLat : r.south, n = b & 2 ? r.north : midLat;
+  const north = Math.max(0, s - lat, lat - n) * 111132;
+  const east = Math.max(0, w - lon, lon - e) * 111320 * Math.cos((Math.min(n, Math.max(s, lat)) * Math.PI) / 180);
+  const up = Math.max(0, t.minHeight - height, height - t.maxHeight);
+  return east * east + north * north + up * up;
+}
 /* The railways' track (5.18b): its rails stand as geometry while their 72 mm heads look RAIL_PIXELS wide or more,
  * fading out from RAIL_FADE times that distance (thinner, they would shimmer; the bed's top draws them instead). */
 const RAIL_HEAD = 0.072, RAIL_PIXELS = 0.7, RAIL_FADE = 0.6;
@@ -69,7 +95,7 @@ const RAIL_HEAD = 0.072, RAIL_PIXELS = 0.7, RAIL_FADE = 0.6;
 export class TerrainPass {
   static async create(device, { format, timer, terrain, imagery, vector, tunnels, frame, view = null }) {
     const module = await loadShader(device, 'terrain',
-      ['common.wgsl', 'atmosphere.wgsl', 'frame.wgsl', 'imagery.wgsl', 'vector.wgsl', 'bore.wgsl', 'terrain.wgsl', 'track.wgsl']);
+      ['common.wgsl', 'atmosphere.wgsl', 'frame.wgsl', 'imagery.wgsl', 'vector.wgsl', 'cut.wgsl', 'bore.wgsl', 'terrain.wgsl', 'track.wgsl']);
 
     const tileLayout = device.createBindGroupLayout({
       entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
@@ -92,7 +118,7 @@ export class TerrainPass {
       depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: true, depthCompare: 'greater' },
     });
     const deep = { UNDER_LIGHT: DEEP_UNDER_LIGHT };
-    const [whole, masked, wholeUnder, maskedUnder, portal, cut, portalDeep, cutDeep, track] = await Promise.all([
+    const [whole, masked, wholeUnder, maskedUnder, portal, cut, cutUnder, portalDeep, cutDeep, track] = await Promise.all([
       device.createRenderPipelineAsync(describe('terrain', 'fs')),
       device.createRenderPipelineAsync(describe('terrain-masked', 'fsMasked')),
       // Both sides, while the camera is inside a tunnel (5.18j): the ground over it met from beneath, dark.
@@ -100,11 +126,12 @@ export class TerrainPass {
       device.createRenderPipelineAsync(describe('terrain-masked-under', 'fsMasked', 'none', deep)),
       // Both sides: the ground round a portal seen from inside the tunnel is met from beneath (terrain.wgsl fsPortal).
       device.createRenderPipelineAsync(describe('terrain-portal', 'fsPortal', 'none')),
-      // And along the whole bore (fsCut).
+      // And along the whole bore (fsCut); from in a tunnel, with nothing of the ground left in one (5.22a).
       device.createRenderPipelineAsync(describe('terrain-cut', 'fsCut', 'none')),
+      device.createRenderPipelineAsync(describe('terrain-cut-under', 'fsCut', 'none', { IN_TUNNEL: 1 })),
       // The two, deep in a tunnel (far from its mouths' daylight): what of them is met from beneath, through a gap, dark.
       device.createRenderPipelineAsync(describe('terrain-portal-deep', 'fsPortal', 'none', deep)),
-      device.createRenderPipelineAsync(describe('terrain-cut-deep', 'fsCut', 'none', deep)),
+      device.createRenderPipelineAsync(describe('terrain-cut-deep', 'fsCut', 'none', { ...deep, IN_TUNNEL: 1 })),
       // The railways' track over the tiles (track.wgsl).
       device.createRenderPipelineAsync({
         ...describe('terrain-track', 'fsTrack'),
@@ -112,7 +139,7 @@ export class TerrainPass {
       }),
     ]);
 
-    return new TerrainPass(device, { whole, masked, wholeUnder, maskedUnder, portal, cut, portalDeep, cutDeep, track },
+    return new TerrainPass(device, { whole, masked, wholeUnder, maskedUnder, portal, cut, cutUnder, portalDeep, cutDeep, track },
       { tileLayout, timer, terrain, imagery, vector, tunnels, frame, view });
   }
 
@@ -132,17 +159,10 @@ export class TerrainPass {
     this.boreCut = true;          // and along their whole bores (off: at their portals only, 5.17d's way)
     this.scratch = { e: new Float64Array(3), n: new Float64Array(3), u: new Float64Array(3) };
 
-    // The bores' pieces of the tiles drawn: a slot each (CUT_SLOTS above), which slot each draw has, and what the
-    // buffer holds (rewritten when that changes).
-    this.cutData = new Float32Array(CUT_SLOTS * CUT_SLOT_FLOATS);
+    // The bores' pieces of the tiles drawn: a slot each (CUT_SLOTS above), and which slot each draw has.
+    this.bores = new CutSlots(device, 'terrain-cut-slots', CUT_SLOTS);
+    this.boreSlot = new Uint8Array(MAX_TILES);
     this.nearCuts = [];          // scratch: the cuts reaching a tile (#cutsOf)
-    this.cutU32 = new Uint32Array(this.cutData.buffer);
-    this.cutBuffer = device.createBuffer({ label: 'terrain-cut-slots', size: CUT_SLOTS * CUT_SLOT_BYTES,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-    this.cutSlots = new Uint8Array(MAX_TILES);
-    this.cutSig = '';
-    this.cutTiles = 0;            // drawn cut this frame, and their pieces (for the probe and a loss's report)
-    this.cutSegments = 0;
     this.axes = { e: new Float64Array(3), n: new Float64Array(3), u: new Float64Array(3) };
 
     this.tileData = new Float32Array(MAX_TILES * TILE_UNIFORM_FLOATS);
@@ -163,7 +183,7 @@ export class TerrainPass {
     this.tileBind = device.createBindGroup({
       layout: tileLayout,
       entries: [{ binding: 0, resource: { buffer: this.tileBuffer, size: TILE_BYTES } },
-                { binding: 1, resource: { buffer: this.cutBuffer, size: CUT_SLOT_BYTES } },
+                { binding: 1, resource: { buffer: this.bores.buffer, size: CUT_SLOT_BYTES } },
                 { binding: 2, resource: { buffer: this.trackBuffer } }],
     });
 
@@ -187,8 +207,7 @@ export class TerrainPass {
     const portals = this.openGround ? this.#nearPortals(p) : (this.portalScratch.length = 0, this.portalScratch);
     const tunnels = this.tunnels;
     const cuts = this.openGround && this.boreCut && tunnels?.enabled && tunnels.cuts?.length ? tunnels.cuts : null;
-    let slots = 0, sig = '';
-    this.cutSegments = 0;
+    this.bores.begin();
     for (let i = 0; i < count; i++) {
       const t = tiles[i];
       const o = i * TILE_UNIFORM_FLOATS;
@@ -219,17 +238,13 @@ export class TerrainPass {
       }
       // The bores reaching it (5.17k), in a slot of its own; else 5.17d's openings at the portals.
       const c0 = cuts ? performance.now() : 0;
-      const segs = cuts && slots < CUT_SLOTS ? this.#cutsOf(t, tunnels, p) : null;
+      const cut = cuts ? this.#cutsOf(t, tunnels, p, camera) : null;
+      const slot = cut ? this.bores.take(cut, cut.frame) : -1;
       if (cuts) this.cutMs += performance.now() - c0;
-      this.cutSlots[i] = 0;
-      if (segs) {
-        this.#fillSlot(slots, t, segs);
-        this.cutSlots[i] = slots++;
-        sig += `${t.cut.id},`;
-      }
-      const bits = !segs && portals.length && t.z >= PORTAL_LEAST_LEVEL ? this.#portalsFor(t, portals, o) : 0;
-      this.tileU32[o + 15] = t.mask | (bits & 0x300) | (segs ? MASK_BORES : 0);
-      this.kinds[i] = segs ? 3 : bits ? 2 : t.mask !== 0 ? 1 : 0;
+      this.boreSlot[i] = Math.max(0, slot);
+      const bits = slot < 0 && portals.length && t.z >= PORTAL_LEAST_LEVEL ? this.#portalsFor(t, portals, o) : 0;
+      this.tileU32[o + 15] = t.mask | (bits & 0x300) | (slot >= 0 ? MASK_BORES : 0);
+      this.kinds[i] = slot >= 0 ? 3 : bits ? 2 : t.mask !== 0 ? 1 : 0;
       this.draws.push(t);
       this.triangles += t.indexCount / 3;
     }
@@ -237,13 +252,6 @@ export class TerrainPass {
       this.device.queue.writeBuffer(this.tileBuffer, 0, this.tileData, 0, count * TILE_UNIFORM_FLOATS);
     }
     this.#trackUpdate(count);
-    this.cutTiles = slots;
-    // The slots in use, when what they hold has changed (the slot a tile has may change from frame to frame).
-    if (slots && sig !== this.cutSig) {
-      this.device.queue.writeBuffer(this.cutBuffer, 0, this.cutData, 0, slots * CUT_SLOT_FLOATS);
-      this.device.journal?.note('written', 'terrain cut slots', slots * CUT_SLOT_BYTES);
-    }
-    this.cutSig = slots ? sig : '';
   }
 
   /* The railways' track this frame (5.18b): the drawn tiles with a track nearer than its reach, and what the shader is
@@ -268,18 +276,6 @@ export class TerrainPass {
     }
   }
 
-  /* A slot of the cuts' buffer for tile t: its frame, how many pieces and how far they reach, the nearest CUT_MOST. */
-  #fillSlot(k, t, segs) {
-    const d = this.cutData, u = this.cutU32, o = k * CUT_SLOT_FLOATS, f = t.cutFrame, c = t.cut;
-    const n = Math.min(CUT_MOST, segs.length / CUT_FLOATS);
-    d[o] = f.east[0]; d[o + 1] = f.east[1]; d[o + 2] = f.east[2]; u[o + 3] = n;
-    d[o + 4] = f.north[0]; d[o + 5] = f.north[1]; d[o + 6] = f.north[2]; d[o + 7] = c.top;
-    d[o + 8] = f.up[0]; d[o + 9] = f.up[1]; d[o + 10] = f.up[2]; d[o + 11] = 0;
-    d.set(c.box, o + 12);
-    d.set(n * CUT_FLOATS < segs.length ? segs.subarray(0, n * CUT_FLOATS) : segs, o + CUT_HEADER);
-    this.cutSegments += n;
-  }
-
   /* A tile's frame: east, north and up at its middle, from its origin (the vertices' own), and its box in that frame
    * (its rectangle's corners at its least and most height). Kept on the tile. */
   #frameOf(t) {
@@ -300,9 +296,10 @@ export class TerrainPass {
     return f;
   }
 
-  /* A tile's cuts (CUT_FLOATS a segment, in its frame), or null: the bores' segments that reach its box, kept on the
-   * tile until the tunnels change; none where the widest of them would look under CUT_PIXELS wide from here. */
-  #cutsOf(t, tunnels, camera) {
+  /* A tile's cuts (slots.js CutSlots: `data` CUT_FLOATS a segment, in its frame), or null: the bores' segments that reach
+   * its box, kept on the tile until the tunnels change; none where the widest of them would not show from here.
+   * `camera`: where the camera is (earth-centred), `place`: the camera itself (lon, lat, height). */
+  #cutsOf(t, tunnels, camera, place) {
     let c = t.cut;
     const f = this.#frameOf(t);
     if (!c || c.version !== tunnels.cutVersion || c.frame !== f) {
@@ -310,11 +307,23 @@ export class TerrainPass {
       const near = cutsNear(tunnels.cuts, f, f.lo, f.size, this.nearCuts);
       if (c && c.frame === f && sameList(c.near, near)) c.version = tunnels.cutVersion;
       else {
-        const out = cutsInFrame(near, f, f.lo, f.size, true);
+        const out = cutsInFrame(near, f, f.lo, f.size, true, [], coarseFor(t.z));
         c = t.cut = { version: tunnels.cutVersion, frame: f, near: near.slice(), data: out.length ? Float32Array.from(out) : null, id: ++cutIds, sortedAt: null, ...cutsReach(out) };
       }
     }
     if (!c.data) return null;
+    // The camera's distance from the tile's box (its frame), or where finer tiles draw some of it, from the nearest of
+    // the quarters it draws itself (quarterGap): too far for the widest bore to show, nothing to cut. (5.22a: the
+    // horizon's coarsest tiles hold the camera in their box, their quarter round it drawn by finer tiles; they were cut,
+    // a pixel of theirs looking through 63 pieces of bores hundreds of kilometres off.)
+    let gap = Infinity;
+    if (t.mask) for (let b = 0; b < 4; b++) { if (!(t.mask & (1 << b))) gap = Math.min(gap, quarterGap(t, b, place)); }
+    else {
+      const dx = camera[0] - f.origin[0], dy = camera[1] - f.origin[1], dz = camera[2] - f.origin[2];
+      gap = boxGap([dx * f.east[0] + dy * f.east[1] + dz * f.east[2], dx * f.north[0] + dy * f.north[1] + dz * f.north[2],
+        dx * f.up[0] + dy * f.up[1] + dz * f.up[2]], f);
+    }
+    if (!boreShows(c.widest, Math.sqrt(gap), this.view?.pixelsPerRadian ?? 1000)) return null;
     // More than a slot holds: the nearest the camera first, and again once the camera has moved RESORT metres.
     if (c.data.length > CUT_MOST * CUT_FLOATS) {
       const at = c.sortedAt;
@@ -324,15 +333,7 @@ export class TerrainPass {
         c.id = ++cutIds;
       }
     }
-    // The camera's distance from the tile's box (its frame): too far for the widest bore to show, nothing to cut.
-    const dx = camera[0] - f.origin[0], dy = camera[1] - f.origin[1], dz = camera[2] - f.origin[2];
-    const q = [dx * f.east[0] + dy * f.east[1] + dz * f.east[2], dx * f.north[0] + dy * f.north[1] + dz * f.north[2],
-      dx * f.up[0] + dy * f.up[1] + dz * f.up[2]];
-    let gap = 0;
-    for (let k = 0; k < 3; k++) gap += Math.max(0, f.lo[k] - q[k], q[k] - f.lo[k] - f.size[k]) ** 2;
-    const perRadian = this.view?.pixelsPerRadian ?? 1000;
-    if ((2 * c.widest * perRadian) / Math.max(1, Math.sqrt(gap)) < CUT_PIXELS) return null;
-    return c.data;
+    return c;
   }
 
   /* The portals near enough to open the terrain at, each with its frame relative to the camera this frame. */
@@ -420,7 +421,8 @@ export class TerrainPass {
       // deep in it, out of its mouths' daylight, the others' ground from beneath dark too.
       const P = this.pipelines, under = Boolean(this.tunnels?.enabled && this.tunnels.meshes?.some((m) => m.inside));
       const deep = under && this.tunnels.daylightAtEye() < DEEP_DAYLIGHT;
-      const pipelines = [under ? P.wholeUnder : P.whole, under ? P.maskedUnder : P.masked, deep ? P.portalDeep : P.portal, deep ? P.cutDeep : P.cut];
+      const cut = deep ? P.cutDeep : under && this.tunnels.enclosed ? P.cutUnder : P.cut;
+      const pipelines = [under ? P.wholeUnder : P.whole, under ? P.maskedUnder : P.masked, deep ? P.portalDeep : P.portal, cut];
       const offsets = this.offsets ??= [0, 0];
       for (let k = 0; k < 4; k++) {
         let bound = false;
@@ -429,7 +431,7 @@ export class TerrainPass {
           if (this.kinds[i] !== k) continue;
           if (!bound) { pass.setPipeline(pipelines[k]); bound = true; }
           offsets[0] = i * TILE_UNIFORM_STRIDE;
-          offsets[1] = this.cutSlots[i] * CUT_SLOT_BYTES;
+          offsets[1] = this.boreSlot[i] * CUT_SLOT_BYTES;
           pass.setBindGroup(1, this.tileBind, offsets);
           pass.setVertexBuffer(0, t.vbuf);
           pass.setIndexBuffer(t.ibuf, t.indexFormat);
@@ -442,7 +444,7 @@ export class TerrainPass {
         for (const i of this.trackDraws) {
           const t = this.draws[i];
           offsets[0] = i * TILE_UNIFORM_STRIDE;
-          offsets[1] = this.cutSlots[i] * CUT_SLOT_BYTES;
+          offsets[1] = this.boreSlot[i] * CUT_SLOT_BYTES;
           pass.setBindGroup(1, this.tileBind, offsets);
           pass.setVertexBuffer(0, t.trackVbuf);
           pass.setIndexBuffer(t.trackIbuf, t.trackFormat);

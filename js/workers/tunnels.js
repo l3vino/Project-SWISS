@@ -17,8 +17,9 @@
  * To it: 'mesh' (a request: a mesh's vertices and indices, transferred, its fields and the copy of its tube as placed;
  * answered once its buffers are on the GPU), 'mesh-unused', 'lists' (after every change: the meshes drawn in order,
  * the portals, the bores' meetings, the portal floors for the road tiles), 'profiles' (a road tile's railway lines'
- * height profiles, transferred: vector/tiles.js setProfiles), 'busy' (how much is still to do, when it changes: the
- * console's swissgpu.settled waits for none of it, 5.18e).
+ * height profiles, transferred: vector/tiles.js setProfiles), 'busy' (how much is still to do and how many 'runs' it
+ * has taken, when either changes: the console's swissgpu.settled waits for none of it, 5.18e, and so does a body put
+ * where a tunnel may still come, 5.22a).
  */
 
 import { Endpoint } from '../core/rpc.js';
@@ -43,7 +44,8 @@ const rpc = new Endpoint(self, 'tunnels');
 const ctx = { core: null };
 let set = null, rails = null, scheduler = null, ticking = 0;
 let listsDue = null;     // the latest lists, sent at the end of the turn (one message for many changes)
-const busy = { sent: -1, at: 0, why: { tubes: 0, mesh: 0, trace: 0, ground: 0 } };   // the work still to do last sent, when
+const busy = { sent: -1, runs: 0, at: 0, why: { tubes: 0, mesh: 0, trace: 0, ground: 0 } };   // the work still to do and the runs taken last sent, when
+let runsTaken = 0;       // how many times tunnel runs came or went ('runs')
 let trackOn = true;      // the open track in 3D (the setting; kept for a set made after it came)
 const railsEarly = [];   // road tiles' railway lines sent before the thread was ready
 const camera = { lon: 0, lat: 0 };
@@ -95,9 +97,10 @@ rpc.on('init', async ({ wasmModule }) => {
 
 function tick() {
   if (!scheduler) return;
-  if (set?.enabled) set.update(camera);
-  // (The railways' profiles whether the tunnels are on or not: the terrain is cut along them either way.)
+  // The railways' profiles, whether the tunnels are on or not: the terrain is cut along them either way. (Before the
+  // tubes, 5.22a: one they are the ground over is fitted again in the same turn, and what is still to do counts it.)
   rails?.tick(camera);
+  if (set?.enabled) set.update(camera);
   scheduler.dispatch();
   // (A mesh in them has its buffers on the render thread already: it was answered before it was set.)
   if (listsDue) { rpc.send('lists', listsDue); listsDue = null; }
@@ -105,9 +108,9 @@ function tick() {
   const now = performance.now(), why = busy.why;
   const tubes = set?.enabled ? set.pending(now, why) : 0, profiles = rails?.pending ?? 0;
   const n = scheduler.active + tubes + profiles;
-  if (n !== busy.sent && (n === 0 || now - busy.at >= BUSY_MS)) {
-    busy.sent = n; busy.at = now;
-    rpc.send('busy', { n, why: { ...why, jobs: scheduler.active, profiles } });
+  if ((n !== busy.sent || runsTaken !== busy.runs) && (n === 0 || now - busy.at >= BUSY_MS)) {
+    busy.sent = n; busy.runs = runsTaken; busy.at = now;
+    rpc.send('busy', { n, why: { ...why, jobs: scheduler.active, profiles }, runs: runsTaken });
   }
 }
 
@@ -128,6 +131,7 @@ rpc.on('runs', ({ added, removed }) => {
   for (const key of removed) roads.tiles.delete(key);
   for (const [key, tunnels] of added) roads.tiles.set(key, { level: 0, tunnels });
   roads.tunnelVersion++;
+  runsTaken++;
 });
 
 rpc.on('decks', ({ added, removed, on }) => {

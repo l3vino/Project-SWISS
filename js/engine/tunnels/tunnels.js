@@ -200,13 +200,14 @@ export class TunnelSet {
 
   /** What can start now (the console's swissgpu.settled waits for none of it, 5.18e; the jobs out the scheduler
    *  counts): the tubes to find, and per tube not settled its mesh, its trace or a ground tile it waits for (one to be
-   *  tried again later is not). Into `why` by kind. */
+   *  tried again later is not); a mesh till it is drawn (5.22a: made, and on its way to the render thread, it counted as
+   *  done, and a body put in the last tube to come was set on the ground over it). Into `why` by kind. */
   pending(now = performance.now(), why = { tubes: 0, mesh: 0, trace: 0, ground: 0, implied: 0 }) {
     why.tubes = this.tubesWanted || this.tubesBusy ? 1 : 0;
     why.mesh = why.trace = why.ground = 0;
     for (const r of this.records.values()) {
       if (r.settled) continue;
-      if (r.meshWanted && !(r.meshAgainAt > now)) why.mesh++;
+      if (r.meshBusy || (r.meshWanted && !(r.meshAgainAt > now))) why.mesh++;
       else if (r.traceWanted) why.trace++;
       else if (r.grounds?.some((g) => g.state === 'tiles' && g.tiles.some((t) => t.state === 'wanted'))) why.ground++;
     }
@@ -288,7 +289,7 @@ export class TunnelSet {
     return { near: r2(g.near), line: r2(g.line), height: r2(g.height), slope: r2(g.slope),
       bridge: out ? out.bridge === true : null, decksOn: decks ? decks.active : null, deckless: g.bridge && !g.decked, straight: !g.pts.known,
       decks: decks ? [...NEAR, ...APPROACH].map((d, i) => r2(decks.heightAt(g.lonlat[2 * i], g.lonlat[2 * i + 1]))) : null,
-      levels: [...new Set(g.pointTiles.map((t) => t?.z ?? null))],
+      levels: [...g.levels],
       along: [...NEAR, ...APPROACH].map((d, i) => [d, r2(g.heights[i]), +g.lonlat[2 * i].toFixed(6), +g.lonlat[2 * i + 1].toFixed(6)]) };
   }
 
@@ -578,7 +579,8 @@ export class TunnelSet {
     const known = fg.state === 'done' ? (form ? this.#underRails(fg.heights, fg.pts) : fg.heights) : null;
     r.fit = fitTube({
       tube: near, floorAt: r.baseAt, section: r.rule, clearance: clearanceFor(near, r.kind), kind: r.kind, short, slopes,
-      pts: fg.pts, heights: known, bare: fg.state === 'done' ? fg.heights : null, spine: known ? spineOf(near, r.rule.half) : null,
+      pts: fg.pts, heights: known, bare: fg.state === 'done' ? fg.heights : null, beds: form && short && known ? this.#bedsOver(fg.pts) : null,
+      spine: known ? spineOf(near, r.rule.half) : null,
     });
     r.fit.ends.forEach((f, e) => { if (f) f.deck = decks[e]; });
     r.floorAt = r.fit.floorAt ?? r.baseAt;
@@ -753,6 +755,12 @@ export class TunnelSet {
       if (f > out[i]) out[i] = f;
     }
     return out;
+  }
+
+  /* The level of the railway bed over each of a tube's fit points along it (rail-profiles.js bedAt), NaN where none. */
+  #bedsOver(pts) {
+    const ll = pts.lonlat;
+    return Float64Array.from(pts.ks, (_, i) => this.formation.bedAt(ll[2 * (pts.first + i)], ll[2 * (pts.first + i) + 1]));
   }
 
   /* The way (as tube r runs) its end e faces where it opens into another (mesh.js meshPoints `facing`, 5.18m): along
@@ -1212,7 +1220,7 @@ export class TunnelSet {
       // The room it takes, cut out of the terrain and of what is built (cuts.js): from its points before they go to
       // the decode thread; where the ground is far over its vault, nothing can reach into it.
       const coverAt = r.fit.floor ? coverAlong(r.fit.floor) : null;
-      const cut = boreCut(mp, sec, near.ends.map((e, i) => ({ type: ends[i], dirX: e.dirX, dirY: e.dirY, collar: f[i]?.collar ?? 0, rise: f[i]?.rise ?? 0, deck: f[i]?.deck === true })), coverAt);
+      const cut = boreCut(mp, sec, ends.map((type, i) => ({ type, collar: f[i]?.collar ?? 0, rise: f[i]?.rise ?? 0, deck: f[i]?.deck === true })), coverAt);
       // (The headroom it needs: ground lying gently over it that high over its floor stays as its roof, terrain.wgsl.)
       cut.clear = clearanceFor(near, r.kind);
       // A railway's approach out of each of its portals (cuts.js apronPoints, addAprons): the ground near its floor

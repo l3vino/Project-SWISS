@@ -218,6 +218,8 @@ export function fitPoints(tube, short = false, section = null, overs = null) {
  *   slopes     per end: its portal's approach's rise a metre out
  *   pts        fitPoints' answer for it; heights: the ground at each (NaN not known; null: none known); bare: the bare
  *              ground at each, where `heights` has more in it (a railway's embankment as shaped: tunnels.js #underRails)
+ *   beds       a short tube's: the level of the railway bed over each of its points (fitPoints' ks), NaN where none, or
+ *              null (rail-profiles.js bedAt)
  *   spine      its spine as its mesh runs (mesh.js spineOf), for each portal's opening's curve
  * @returns { section (null: no room for it or no ground over it, not built: the way runs in the open), cover (a short
  *          tube's, metres; NaN none), collarWidth (its roof's thickness under the ground, metres), floorAt (s => the
@@ -231,7 +233,7 @@ export function fitPoints(tube, short = false, section = null, overs = null) {
  *          ground over the floor along its axis, a metre apart from AXIS_OUT out; NaN not known), covered (metres in
  *          from it where the ground first covers the tube: coverStart) } }
  */
-export function fitTube({ tube, floorAt, section, clearance, kind = null, short, slopes = [0, 0], pts, heights, bare = null, spine = null }) {
+export function fitTube({ tube, floorAt, section, clearance, kind = null, short, slopes = [0, 0], pts, heights, bare = null, beds = null, spine = null }) {
   const p = tube.points, L = tube.length;
   const none = (cover) => ({ section: null, cover, collarWidth: COLLAR_WIDTH, ends: [null, null] });
   // The ground along the tube, in order: metres along, the ground, how wide the bore is there.
@@ -278,6 +280,14 @@ export function fitTube({ tube, floorAt, section, clearance, kind = null, short,
       }
       const middle = kcs.slice(ca, cb + 1).sort((x, y) => x - y);
       cover = middle[Math.floor(COVER_SHARE * (middle.length - 1))];
+      // Nor more than under the lowest railway bed over it (5.22a): a track keeps its level, no earth is laid over the tube
+      // there (fillOver). By Lugano's station a passage falls 1 in 5 from the square and was 6.4 m high, the first tracks
+      // 24 m in and 1.3 m under its vault: a hole in it 5 m long. (The least tunnel under one that leaves its clearance but
+      // not its roof as well; one lower still crosses in front of its mouth.)
+      for (const i of known) {
+        const room = (beds?.[i] ?? NaN) - floorAt(ss[i]);
+        if (room >= clearance) cover = Math.min(cover, Math.max(room, least));
+      }
       // As high as there is room for under that; the least box of its kind where not, and to fall back on where the
       // ground turns out to cover the higher one nowhere.
       const low = { sec: leastBox(section, clearance), cover: least };
@@ -328,7 +338,7 @@ export function fitTube({ tube, floorAt, section, clearance, kind = null, short,
   }
   // A short tube's ground filled in over it where the bare ground has none (5.18o: fillOver).
   if (Number.isFinite(cover)) {
-    const fills = fillOver(tube, ends, fitted, (s) => outlineAt(sec, wideAt(ss, wides, s)).crown + collarWidth + OVER_SHELL, pts, bare ?? heights);
+    const fills = fillOver(tube, ends, fitted, (s) => outlineAt(sec, wideAt(ss, wides, s)).crown, collarWidth + OVER_SHELL, pts, bare ?? heights);
     for (const e of [0, 1]) if (ends[e]) ends[e].fill = fills[e];
   }
   // Its entrances (5.18w: entranceOf): the plane each portal's lining ends on, and the earth filled in over the tube
@@ -349,36 +359,46 @@ export function fitTube({ tube, floorAt, section, clearance, kind = null, short,
  * the tracks. Along the tube from its portals (and out of one along the collar under a way crossing over its mouth; not
  * out to where its floor meets the ground, 5.18u: the ground falls away there, nothing is built up), wherever
  * the bare ground over its middle (fitPoints; out to such a collar along the portal's axis) lies FILL_SHORT or more under
- * its vault, its concrete and OVER_SHELL of soil (`topAt(s)`, metres over the floor), those places merged over gaps up to
- * FILL_GAP and run on to a mouth that near: lines of ground at that height along the bore's middle, a point every
- * FILL_STEP metres, each portal its half (vector/portals.js lays them, of the least priority: every way over the tube
- * keeps its own level). Nowhere the ground covers it (5.18q: in Locarno the square over its underpasses lay 0.1 to 0.6 m
- * under that height, lower still beside the boxes, and ground filled in at it stood in strips over the square). Per end
- * null or [{ points: Float64Array [lon, lat, height, metres in, rise, …] from the portal in, mouth: whether it starts at
- * the mouth }, …].
+ * its vault (`crownAt(s)`, metres over the floor), its concrete and OVER_SHELL of soil (`over`), and on from there, as far
+ * as the ground is known, until it covers the vault itself (5.22a: it ended where it was less than FILL_SHORT short, and
+ * past that the vault still stood out of the ground, not drawn there: a hole 5 m long in a passage at Lugano's station,
+ * its floor falling 1 in 4). Not for a tube's end alone: there the ground comes down to its mouth. Those stretches merged
+ * over gaps up to FILL_GAP and run on to a mouth that near: lines of ground at that height along the bore's middle, a
+ * point every FILL_STEP metres, each portal its half (vector/portals.js lays them, of the least priority: every way over
+ * the tube keeps its own level). Nowhere else (5.18q: in Locarno the square over its underpasses lay 0.1 to 0.6 m under
+ * that height, lower still beside the boxes, and ground filled in at it stood in strips over the square). Per end null or
+ * [{ points: Float64Array [lon, lat, height, metres in, rise, …] from the portal in, mouth: whether it starts at the
+ * mouth }, …].
  */
 const FILL_SHORT = 1, FILL_GAP = 3, FILL_STEP = 2;
-function fillOver(tube, ends, floorAt, topAt, pts, bare) {
+function fillOver(tube, ends, floorAt, crownAt, over, pts, bare) {
   const p = tube.points, n = p.length / TUBE_POINT, L = tube.length;
   if (!bare || !pts) return [null, null];
   // The floor out of a portal (to its collar) rises as its approach does.
   const floorOf = (s) => (s < 0 ? floorAt(0) - (ends[0]?.rise ?? 0) * s : s > L ? floorAt(L) + (ends[1]?.rise ?? 0) * (s - L) : floorAt(s));
-  const heightOf = (s) => floorOf(s) + topAt(Math.min(L, Math.max(0, s)));
+  const heightOf = (s) => floorOf(s) + crownAt(Math.min(L, Math.max(0, s))) + over;
   const out = ends.map((f) => (f?.over ? f.collar : 0));
   const from = -out[0], to = L + out[1];
-  // The places whose ground is short of it: over the middle, and out to such a collar along the portal's axis.
-  const low = [];
-  const look = (s, g) => { if (s >= from - 1e-6 && s <= to + 1e-6 && Number.isFinite(g) && g < heightOf(s) - FILL_SHORT) low.push(s); };
+  // How far the ground is short of it: over the middle, and out to such a collar along the portal's axis.
+  const places = [];
+  const look = (s, g) => { if (s >= from - 1e-6 && s <= to + 1e-6 && Number.isFinite(g)) places.push({ s, short: heightOf(s) - g }); };
   for (let i = 0; i < pts.ks.length; i++) look(p[pts.ks[i] * TUBE_POINT + 2], bare[pts.first + i]);
   for (let e = 0; e < 2; e++) {
     if (out[e] > 0 && pts.axes[e] >= 0) for (let d = -Math.ceil(out[e]); d < 0; d++) look(e ? L - d : d, bare[pts.axes[e] + d + AXIS_OUT]);
   }
-  if (!low.length) return [null, null];
-  low.sort((a, b) => a - b);
-  const runs = [];
-  for (const s of low) {
-    const last = runs[runs.length - 1];
-    if (last && s - last[1] <= FILL_GAP) last[1] = s; else runs.push([s, s]);
+  places.sort((a, b) => a.s - b.s);
+  // The stretches: from each place that far short, on either way to the first one that covers the vault (or the last whose
+  // ground is known). A tube's end alone is its mouth: the ground comes down to it there.
+  const low = (i) => places[i]?.short > FILL_SHORT, end = places.length - 1, runs = [];
+  const toCovered = (i, step) => {
+    while (places[i].short > over && Math.abs((places[i + step]?.s ?? Infinity) - places[i].s) <= FILL_GAP) i += step;
+    return i;
+  };
+  for (let i = 0; i <= end; i++) {
+    if (!low(i) || (i === 0 && !low(1)) || (i === end && !low(end - 1))) continue;
+    const a = places[toCovered(i, -1)].s, last = runs[runs.length - 1];
+    i = toCovered(i, 1);
+    if (last && a - last[1] <= FILL_GAP) last[1] = places[i].s; else runs.push([a, places[i].s]);
   }
   for (const r of runs) { if (r[0] - from <= FILL_GAP) r[0] = from; if (to - r[1] <= FILL_GAP) r[1] = to; }
   // The bore's middle at s (out past an end along its way out).
@@ -393,12 +413,14 @@ function fillOver(tube, ends, floorAt, topAt, pts, bare) {
     const f = s1 > s0 ? (s - s0) / (s1 - s0) : 0;
     return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
   };
-  // Each portal its half, from the portal in.
+  // Each portal its half, from the portal in (a tube's only one the whole of it: 5.22a; the half by an end opening into
+  // another tube had none, and by Olten's station the vault of a 13 m one stood out of the ground there).
+  const middle = ends[0] && ends[1] ? L / 2 : ends[0] ? Infinity : -Infinity;
   return [0, 1].map((e) => {
     if (!ends[e]) return null;
     const lines = [];
     for (const [a, b] of runs) {
-      const lo = e ? Math.max(a, L / 2) : a, hi = e ? b : Math.min(b, L / 2);
+      const lo = e ? Math.max(a, middle) : a, hi = e ? b : Math.min(b, middle);
       if (hi - lo < 0.5) continue;
       const ss = [];
       for (let s = lo; s < hi; s += FILL_STEP) ss.push(s);

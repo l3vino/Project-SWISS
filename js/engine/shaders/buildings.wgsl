@@ -77,24 +77,11 @@ struct Block {
   mercCurve   : vec4f,   // growth of the east scale per metre north; px per square metre north; parallel's curve; unused
 };
 
-// A stretch of a tunnel's bore in the tile's frame (js/engine/tunnels/cuts.js, passes/buildings.js): its middle at
-// the floor at each end, and its outline there (sections.js outlineAt: walls `half` either side up to `top`, the
-// arch's ellipse over them, its middle `archY` up, `archA` across and `archH` up; archA 0 a flat roof at `top`).
-struct Cut {
-  a     : vec3f,
-  halfA : f32,
-  b     : vec3f,
-  halfB : f32,
-  outA  : vec4f,   // top, archY, archA, archH at a
-  outB  : vec4f,   // and at b
-  low   : vec4f,   // the floor's half-width between the walkways at a and b, their height, the arch's lower half-height (bore.wgsl)
-};
-
 @group(1) @binding(0) var<uniform> block : Block;
 @group(1) @binding(1) var<storage, read> features : array<vec2u>;
 @group(1) @binding(2) var materialTex : texture_2d_array<f32>;
 @group(1) @binding(3) var materialSampler : sampler;
-@group(1) @binding(4) var<storage, read> cuts : array<Cut>;
+@group(1) @binding(4) var<storage, read> cuts : array<Cut>;   // the tunnels' bores reaching the tiles (cut.wgsl, in each tile's frame)
 
 struct VSOut {
   @builtin(position) clip : vec4f,
@@ -588,36 +575,16 @@ fn fs(in : VSOut) -> @location(0) vec4f {
   return shadeBuilding(in, slopesOf(in));
 }
 
-// Whether a point (the tile's frame, metres) is inside a tunnel's bore: its outline exactly, a couple of centimetres
-// more (no sliver of wall left on the tunnel's walls), from a hair under its floor; each stretch a quarter of a metre
-// past its ends (no wedge left where the bore turns between two), but for a mouth onto a bridge, where it ends (a
-// negative top: cuts.js cutsInFrame).
+// Whether a point (the tile's frame, metres) is inside a tunnel's bore (cut.wgsl cutAt): its outline exactly, a couple
+// of centimetres more (no sliver of wall left on the tunnel's walls), from a hair under its floor.
 fn inBore(p : vec3f) -> bool {
   // (Bounded by a constant: 5.17g, put back in 5.17o; 5.17p's 1024 back to 256 in 5.17t: his laptop's GPU was reset
   // over Lugano, flying 977 m up over a town full of buildings near tunnels, every building pixel looking at up to
   // 1024 pieces in each of its passes.)
   let last = block.cutFirst + min(block.cutCount, 256u);
   for (var i = block.cutFirst; i < last; i++) {
-    let c = cuts[i];
-    let ab = c.b.xy - c.a.xy;
-    let len = length(ab);
-    if (len < 1e-3) { continue; }
-    let dir = ab / len;
-    let along = dot(p.xy - c.a.xy, dir);
-    if (along < select(-0.25, 0.0, c.outA.x < 0.0) || along > len + select(0.25, 0.0, c.outB.x < 0.0)) { continue; }
-    let t = clamp(along / len, 0.0, 1.0);
-    let h = p.z - mix(c.a.z, c.b.z, t);
-    if (h < -0.05) { continue; }
-    let across = dot(p.xy - c.a.xy, vec2f(dir.y, -dir.x));
-    let o = mix(vec4f(abs(c.outA.x), c.outA.yzw), vec4f(abs(c.outB.x), c.outB.yzw), t);
-    if (h <= o.x) {
-      if (abs(across) <= mix(c.halfA, c.halfB, t) + 0.02) { return true; }
-      continue;
-    }
-    if (o.z <= 0.0) { continue; }
-    let x = across / (o.z + 0.02);
-    let y = (h - o.y) / (o.w + 0.02);
-    if (x * x + y * y <= 1.0) { return true; }
+    let r = cutAt(cuts[i], p, 0.02, 1.0, true);
+    if (r.z > 0.0 && r.x >= -0.05) { return true; }
   }
   return false;
 }
