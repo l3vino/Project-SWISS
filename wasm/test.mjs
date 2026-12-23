@@ -2720,14 +2720,29 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   if (named !== 'Ceneri Base Tunnel, Ceneri Base Tunnel, none') problems.push(`the table: ${named}`);
   // (e) The floor at a portal: a path 2 m level, then up steps (by Bellinzona); a landing, then steps down (the 52 m passage
   // at Lugano's station): the level bit's, not the steps' line; the funicular's: its track's line, 1 in 4 down from there.
+  // The ground it lies level on, whatever comes further out: a bank (Lausanne's metro), a drop behind a wall (Bern), steps
+  // going on up. On the hillside over the portal the way's own: Luzern's motorway, 11 m of it.
   const { FRONT_AT, floorInFront } = await import('../js/engine/tunnels/fronts.js');
   const fronts = [
-    ['steps up', false, 220.70, [220.7, 220.74, 220.77, 220.8, 220.91, 221.13, 221.35, 221.73, 222.14, 222.88, 223.46, 224.54, 224.99, 224.94, 225.05, 225.05, 225.06]],
-    ['steps down', false, 325.80, [325.69, 325.77, 325.85, 325.17, 325.29, 325.11, 324.78, 324.47, 324.21, 323.41, 322.47, 321.56, 321.2, 320.01, 318.79, 317.71, 316.35]],
-    ['the funicular', true, 320.03, [319.98, 319.75, 319.52, 319.39, 319.38, 319.24, 319.11, 318.89, 318.68, 318.17, 317.63, 317.02, 316.45, 316.12, 315.39, 314.65, 311.2]],
-  ].map(([what, rail, right, heights]) => ({ what, off: floorInFront(heights, rail, 1).height - right, all: heights.length === FRONT_AT.length }));
+    ['steps up', false, 1, 220.70, [220.7, 220.74, 220.77, 220.8, 220.91, 221.13, 221.35, 221.73, 222.14, 222.88, 223.46, 224.54, 224.99, 224.94, 225.05, 225.05, 225.06]],
+    ['steps down', false, 1, 325.80, [325.69, 325.77, 325.85, 325.17, 325.29, 325.11, 324.78, 324.47, 324.21, 323.41, 322.47, 321.56, 321.2, 320.01, 318.79, 317.71, 316.35]],
+    ['the funicular', true, kindOf('funicular').grade, 320.03, [319.98, 319.75, 319.52, 319.39, 319.38, 319.24, 319.11, 318.89, 318.68, 318.17, 317.63, 317.02, 316.45, 316.12, 315.39, 314.65, 311.2]],
+    ['a metro by a bank', true, kindOf('transit_other').grade, 417.47, [417.47, 417.46, 417.47, 417.48, 417.49, 417.5, 417.5, 417.51, 417.52, 417.53, 417.82, 417.55, 423.96, 424.01, 424.08, 424.15, 424.22]],
+    ['a street by a wall', false, 0.18, 548.36, [548.36, 548.36, 548.37, 548.39, 548.41, 548.43, 548.45, 548.46, 548.48, 548.5, 548.52, 548.54, 548.56, 540.02, 540.05, 540.0, 540.02]],
+    ['steps further up', false, 1, 323.33, [323.43, 323.4, 323.37, 323.32, 323.36, 323.5, 323.45, 323.36, 323.3, 323.56, 324.2, 324.8, 325.5, 326.25, 327.1, 327.95, 328.8]],
+    ['a hillside over a motorway', false, 0.08, 431.02, [441.7, 441.7, 441.71, 441.72, 441.72, 441.73, 441.74, 441.74, 441.8, 442.2, 442.23, 442.22, 431.1, 431.0, 430.98, 430.99, 431.0]],
+  ].map(([what, rail, grade, right, heights]) => ({ what, off: floorInFront(heights, rail, grade).height - right, all: heights.length === FRONT_AT.length }));
   const floors = `portals' floors off the ground in front of them: ${fronts.map((f) => `${f.what} ${(f.off * 100).toFixed(0)} cm`).join(', ')}`;
+  const steep = kinds.filter((k) => k.family === 2 && k.grade > 0.25).map((k) => k.id).join(', ');
   if (fronts.some((f) => !f.all || !(Math.abs(f.off) <= 0.06))) problems.push(floors);
+  if (steep !== 'funicular') problems.push(`steeper than a rack railway: ${steep}`);
+  // (f) Held against the ground as drawn, 0.6 m over its floor right in front (portal-checks.js): the floor follows it (the way
+  // out lies 5 cm under it), one whose way goes on as a bridge its deck.
+  const { PortalChecks } = await import('../js/engine/tunnels/portal-checks.js');
+  const follow = (deck) => new PortalChecks().run([{ key: 't', sig: 's', points: Float64Array.of(8.95, 46, 0, 0, 0, 8.951, 46, 77, 0, 0), floorAt: () => 300,
+    ends: [{ type: TUBE_END.PORTAL, lon: 8.95, lat: 46, dirX: -1, dirY: 0 }, { type: TUBE_END.CLOSED }], fit: [{ collar: 0, rise: 0, half: 2, deck }, null], portals: [{ key: 'p', lift: 0, tries: 0 }, null] }],
+  { groundAt: () => 300.6, shapedAt: () => true }).map((c) => c.lift.toFixed(2)).join();
+  if (follow(false) !== '0.65' || follow(true) !== '') problems.push(`a floor following the ground in front: ${follow(false)} m, a bridged one ${follow(true) || 'none'}`);
   console.log(`what tunnels are for: Lugano's ${small.length} small ones ${uses.every((k) => k.id === 'passage') ? 'all walking passages' : said}, asked in one call of ${url.href.length} characters, ` +
     `${main.wide.toFixed(1)} × ${main.sec.height} m under the tracks and ${narrow.wide.toFixed(1)} × ${narrow.sec.height} m; with no answer: ${silent}; ${climbs}; ${floors} — ${problems.length ? `WRONG: ${problems.join('; ')}` : 'as built'}`);
   if (problems.length) process.exitCode = 1;
@@ -3691,9 +3706,14 @@ console.log('arena used', (ex.arena_used() / 1024).toFixed(1), 'KB for a', N * N
   await new Promise((done) => setTimeout(done, 10));
   for (const done of waits.splice(0)) done();
   await new Promise((done) => setTimeout(done, 10));
-  const ok = firstTurns === '2+2' && started.a === 3 && started.b === 3 && ended.aborted === 2 && ended.b === 3 && ended.a === 1;
+  // One that takes longer than it may: a failure to try again, however the job itself ends (a download: as called off).
+  const { abortError } = await import('../js/core/rpc.js');
+  const slow = new LocalScheduler({ get: (_, signal) => new Promise((done, fail) => { signal.addEventListener('abort', () => fail(abortError())); }) });
+  const late = await slow.run('get', null, { timeout: 5 }).then(() => null, (err) => err);
+  const inTime = late?.name !== 'AbortError' && late?.retryable === true && slow.stats.failed === 1 && slow.stats.cancelled === 0;
+  const ok = firstTurns === '2+2' && started.a === 3 && started.b === 3 && ended.aborted === 2 && ended.b === 3 && ended.a === 1 && inTime;
   console.log(`a thread's jobs for two clients: first ${firstTurns} out by turns (4 at most), all ${started.a}+${started.b} started, ` +
-    `the first's ${ended.aborted} called off alone, the second's ${ended.b} done — ${ok ? 'as built' : 'WRONG'}`);
+    `the first's ${ended.aborted} called off alone, the second's ${ended.b} done; one that took too long ${inTime ? 'a failure' : 'WRONG: called off'} — ${ok ? 'as built' : 'WRONG'}`);
   if (!ok) process.exitCode = 1;
 }
 

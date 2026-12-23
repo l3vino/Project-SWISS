@@ -10,7 +10,8 @@
  * take. Where the ground right in front of the tube's mouth (its collar out of the portal) as drawn stands level
  * across the way out and more than LIFT_TOL off the height the pin gives it, the floor takes that height. (Not where a
  * way crosses over the mouth, 5.18o: that way's level and the ground filled in over the tube stand right behind where
- * the road in front starts.)
+ * the road in front starts. Nor where its way goes on as a bridge: the deck holds the floor, the ground there is the
+ * hillside over it or what it runs over. Up to 5.22b a motorway's portal at Luzern stood 2 m over its deck.)
  *
  * Each finding is a correction for the tunnels' thread ({ key, sig, end, portal, lift, tries }), which places the tube
  * again with it if it is still placed as the copy says (its signature, the tries): a new mesh, a new copy, and then
@@ -62,7 +63,7 @@ export class PortalChecks {
     let found = false;
     for (let e = 0; e < 2; e++) {
       const end = t.ends[e], f = t.fit[e], q = t.portals?.[e];
-      if (end.type !== TUBE_END.PORTAL || !f || !q || q.tries >= LIFT_TRIES || f.crossed) continue;
+      if (end.type !== TUBE_END.PORTAL || !f || !q || q.tries >= LIFT_TRIES || f.crossed || f.deck) continue;
       const floor = t.floorAt(p[e ? p.length - TUBE_POINT + 2 : 2]);
       const m = 111320 * Math.cos((end.lat * Math.PI) / 180), ox = end.dirX, oy = end.dirY;
       const a = Math.min(LIFT_ACROSS, f.half / 2);

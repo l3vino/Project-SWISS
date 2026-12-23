@@ -79,8 +79,11 @@ export class LocalScheduler {
       if (controller.signal.aborted) throw controller.signal.reason ?? abortError();
       return result;
     } catch (err) {
-      if (isAbort(err)) this.stats.cancelled++; else this.stats.failed++;
-      throw err;
+      // (Called off by its own timeout, a job ends as one called off does; that it took too long is what is thrown, a
+      // failure its caller counts. Up to 5.22b it was not, and a service that never answered was asked for ever.)
+      const why = controller.signal.aborted && isAbort(err) ? controller.signal.reason : err;
+      if (isAbort(why)) this.stats.cancelled++; else this.stats.failed++;
+      throw why;
     } finally {
       clearTimeout(timer);
       this.controllers.delete(controller);

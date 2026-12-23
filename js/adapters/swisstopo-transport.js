@@ -42,7 +42,8 @@
  * ground beyond the drawn width on either side (verges, ballast); `grade`,
  * the steepest the line may climb, which smooths out what a coarse terrain
  * tile gets wrong along it (Swiss design limits: motorways 6 to 8%, main
- * roads 10 to 12%, standard-gauge railways 4%, rack railways 25%).
+ * roads 10 to 12%, standard-gauge railways 4%, rack railways 25%; Lausanne's
+ * metro climbs 12%, a tram is taken to climb 8%), and its tunnels' floors.
  * `passage`: a tunnel of the kind may be a walking passage, which the tiles
  * do not say (under Swiss stations and streets they are 'minor' as often as
  * 'footway' or 'steps'): the landscape model is asked (5.22b:
@@ -111,8 +112,8 @@ export const TRANSPORT = {
       width: 2.4, bench: 0.6, grade: 1.0, shape: true, gauge: 1.0 },
     { id: 'rail_other', class: 'rail', family: 'rail', half: 2.5, priority: 56, colour: '#e0e060',
       width: 3.4, bench: 1.3, grade: 0.06, shape: true, gauge: 1.435, turnouts: true },
-    { id: 'tram', class: 'transit', subclass: 'tram', family: 'rail', half: 1.5, priority: 62, colour: '#b080ff', gauge: 1.0 },
-    { id: 'transit_other', class: 'transit', family: 'rail', half: 1.5, priority: 61, colour: '#9070ff', gauge: 1.0 },
+    { id: 'tram', class: 'transit', subclass: 'tram', family: 'rail', half: 1.5, priority: 62, colour: '#b080ff', grade: 0.08, gauge: 1.0 },
+    { id: 'transit_other', class: 'transit', family: 'rail', half: 1.5, priority: 61, colour: '#9070ff', grade: 0.12, gauge: 1.0 },
   ],
   // swissTLM3D's road classes (OBJEKTART, catalogue 2.4) as the widths
   // drawn, the middle of each class's range: a segment matched to a TLM

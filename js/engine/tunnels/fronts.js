@@ -8,13 +8,14 @@
  */
 
 /* Metres out of the portal the ground is read at: right in front of it, the road the floor is at, and on beyond, its
- * line. */
+ * line; and the metres of the way each of them stands for. */
 const NEAR = [0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4], BEYOND = [5, 7, 9, 11, 13, 15, 18, 21, 24];
 export const FRONT_AT = [...NEAR, ...BEYOND];
+const FRONT_LONG = FRONT_AT.map((d, i) => ((FRONT_AT[i + 1] ?? 2 * d - FRONT_AT[i - 1]) - (FRONT_AT[i - 1] ?? 0)) / 2);
 
-/* Metres out the way's rise out of the portal is taken to, and metres the ground right in front may stand over the line
- * of the ground on beyond, at the portal: more, and most of it is the hillside's face. */
-const RISE_REACH = 9, FACE_OVER = 1.5;
+/* Metres out the way's rise out of the portal is taken to; metres its ground lies off the line it runs on at the most;
+ * and metres the ground right in front may stand over that line: more, and it is the hillside's face. */
+const RISE_REACH = 9, LINE_OFF = 0.3, FACE_OVER = 1.5;
 
 /* The steepest an approach rises: a railway's, a street's (5.17r); steps, a path or a funicular as steeply as their kind
  * does (5.22b: held to 5%, the funicular's upper portal at Lugano stood 2.8 m under its track). */
@@ -62,42 +63,56 @@ export function alongApproach(end, line) {
 /**
  * The floor at a portal: the ground right in front of it taken back to the portal at the way's rise out of it (to
  * RISE_REACH), its median; a street's or a path's by the nearest of it (nearestFloor); unless that stands on the
- * hillside's face over the line through the ground on beyond, then that line's height.
+ * hillside's face over the line the way runs on (wayLine), then that line's height.
  * @param heights  the ground at FRONT_AT (metres; NaN where there is none)
  * @param rail     a railway's portal
  * @param grade    the steepest its way's kind climbs (rise a metre; 0 where that is not known)
  * @returns {{ height: number, slope: number, run: number, near: number, line: number }} the floor (NaN: no ground at
  *   all), the way's rise a metre out of the portal, its rise from the ground beyond NEAR on, and what the ground right in
- *   front and the line of that on beyond give for the floor
+ *   front and the line the way runs on give for the floor
  */
 export function floorInFront(heights, rail, grade) {
-  const known = FRONT_AT.map((d, i) => [d, heights[i]]).filter(([, h]) => Number.isFinite(h));
+  const known = FRONT_AT.map((d, i) => [d, heights[i], FRONT_LONG[i]]).filter(([, h]) => Number.isFinite(h));
   const near = known.filter(([d]) => d < BEYOND[0]), beyond = known.filter(([d]) => d >= BEYOND[0]), rising = known.filter(([d]) => d <= RISE_REACH);
-  const steepest = Math.max(rail ? RAIL_RISE : ROAD_RISE, grade);
-  const line = beyond.length >= 3 ? approachLine(beyond, steepest) : { height: beyond.length ? beyond[0][1] : NaN, slope: 0 };
-  const rise = rising.length >= 3 ? approachLine(rising, steepest).slope : line.slope;
+  const held = rail ? RAIL_RISE : ROAD_RISE, steepest = Math.max(held, grade);
+  const run = beyond.length >= 3 ? riseOf(beyond, steepest) : 0, rise = rising.length >= 3 ? riseOf(rising, steepest) : run;
   const front = near.length >= 3 ? median(near.map(([d, h]) => h - rise * d)) : NaN;
-  const onFace = Number.isFinite(line.height) && front > line.height + FACE_OVER;
   const right = rail || !Number.isFinite(front) ? front : nearestFloor(front, rise, near);
-  return { height: Number.isFinite(front) && !onFace ? right : line.height, slope: onFace ? line.slope : rise, run: line.slope, near: right, line: line.height };
+  let line = wayLine(known, steepest);
+  // (A way that climbs away from the portal lies lower there than right in front of it with no hillside about. And what
+  // steps or a path do behind such a face is not known: their line there is a street's.)
+  const onFace = right > line.height + Math.max(0, line.slope) * RISE_REACH + FACE_OVER;
+  if (onFace && !rail) line = wayLine(known, held);
+  return { height: Number.isFinite(right) && !onFace ? right : line.height, slope: onFace ? line.slope : rise, run, near: right, line: line.height };
 }
 
-/* The line through an approach's ground (points [metres out, height]): its height at the portal and its rise a metre
- * out. Siegel's repeated median (each point's median slope to the others, the median of those; then the median height
- * left): half the points may be wrong (a pier, a wall, a spike in the terrain beside the road) where Theil and Sen's
- * median of all slopes gives way at under a third; the slope held to `steepest`. */
-function approachLine(points, steepest) {
-  const each = [];
-  for (const [d, h] of points) {
-    const slopes = points.filter(([o]) => o !== d).map(([o, g]) => (g - h) / (o - d));
-    if (slopes.length) each.push(median(slopes));
+/* The line an approach runs on: the one most metres of its ground (points [metres out, height, metres it stands for]) lie
+ * on within LINE_OFF, no steeper than `steepest`: its height at the portal and its rise a metre out. What lies off it has
+ * no say: the hillside's face over a portal mapped a little inside it (5.17r: by Giubiasco it fell 8 m from 6 to 15 m
+ * out), a wall, a bank further on, a street crossing lower down. (Up to 5.22b the ground beyond NEAR carried back at its
+ * median slope, the lower quarter of it: a bank 13 m out had Lausanne's metro 3 to 5 m under its tracks, a wall there a
+ * street in Bern 5 m under itself; 40 of 1,327 portals in 18 towns stood 0.3 to 6 m off.) */
+function wayLine(points, steepest) {
+  if (points.length < 3) return { height: points.length ? points[0][1] : NaN, slope: 0 };
+  const onIt = ([d, h], slope) => points.filter(([o, g]) => Math.abs(g - h - slope * (o - d)) <= LINE_OFF);
+  let best = null;
+  for (const p of points) {
+    for (const q of points) {
+      if (p === q) continue;
+      const slope = Math.max(-steepest, Math.min(steepest, (q[1] - p[1]) / (q[0] - p[0]))), on = onIt(p, slope);
+      const long = on.reduce((sum, o) => sum + o[2], 0), off = on.reduce((sum, o) => sum + o[2] * Math.abs(o[1] - p[1] - slope * (o[0] - p[0])), 0);
+      if (!best || long > best.long + 1e-9 || (long > best.long - 1e-9 && off < best.off)) best = { long, off, slope, on };
+    }
   }
-  const slope = Math.max(-steepest, Math.min(steepest, each.length ? median(each) : 0));
-  // (5.17r) The line the way runs on, not the hillside's face over its first metres: of the heights carried back at
-  // that slope the lower quarter's (by the 441 m tube's portal by Giubiasco the face fell 8 m from 6 to 15 m out;
-  // the median, carried back at the 30% the face gave, stood the floor 8 m over the tracks going on).
-  const back = points.map(([d, h]) => h - slope * d).sort((a, b) => a - b);
-  return { height: back[Math.floor((back.length - 1) * 0.25)], slope };
+  return { height: median(best.on.map(([d, h]) => h - best.slope * d)), slope: best.slope };
+}
+
+/* The rise a metre out of an approach's ground (points [metres out, height, …]), held to `steepest`. Siegel's repeated
+ * median (each point's median slope to the others, the median of those): half the points may be wrong (a pier, a wall, a
+ * spike in the terrain beside the road) where Theil and Sen's median of all slopes gives way at under a third. */
+function riseOf(points, steepest) {
+  const each = points.map(([d, h]) => median(points.filter(([o]) => o !== d).map(([o, g]) => (g - h) / (o - d))));
+  return Math.max(-steepest, Math.min(steepest, median(each)));
 }
 
 /* The floor at a portal by the ground nearest to it (points [metres out, height]; `front`: all of it taken back at the
