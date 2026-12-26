@@ -52,14 +52,17 @@ const M_LAT = 111132, metresLon = (lat) => 111320 * Math.cos((lat * Math.PI) / 1
  * it, pushed past its floor or its vault in a step too, and so does any other the floor there runs on into (tunnels opening
  * into each other), until it is in none: come out of a mouth onto the thin roof of one crossing in front, it stands on that.
  *
+ * And it goes down into a passage open to the sky, its stairs or its ramp (5.22c), as into any hole in the ground: from their
+ * top, or over an edge; not flying fast, whom the ground over it holds as if it were whole (`here`).
+ *
  * One of these for the body, shared by flying, walking and the airplane (render.js `physics.underground`), so a switch
  * between them changes nothing. Each step: `here` first, `at` for any place the step may go, `put` where it ended. Heights
  * are the feet's (the wheels'), metres above the ellipsoid.
  */
 export class Underground {
   /**
-   * @param tunnels  what answers for the bores: boreAt, mouthOn, boreNear, roomAt, awaited, forget (view.js TunnelView,
-   *                 placed.js TubeQuery)
+   * @param tunnels  what answers for the bores: boreAt, mouthOn, floorBelow, boreNear, roomAt, awaited, forget (view.js
+   *                 TunnelView, placed.js TubeQuery)
    * @param now      the clock, milliseconds
    */
   constructor(tunnels, now = () => performance.now()) {
@@ -73,7 +76,8 @@ export class Underground {
     this.awaits = false;                       // where a tunnel may still come,
     this.waiting = false;                      // under the ground there: nothing lifts it
     this.until = Infinity;                     // when it stops waiting
-    this.ground = null;                        // the ground of the step (terrain/ground.js)
+    this.ground = null;                        // the ground of the step (terrain/ground.js),
+    this.down = true;                          // and whether it goes down where a passage is open to the sky
     this.sample = { height: 0, gradE: 0, gradN: 0, level: 0, accurate: false };
   }
 
@@ -87,9 +91,11 @@ export class Underground {
    * whose room it is in, if any: looked at again each step until the ground there is known, or it goes off in the open.
    * Put where a tunnel is still to come, it waits for it (`awaits`): on a page just opened the ground is in seconds before
    * the tunnels are, and up to 5.18y a link into a passage, or a session that ended in one, set you on the ground over it.
+   * @param down  whether it goes down in this step where a passage is open to the sky
    */
-  here(camera, feet, ground) {
+  here(camera, feet, ground, down = true) {
     this.ground = ground;
+    this.down = down;
     if (!this.#came(camera)) { this.undecided = true; this.until = Infinity; this.tunnels.forget(); }
     if (this.undecided) this.#decide(camera, feet);
     const bore = this.inside ? this.tunnels.boreAt(camera.lon, camera.lat, feet, this) : null;
@@ -105,7 +111,12 @@ export class Underground {
 
   /** Where on that move the body, in the open, comes into a tunnel: { share, floor, tube } (placed.js mouthOn), or null. */
   entry(lon, lat, feet) {
-    return this.tunnels.mouthOn(this.lon, this.lat, this.feet, lon, lat, feet, this.ground);
+    return this.tunnels.mouthOn(this.lon, this.lat, this.feet, lon, lat, feet, this.ground, this.down);
+  }
+
+  /** The floor of a passage open to the sky there, under feet at that height (placed.js floorBelow), or null. */
+  floorBelow(lon, lat, feet) {
+    return this.tunnels.floorBelow(lon, lat, feet);
   }
 
   /** The body is where the camera is now, in `bore` (null: in the open). */

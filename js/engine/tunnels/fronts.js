@@ -1,5 +1,5 @@
 /*
- * engine/tunnels/fronts.js: the floor at a tunnel's portal, from the ground in front of it.
+ * engine/tunnels/fronts.js: the way out of a tunnel's portal, and the floor there, from the ground in front of it.
  *
  * His words on 5.17c: "base of tunnel must be base of road in front of it (nearest one)". The ground is read along the
  * way out of the portal (alongApproach), right in front (NEAR) and on beyond, and gives the floor's height there and how
@@ -21,43 +21,77 @@ const RISE_REACH = 9, LINE_OFF = 0.3, FACE_OVER = 1.5;
  * does (5.22b: held to 5%, the funicular's upper portal at Lugano stood 2.8 m under its track). */
 const RAIL_RISE = 0.05, ROAD_RISE = 0.15;
 
+const M_LAT = 111132;
+
 /**
- * The points FRONT_AT metres out along a portal's approach.
- * @param end   the portal: { lon, lat, dirX, dirY } (its own way out: east, north)
- * @param line  its approach's line from the portal out (Float64Array lon, lat, …), or null
- * @returns {Float64Array} lon, lat, …: along the line, then straight on along its last piece (with none, along the
- *   portal's own way out)
+ * The line a portal's way runs on out of it (5.22c): its approach's, then straight on along its last piece; with none known
+ * straight out of the portal, its own way; and in the tunnel straight back in. A place on it is given by the metres out of
+ * the portal (`d`; in the tunnel less than 0).
  */
+export class WayOut {
+  /**
+   * @param end   the portal: { lon, lat, dirX, dirY } (its own way out: east, north)
+   * @param line  its approach's line from the portal out (lon, lat, …; not the portal itself), or null
+   */
+  constructor({ lon, lat, dirX, dirY }, line = null) {
+    this.lon = lon; this.lat = lat;
+    this.mLon = 111320 * Math.cos((lat * Math.PI) / 180);
+    // Its pieces, the one in the tunnel first: where each starts (metres out, and east and north of the portal), its way.
+    this.pieces = [{ d: 0, x: 0, y: 0, dirX, dirY }];
+    let d = 0, x = 0, y = 0;
+    for (let i = 0; i < (line?.length ?? 0); i += 2) {
+      const toX = (line[i] - lon) * this.mLon, toY = (line[i + 1] - lat) * M_LAT, l = Math.hypot(toX - x, toY - y);
+      if (!(l > 1e-3)) continue;
+      this.pieces.push({ d, x, y, dirX: (toX - x) / l, dirY: (toY - y) / l });
+      d += l; x = toX; y = toY;
+    }
+    if (this.pieces.length === 1) this.pieces.push({ ...this.pieces[0] });
+    /** Metres of it its approach is known over (0: none). */
+    this.long = d;
+  }
+
+  /* The piece `d` metres out. */
+  #pieceAt(d) {
+    let i = 0;
+    if (d > 0) for (i = 1; i + 1 < this.pieces.length && this.pieces[i + 1].d < d;) i++;
+    return this.pieces[i];
+  }
+
+  /** The place `d` metres out, and the way out there: [lon, lat, east, north]. */
+  at(d) {
+    const p = this.#pieceAt(d), l = d - p.d;
+    return [this.lon + (p.x + p.dirX * l) / this.mLon, this.lat + (p.y + p.dirY * l) / M_LAT, p.dirX, p.dirY];
+  }
+
+  /** Where a place lies by it: [metres out, metres right of it as one goes out], by the nearest of it. */
+  of(lon, lat) {
+    const X = (lon - this.lon) * this.mLon, Y = (lat - this.lat) * M_LAT, { pieces } = this;
+    let out = 0, right = 0, least = Infinity;
+    pieces.forEach((p, i) => {
+      const x = X - p.x, y = Y - p.y, along = x * p.dirX + y * p.dirY;
+      const l = Math.max(i ? 0 : -Infinity, Math.min(i === 0 ? 0 : i + 1 < pieces.length ? pieces[i + 1].d - p.d : Infinity, along));
+      const off = Math.hypot(x - p.dirX * l, y - p.dirY * l);
+      if (off < least) { least = off; out = p.d + l; right = Math.sign(x * p.dirY - y * p.dirX) * off; }
+    });
+    return [out, right];
+  }
+
+  /** What tells it from another as far as `d` metres out. */
+  keyTo(d) {
+    return this.pieces.filter((p) => p.d < d).map((p) => [p.x.toFixed(2), p.y.toFixed(2), p.dirX.toFixed(3), p.dirY.toFixed(3)].join()).join(';');
+  }
+
+  /** The most it turns off the portal's own way within `d` metres, radians. */
+  turned(d) {
+    const [own, ...rest] = this.pieces;
+    return Math.max(...rest.filter((p) => p.d < d).map((p) => Math.acos(Math.max(-1, Math.min(1, own.dirX * p.dirX + own.dirY * p.dirY)))));
+  }
+}
+
+/** The points FRONT_AT metres out along a portal's approach (WayOut's `end` and `line`): lon, lat, …. */
 export function alongApproach(end, line) {
-  const m = 111320 * Math.cos((end.lat * Math.PI) / 180);
-  const xs = [0], ys = [0];
-  if (line) for (let i = 0; i < line.length; i += 2) { xs.push((line[i] - end.lon) * m); ys.push((line[i + 1] - end.lat) * 111132); }
-  const out = new Float64Array(FRONT_AT.length * 2);
-  let seg = 0, at = 0;
-  FRONT_AT.forEach((d, i) => {
-    while (seg + 1 < xs.length) {
-      const l = Math.hypot(xs[seg + 1] - xs[seg], ys[seg + 1] - ys[seg]);
-      if (at + l >= d && l > 1e-6) break;
-      at += l;
-      seg++;
-    }
-    let x, y;
-    if (seg + 1 < xs.length) {
-      const l = Math.hypot(xs[seg + 1] - xs[seg], ys[seg + 1] - ys[seg]), f = (d - at) / l;
-      x = xs[seg] + (xs[seg + 1] - xs[seg]) * f;
-      y = ys[seg] + (ys[seg + 1] - ys[seg]) * f;
-    } else {
-      const last = xs.length - 1;
-      let dx = last ? xs[last] - xs[last - 1] : end.dirX, dy = last ? ys[last] - ys[last - 1] : end.dirY;
-      const l = Math.hypot(dx, dy);
-      if (l > 1e-6) { dx /= l; dy /= l; } else { dx = end.dirX; dy = end.dirY; }
-      x = xs[last] + dx * (d - at);
-      y = ys[last] + dy * (d - at);
-    }
-    out[2 * i] = end.lon + x / m;
-    out[2 * i + 1] = end.lat + y / 111132;
-  });
-  return out;
+  const way = new WayOut(end, line);
+  return Float64Array.from(FRONT_AT.flatMap((d) => way.at(d).slice(0, 2)));
 }
 
 /**
@@ -91,7 +125,7 @@ export function floorInFront(heights, rail, grade) {
  * no say: the hillside's face over a portal mapped a little inside it (5.17r: by Giubiasco it fell 8 m from 6 to 15 m
  * out), a wall, a bank further on, a street crossing lower down. (Up to 5.22b the ground beyond NEAR carried back at its
  * median slope, the lower quarter of it: a bank 13 m out had Lausanne's metro 3 to 5 m under its tracks, a wall there a
- * street in Bern 5 m under itself; 40 of 1,327 portals in 18 towns stood 0.3 to 6 m off.) */
+ * street in Bern 5 m under itself; 40 of 1,327 portals in 20 towns stood 0.3 to 6 m off.) */
 function wayLine(points, steepest) {
   if (points.length < 3) return { height: points.length ? points[0][1] : NaN, slope: 0 };
   const onIt = ([d, h], slope) => points.filter(([o, g]) => Math.abs(g - h - slope * (o - d)) <= LINE_OFF);

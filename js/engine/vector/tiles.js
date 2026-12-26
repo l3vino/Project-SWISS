@@ -638,9 +638,10 @@ export class VectorTiles {
   /* ---- tunnels' portals --------------------------------------------------- */
 
   /**
-   * The tunnels' portal floors now ([{ lon, lat, height, half, collar, over, side, fill }], tunnels.js): the detail
-   * tiles with tunnels leave their roads' metres inside a tube out of their level cuts, hold the ways crossing over a
-   * tube over it and lay the ground filled in over a short tube on the next frames (portals.js, #refreshPortals).
+   * The tunnels' portal floors now ([{ lon, lat, way, height, half, over, side, fill }], tunnels.js): the detail
+   * tiles near them (one with no tunnel of its own too, 5.22c) leave their roads' metres inside a tube out of their level
+   * cuts, hold the ways crossing over a tube over it and lay the ground filled in over a short tube on the next frames
+   * (portals.js, #refreshPortals).
    */
   setPortalFloors(floors) {
     // Only the tiles near a floor that came, went or moved look at their pins again (5.19a: up to 5.18b every
@@ -651,7 +652,7 @@ export class VectorTiles {
     this.portalFloors = floors;
     if (!changed.length) return;
     for (const t of this.tiles.values()) {
-      if (t.level !== 0 || !t.cpu || !t.tunnels || this.portalDirty.has(t)) continue;
+      if (t.level !== 0 || !t.cpu || this.portalDirty.has(t)) continue;
       const b = t.cpu.block, head = new Uint32Array(b.buffer, b.byteOffset, BLOCK.HEADER_BYTES / 4);
       const tile = { z: t.z, x: t.x, y: t.y, extent: head[BLOCK.extent], mpu: new Float32Array(b.buffer, b.byteOffset, BLOCK.HEADER_BYTES / 4)[BLOCK.metresPerUnit] };
       if (changed.some((q) => floorNear(q, tile))) this.portalDirty.add(t);
@@ -673,7 +674,7 @@ export class VectorTiles {
       const was = t.portalStamp ?? 0;
       const b = t.cpu.block, head = new Uint32Array(b.buffer, b.byteOffset, BLOCK.HEADER_BYTES / 4);
       const mpu = new Float32Array(b.buffer, b.byteOffset, BLOCK.HEADER_BYTES / 4)[BLOCK.metresPerUnit];
-      const { pins, fills, inside, sig } = portalPinsFor(t.tunnels, this.portalFloors,
+      const { pins, fills, inside, sig } = portalPinsFor([...(t.tunnels ?? []), ...(t.beyond ?? [])], this.portalFloors,
         { z: t.z, x: t.x, y: t.y, extent: head[BLOCK.extent], mpu });
       t.portalPins = pins;
       t.portalStamp = sig;
@@ -838,9 +839,12 @@ export class VectorTiles {
       // Its bridges are joined to their decks on the next frames (#refreshDecks).
       t.bridges = result.runs ?? null;
       if (this.decks) this.deckDirty.add(t);
-      // Its tunnels (engine/tunnels/runs.js), for the tunnels' tubes, and their portals' pins (#refreshPortals).
+      // Its tunnels (engine/tunnels/runs.js), for the tunnels' tubes, and with those past its edge for their portals' pins
+      // (#refreshPortals).
       t.tunnels = result.tunnels?.length ? result.tunnels : null;
-      if (t.tunnels) { this.tunnelVersion++; if (this.portalFloors.length) this.portalDirty.add(t); }
+      t.beyond = result.beyond?.length ? result.beyond : null;
+      if (t.tunnels) this.tunnelVersion++;
+      if (this.portalFloors.length) this.portalDirty.add(t);
       this.version++;
     }
     this.client.recycle(block);
@@ -866,6 +870,7 @@ export class VectorTiles {
     if (t.rails?.length) this.railVersion++;
     t.rails = null;
     if (t.tunnels) { t.tunnels = null; this.tunnelVersion++; }
+    t.beyond = null;
     this.deckDirty.delete(t);
     this.portalDirty.delete(t);
     this.version++;

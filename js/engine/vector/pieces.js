@@ -14,8 +14,9 @@
  * do not lie on the ground; but where a bridge's deck ends before the
  * line's bridge does, the rest is (bridges.js: the gaps), and where a road
  * comes off a deck, a pin carries the deck's height (a piece of priority
- * -1: its place, its distance along the line, the height, the deck's grade,
- * and in its half-width the side the ground is on; shape.c). Where a road
+ * -1: its place, the stretch of its line it has a say over (pinReach), its
+ * distance along the line, the height, the deck's grade, and in its
+ * half-width the side the ground is on; shape.c). Where a road
  * goes into a tunnel nothing is dug or built up for its portal (5.18u:
  * portals.js); where its tube runs on out of the portal (to where its floor
  * meets the ground, or under a way crossing over its mouth), the road's
@@ -53,8 +54,11 @@ const Q = 32767;
 /* Metres from a terrain tile a pin still reaches into it (shape.c eases one
  * over at most this). */
 const PIN_REACH = 80;
+/* A pin's side over this: a floor (shape.c FLOOR_SIDE), which holds its line up either way. */
+const FLOOR_SIDE = 3.5;
 /* A whole segment, as the parts of it kept (ownSpans gives fewer). */
 const WHOLE = Object.freeze([0, 1]);
+const ALL = Object.freeze([WHOLE]);
 
 const mercX = (lon) => (lon + 180) / 360;
 const mercY = (lat) => {
@@ -124,9 +128,9 @@ export function piecesFor(blocks, rect, kinds, widths, out = { data: new Float32
           // The parts of it that are this block's (see the top).
           const own = owners && !insideSquare(c) ? ownSpans(c, owners, ownScratch) : WHOLE;
           if (!own.length) continue;
-          // Bridges, tunnels and fords are not on the ground; a bridge's stretch past the end of its deck is
+          // Bridges, tunnels and fords are not on the ground; a bridge's stretches past the ends of its deck are
           // (bridges.js), and a railway's track runs on over the deck where it is known.
-          let f0 = 0, f1 = 1;
+          let ground = WHOLE;
           const brunnel = (attr >>> 6) & 3;
           if (brunnel) {
             if (!(span > 1e-6)) continue;
@@ -134,15 +138,11 @@ export function piecesFor(blocks, rect, kinds, widths, out = { data: new Float32
               const deck = b.decks ? b.decks.get(s) : null;
               if (deck) deckTrack(tracks, c, deck, own, a0, span, kind, id);
             }
-            const gap = brunnel === 1 && b.gaps ? b.gaps.get(s) : null;
-            if (!gap) continue;
-            f0 = Math.max(0, (gap[0] - a0) / span);
-            f1 = Math.min(1, (gap[1] - a0) / span);
-            if (f1 - f0 <= 1e-4) continue;
+            const gaps = brunnel === 1 && b.gaps ? b.gaps.get(s) : null;
+            if (!gaps) continue;
+            ground = gaps.map((at) => Math.max(0, Math.min(1, (at - a0) / span)));
           }
-          for (let q = 0; q < own.length; q += 2) {
-            const own0 = Math.max(f0, own[q]), own1 = Math.min(f1, own[q + 1]);
-            if (own1 - own0 <= 1e-6) continue;
+          for (const [own0, own1] of common(ground, own)) {
             // (Where a tube runs on out of its portal, the road's first metres are in the tube, not on the ground:
             // portals.js `inside`, 5.18n.)
             const open = b.inside && span > 1e-6 ? outsideOf(b.inside, line, a0 + span * own0, a0 + span * own1, opens) : null;
@@ -183,13 +183,16 @@ export function piecesFor(blocks, rect, kinds, widths, out = { data: new Float32
     // The block's pins near the tile.
     const pins = b.pins;
     if (!pins) continue;
+    if (b.reachOf !== pins) { b.reachOf = pins; b.reach = pinReach(b, pins); }
     for (let k = 0; k + PIN_FLOATS <= pins.length; k += PIN_FLOATS) {
       const px = (b.x + pins[k] / E) / n, py = (b.y + pins[k + 1] / E) / n;
       const u = (px * 360 - 180 - rect.west) * du, v = (latOf(py) - rect.south) * dv;
       if (u < -mu || u > Q + mu || v < -mv || v > Q + mv) continue;
-      const p = room(out, PIECE_FLOATS), at = out.count * PIECE_FLOATS;
-      p[at] = p[at + 2] = u;
-      p[at + 1] = p[at + 3] = v;
+      const p = room(out, PIECE_FLOATS), at = out.count * PIECE_FLOATS, r = (k / PIN_FLOATS) * 2;
+      p[at] = u;
+      p[at + 1] = v;
+      p[at + 2] = b.reach[r];      // (it has no second end: the stretch of its line it has a say over)
+      p[at + 3] = b.reach[r + 1];
       p[at + 4] = pins[k + 2];
       p[at + 5] = pins[k + 3];
       p[at + 6] = pins[k + 6];     // the side the ground is on (shape.c reads the road's height there)
@@ -197,6 +200,57 @@ export function piecesFor(blocks, rect, kinds, widths, out = { data: new Float32
       p[at + 8] = -1;
       p[at + 9] = b.id * 65536 + pins[k + 5];
       out.count++;
+    }
+  }
+  return out;
+}
+
+/**
+ * The stretch of its line each of a block's pins has a say over, as pairs [from, to] of metres along it: the ground the
+ * pin lies at the end of (on the side it names, however far its bridge's deck or its tunnel's tube reaches in over it),
+ * up to where the line next leaves the ground; for a floor, the ground it lies on. The line's other pieces lie past a
+ * bridge or a tunnel (5.22c: the pin at a footbridge's lower end pulled the stairs at its upper one 3 m down with it, 17 m
+ * on). A line of the block's own fills, or one not on the ground there: all of it.
+ * @param b     a block's record (piecesFor's)
+ * @param pins  its pins (bridges.js PIN_FLOATS each)
+ */
+export function pinReach(b, pins) {
+  const bytes = b.block;
+  const u32 = new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength >>> 2);
+  const f32 = new Float32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength >>> 2);
+  const segs = u32[BLOCK.segmentsOff] / 4, lines = u32[BLOCK.linesOff] / 4, lineCount = u32[BLOCK.lineCount];
+  const arcs = b.arcs ??= segmentArcs(bytes), mpu = f32[BLOCK.metresPerUnit];
+  const out = new Float32Array((pins.length / PIN_FLOATS) * 2);
+  for (let q = 0; q < out.length; q += 2) {
+    const o = (q / 2) * PIN_FLOATS, s = pins[o + 2], line = pins[o + 5], side = pins[o + 6];
+    out[q] = -Infinity; out[q + 1] = Infinity;
+    if (line >= lineCount) continue;
+    const dir = Math.abs(side) > FLOOR_SIDE ? 0 : Math.sign(side), first = u32[lines + line * 4], count = u32[lines + line * 4 + 1];
+    // The line's stretches of ground in turn: the first ending past the pin on its side (going up), the last starting
+    // before it (going down), the one round it (a floor).
+    for (let k = 0; k < count;) {
+      if ((u32[segs + (first + k) * 8 + 6] >>> 6) & 3) { k++; continue; }
+      let e = k + 1;
+      while (e < count && !((u32[segs + (first + e) * 8 + 6] >>> 6) & 3)) e++;
+      const last = segs + (first + e - 1) * 8;
+      const from = arcs[first + k], to = arcs[first + e - 1] + Math.hypot(f32[last + 2] - f32[last], f32[last + 3] - f32[last + 1]) * mpu;
+      k = e;
+      if (dir > 0 ? to <= s + 0.05 : dir < 0 ? from >= s - 0.05 : from > s || to < s) continue;
+      out[q] = Math.min(from, s); out[q + 1] = Math.max(to, s);
+      if (dir >= 0) break;
+    }
+  }
+  return out;
+}
+
+/* What two lists of spans [from, to, …] have in common, as pairs. */
+function common(a, b) {
+  if (a === WHOLE && b === WHOLE) return ALL;
+  const out = [];
+  for (let i = 0; i < a.length; i += 2) {
+    for (let j = 0; j < b.length; j += 2) {
+      const from = Math.max(a[i], b[j]), to = Math.min(a[i + 1], b[j + 1]);
+      if (to - from > 1e-6) out.push([from, to]);
     }
   }
   return out;

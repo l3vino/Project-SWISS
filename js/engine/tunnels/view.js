@@ -11,7 +11,7 @@
  * and what the portals' checks against the ground as drawn found (portal-checks.js).
  *
  * The same face to the rest of the render thread as tunnels.js had up to 5.18b: meshes, portals, cuts, cutVersion,
- * meets, meetsOf, boreAt, mouthOn, boreNear, roomAt, awaited, forget, eyeLight, enabled, stats, bytes.
+ * meets, meetsOf, boreAt, mouthOn, floorBelow, boreNear, roomAt, awaited, forget, eyeLight, enabled, stats, bytes.
  */
 
 import { enuBasis } from '../../core/math.js';
@@ -19,6 +19,7 @@ import { meetsInFrame, withFrontFlat } from './cuts.js';
 import { PlacedTube, TubeQuery } from './placed.js';
 import { PortalChecks } from './portal-checks.js';
 import { TubeClips, ringMesh, behindSlice } from './clips.js';
+import { daylightAt, daylightThrough } from './daylight.js';
 
 /* The eye in a tunnel (5.18b): the lamps' light against daylight on level ground (passes/tunnels.js hands it to
  * tunnel.wgsl, which dims them by it: from daylight a tunnel is dark inside), and how fast the eye adapts, in
@@ -165,8 +166,13 @@ export class TunnelView {
   }
 
   /** Where a move in the open comes into a tube by its mouth, or null. */
-  mouthOn(lon0, lat0, feet0, lon1, lat1, feet1, ground) {
-    return this.enabled ? this.query.mouthOn(lon0, lat0, feet0, lon1, lat1, feet1, ground) : null;
+  mouthOn(lon0, lat0, feet0, lon1, lat1, feet1, ground, down) {
+    return this.enabled ? this.query.mouthOn(lon0, lat0, feet0, lon1, lat1, feet1, ground, down) : null;
+  }
+
+  /** The floor of a passage open to the sky at a place, or null. */
+  floorBelow(lon, lat, feet) {
+    return this.enabled ? this.query.floorBelow(lon, lat, feet) : null;
   }
 
   /** The place inside a bore within `within` metres for a body whose tube changed under it, or null. */
@@ -198,18 +204,18 @@ export class TunnelView {
 
   /**
    * The light at the eye against daylight on level ground: 1 outside a tunnel; inside, the daylight falling in at
-   * its portals (as tunnel.wgsl tDaylight has it) and its lamps' (EYE.interior). render.js adapts the eye to it.
+   * its ends and its joints (daylight.js) and its lamps' (EYE.interior). render.js adapts the eye to it.
    */
   eyeLight() {
     const m = this.#eyeRoom();
-    return m ? daylightIn(m) + EYE.interior : 1;
+    return m ? Math.min(1, daylightAt(m, m.insideAt) + EYE.interior) : 1;
   }
 
-  /** The daylight at the eye against level ground's: 1 outside a tunnel; inside, what falls in at its portals, near 0
+  /** The daylight at the eye against level ground's: 1 outside a tunnel; inside, what falls in at its ends, near 0
    *  deep in it (passes/terrain.js: the ground met from beneath dark there, 5.18j). */
   daylightAtEye() {
     const m = this.#eyeRoom();
-    return m ? daylightIn(m) : 1;
+    return m ? daylightAt(m, m.insideAt) : 1;
   }
 
   /* The mesh the camera is in (#inside), or null. */
@@ -271,9 +277,9 @@ export class TunnelView {
     const b = this.#eyeIn(camera, {});
     return {
       ...base, enabled: this.enabled, bytes: this.bytes,
-      portals: this.portals.map((q) => ({ lon: q.lon, lat: q.lat, h: q.h, half: q.mouth ?? q.half, rise: q.rise, collar: q.collar,
+      portals: this.portals.map((q) => ({ lon: q.lon, lat: q.lat, h: q.h, half: q.mouth ?? q.half, rise: q.rise, out: q.out,
         // The terrain's opening there (5.17d's way, in 5.17i): its outline's half-width, how deep and how it bends.
-        open: { half: q.half, spring: q.spring, before: q.before, depth: q.depth, bend: q.bend } })),
+        open: { half: q.half, spring: q.spring, depth: q.depth, bend: q.bend } })),
       // The bore the eye is in, if any.
       boreHere: b ? { key: b.record.key, s: Math.round(b.s), floor: r2(b.floor), top: r2(b.top), across: r2(b.across) } : null,
     };
@@ -284,7 +290,7 @@ export class TunnelView {
   /* A mesh made: its buffers, in a frame's upload slice; the thread is answered once they are there. */
   async #mesh({ mesh, vertices, indices, vertexCount, indexCount, stride, copy }) {
     // (`priority`, `heapIndex`: passes/tunnels.js, the nearest the camera first.)
-    const m = { ...mesh, vbuf: null, ibuf: null, inside: false, insideAt: NaN, whole: NOT_WHOLE, listed: false, cutIndex: -1, meet: null, tube: new PlacedTube(copy), priority: 0, heapIndex: -1 };
+    const m = { ...mesh, vbuf: null, ibuf: null, inside: false, insideAt: NaN, whole: NOT_WHOLE, listed: false, cutIndex: -1, meet: null, joints: [], through: [], tube: new PlacedTube(copy), priority: 0, heapIndex: -1 };
     m.tube.mesh = m;
     await this.uploads.schedule(() => {
       const vbytes = vertexCount * stride, ibytes = indexCount * 4;
@@ -307,7 +313,7 @@ export class TunnelView {
 
   /* The lists after a change: a mesh listed before and not now goes; the cuts in the same order as the thread's, so
    * its meetings (by cut) are this side's too. */
-  #lists({ meshes, portals, meets, floors, stats, bytes }) {
+  #lists({ meshes, portals, meets, joints, floors, stats, bytes }) {
     const ids = new Set(meshes);
     for (const [id, m] of this.byId) {
       if (ids.has(id)) m.listed = true;
@@ -321,8 +327,15 @@ export class TunnelView {
     this.cuts = this.withCut.map((m) => m.cut);
     this.cutVersion++;
     this.meets = meets;
-    for (const m of this.meshes) { m.cutIndex = -1; m.meet = null; }
+    for (const m of this.meshes) { m.cutIndex = -1; m.meet = null; m.joints = []; }
     this.withCut.forEach((m, i) => { m.cutIndex = i; });
+    for (const [id, e, other, s] of joints) {
+      const m = this.byId.get(id), into = this.byId.get(other), end = e ? m?.tube.length : 0;
+      if (!m?.listed || !into?.listed) continue;
+      m.joints.push({ other: into, s: end, at: s });
+      into.joints.push({ other: m, s, at: end });
+    }
+    for (const m of this.meshes) m.through = daylightThrough(m);
     this.stats = stats;
     this.bytes = bytes;
     // Each portal's floor, for the road running into it (vector/portals.js), when they changed.
@@ -402,7 +415,7 @@ export class TunnelView {
     for (const m of this.meshes) { m.inside = false; m.whole = NOT_WHOLE; }
     this.enclosed = false;
     if (!room) return;
-    const { clips, length } = room.tube, up = camera.height - bore.floor;
+    const { clips, length } = room.tube, up = camera.height - bore.record.floorAt(bore.s);
     room.whole = [0, 1].map((e) => (behindSlice(clips?.[e], e ? length - bore.s : bore.s, bore.across, up) ? 1 : 0));
     this.enclosed = room.whole[0] + room.whole[1] === 2;
     if (!(bore.s >= 0 && bore.s <= length)) return;
@@ -440,9 +453,3 @@ function freeRing(r) {
   r?.ibuf.destroy();
 }
 
-/* The daylight falling in at a mesh's portals where the camera is in it (its insideAt), against level ground's, as
- * tunnel.wgsl tDaylight falls off from each portal (at most 1). */
-function daylightIn(m) {
-  const d0 = Math.max(m.insideAt - m.portals[0], 0), d1 = Math.max(m.portals[1] - m.insideAt, 0);
-  return Math.min(1, 0.55 * (Math.exp(-d0 / 18) + Math.exp(-d1 / 18)) + 0.08 * (Math.exp(-d0 / 90) + Math.exp(-d1 / 90)));
-}

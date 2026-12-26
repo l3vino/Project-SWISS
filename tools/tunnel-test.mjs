@@ -4,8 +4,9 @@
  * And in by a mouth, however fast, through it or from over it where it stands open; out at the other end, over one
  * crossing right in front of it too, or up where it stands open; a mouth the ground buries is none; put somewhere by a
  * link, in the tunnel there or on the ground over it, also where the tunnel comes after the ground; a tunnel that bends
- * round; its walls and its closed end, however hard one runs at them; one that changes under the body. The tunnels are
- * placed ones (tubes.mjs), the ways of moving the app's own.
+ * round; its walls and its closed end, however hard one runs at them; one that changes under the body. A passage's stairs up
+ * at the ground (5.22c): down them and up again, over their edge, past them at speed; and over a hollow of the ground, over
+ * the floor they start from, over themselves. The tunnels are placed ones (tubes.mjs), the ways of moving the app's own.
  * Run: node tools/tunnel-test.mjs
  */
 
@@ -154,11 +155,12 @@ const SECTIONS = { passage: box({ width: 3, height: 2.6 }), railway: horseshoe({
 }
 
 /* ---- by the mouth: in, and out again ----
- * A hillside rising 1 in 1.5 from 2 m behind the portal, 200 m through it, falling as steeply beyond; the portals' grids
- * worked out from it (clips.js clipGrid), so its lining ends on a plane leaning back along the slope. */
-const LONG = 200, steep = (n) => Math.max(0, Math.min(60, (n - 2) / 1.5, (LONG - 2 - n) / 1.5));
+ * A hillside rising 1 in 1.5 from 2 m behind the portal, 200 m through it, falling as steeply beyond, the tunnel's mouths
+ * OUT metres out of its portals; the portals' grids worked out from it (clips.js clipGrid), so its lining ends on a plane
+ * leaning back along the slope. */
+const LONG = 200, OUT = 0.5, steep = (n) => Math.max(0, Math.min(60, (n - 2) / 1.5, (LONG - 2 - n) / 1.5));
 const mountain = groundOf((e, n) => steep(n));
-const through = (section, floor = LEVEL) => tubeAlong(HERE, [[0, 0], [0, LONG]], section, floor, { collar: 0.5, ground: mountain.heightAt });
+const through = (section, floor = LEVEL) => tubeAlong(HERE, [[0, -OUT], [0, LONG + OUT]], section, floor, { ground: mountain.heightAt });
 {
   let runs = 0, missed = [];
   for (const [name, section] of Object.entries(SECTIONS)) for (const speed of [2, ...SPEEDS]) for (const rate of RATES) for (const down of [0, KEY.DOWN]) {
@@ -196,7 +198,7 @@ const through = (section, floor = LEVEL) => tubeAlong(HERE, [[0, 0], [0, LONG]],
   // the vault behind that; and along down the slope over it out past the portal, at any speed: in by the opening or past it,
   // never in from behind where the ground covers it.
   const section = SECTIONS.railway, tube = through(section), slice = tube.clips[0].slice, crown = section.height;
-  const open = slice.a + slice.beta * crown, drop = (n) => {
+  const open = slice.a + slice.beta * crown - OUT, drop = (n) => {
     const s = flyer(mountain, underground(tube), { n, up: 12, speed: 10 }).run(4, 60, KEY.DOWN);
     return { inside: s.under.inside, feet: s.feet() - LEVEL, over: s.over() };
   };
@@ -225,8 +227,8 @@ const through = (section, floor = LEVEL) => tubeAlong(HERE, [[0, 0], [0, LONG]],
   const section = SECTIONS.railway, passage = SECTIONS.passage;
   let runs = 0, fallen = 0, lowest = 0, through = 0;
   for (const cover of [0.1, 0.2, 0.45]) for (const gap of [0, 0.3]) {
-    const main = tubeAlong(HERE, [[0, 0], [0, LONG]], section, LEVEL, { collar: 0.5, ground: mountain.heightAt });
-    const n = -0.5 - gap - passage.half, crossing = tubeAlong(HERE, [[-60, n], [60, n]], passage, LEVEL - cover - passage.height);
+    const main = tubeAlong(HERE, [[0, -OUT], [0, LONG + OUT]], section, LEVEL, { ground: mountain.heightAt });
+    const n = -OUT - gap - passage.half, crossing = tubeAlong(HERE, [[-60, n], [60, n]], passage, LEVEL - cover - passage.height);
     for (const [from, yaw] of [[30, 180], [-30, 0]]) for (const speed of [0, ...SPEEDS]) for (const rate of speed ? RATES : [120]) {
       const s = (speed ? flyer : walker)(mountain, underground(main, crossing), { n: from, feet: 0, yaw: yaw * DEG, speed });
       s.run(speed ? 60 / speed : 16, rate, KEY.FORWARD | (speed ? KEY.DOWN : KEY.SPRINT), () => {
@@ -300,7 +302,8 @@ const through = (section, floor = LEVEL) => tubeAlong(HERE, [[0, 0], [0, LONG]],
     `put on a passage's thin roof: through it ${sunkIn} of ${runs} times`);
 }
 {
-  // In a passage right over a wider tunnel's vault, what is built is cut away round the feet: it is that one's room they are in.
+  // In a passage right over a wider tunnel's vault, what is built is cut away round the feet: it is that one's room they
+  // are in.
   const rail = SECTIONS.railway, both = queryOf(tubeAlong(HERE, [[0, -50], [0, 50]], rail, LEVEL - 0.3 - rail.height), tubeAlong(HERE, [[-50, 0], [50, 0]], SECTIONS.passage, LEVEL));
   const cleared = both.roomAt(HERE.lon, HERE.lat, LEVEL);
   report('a passage 0.3 m over a wider tunnel is a room of its own', cleared, `what is built there ${cleared ? 'cut away' : 'in the way'}`);
@@ -348,9 +351,126 @@ const through = (section, floor = LEVEL) => tubeAlong(HERE, [[0, 0], [0, LONG]],
     `a walker put on open ground: ${off ? 'off at once' : 'held'}`);
   // What the tunnels' thread says it still has to do (workers/tunnels.js: what `awaited` goes by): a tube's mesh till it is
   // drawn, not only till it is made; one to be tried again later is none.
-  const toDo = (r) => TunnelSet.prototype.pending.call({ records: new Map([[1, r]]), impliedAsked: new Set() }, 1000);
+  const toDo = (r) => TunnelSet.prototype.pending.call({ records: new Map([[1, r]]), impliedAsked: new Set(), passages: { undecided: 0 }, levels: { undecided: 0 } }, 1000);
   const todo = [{ meshWanted: true }, { meshBusy: true }, { meshWanted: true, meshAgainAt: 2000 }, { settled: true, meshBusy: true }].map(toDo).join();
   report('... a tunnel being made counts till it is drawn', todo === '1,1,0,0', `to make 1, on its way 1, to be tried again later 0, drawn 0: ${todo}`);
+}
+
+/* ---- a passage's stairs up at the ground (5.22c) ----
+ * 3 m wide and 2.6 m high, 3.5 m under the ground, a stair of 1 in 2 up to it at either end, open to the sky for its first
+ * 5.2 m; or the ground falling to the east and the north, and the stair steeper: open for 4 m. */
+const DEEP = 3.5, STAIR = 7, PASSAGE = 60;
+const stairsOn = (land) => {
+  const top = [0, PASSAGE].map((n) => land.heightAt(HERE.lon, HERE.lat + n / M_LAT)), mid = Math.min(...top) - DEEP;
+  const floor = (s) => (s < STAIR ? top[0] + ((mid - top[0]) * s) / STAIR : s > PASSAGE - STAIR ? mid + ((top[1] - mid) * (s - PASSAGE + STAIR)) / STAIR : mid);
+  return tubeAlong(HERE, [[0, 0], [0, STAIR], [0, PASSAGE - STAIR], [0, PASSAGE]], SECTIONS.passage, floor, { ends: [TUBE_END.TOP, TUBE_END.TOP], ground: land.heightAt });
+};
+const slope = groundOf((e, n) => -0.05 * e - 0.02 * n);
+for (const [name, land] of [['flat ground', flat], ['a slope', slope]]) {
+  const tube = stairsOn(land), floorAt = (s) => tube.floorAt(s.at()[1]);
+  {
+    // On foot down the one stair, through and up the other; the feet on its floor all the way, none of it a fall.
+    let off = 0, first = null, last = null, air = 0;
+    const s = walker(land, underground(tube), { n: -3, up: 0 });
+    s.run(20, 120, KEY.FORWARD | KEY.SPRINT, () => {
+      const n = s.at()[1];
+      if (s.under.inside) { first ??= n; last = n; off = Math.max(off, Math.abs(s.feet() - floorAt(s))); if (!s.walk.grounded) air++; }
+    });
+    report(`down a passage's stairs, through and up again on foot, ${name}`, first < 0.05 && last > PASSAGE - 0.05 && off < 0.02 && !air && !s.under.inside && s.at()[1] > PASSAGE + 5 && Math.abs(s.over()) < 0.01,
+      `in it from ${first?.toFixed(2)} to ${last?.toFixed(2)} m, the feet at most ${(100 * off).toFixed(1)} cm off its floor, ${air} steps in the air; then ${s.at()[1].toFixed(0)} m on, on the ground`);
+  }
+  {
+    // Over their edge from beside: down onto them and held by the far wall; sneaking, held at the edge; hopping, never on the
+    // ground that is not there.
+    const over = (keys, n = 3, seconds = 6) => {
+      let hung = 0;
+      const s = walker(land, underground(tube), { e: -4, n, up: 0, yaw: 90 * DEG });
+      s.run(seconds, 120, keys, () => { const [e, m] = s.at(); if (Math.abs(e) < 1.4 && m > 0 && m < 3.9 && s.walk.grounded && s.feet() > floorAt(s) + 0.05) hung++; });
+      return { s, hung, e: s.at()[0], up: s.feet() - floorAt(s) };
+    };
+    const walked = over(KEY.FORWARD), hopped = [1.5, 2.5, 3.5].map((n) => over(KEY.FORWARD | KEY.UP, n)), run = over(KEY.FORWARD | KEY.SPRINT | KEY.UP), sneaked = over(KEY.FORWARD | KEY.DOWN);
+    const down = (q) => q.s.under.inside && q.hung === 0 && Math.abs(q.e - 1.2) < 0.01;
+    report('... over their edge from beside', down(walked) && Math.abs(walked.up) < 0.01 && hopped.every(down) && down(run) && !sneaked.s.under.inside && sneaked.e < -1.5 && sneaked.e > -1.6,
+      `walking: on them, held ${walked.e.toFixed(2)} m from their middle by the far wall; hopping and running: ${hopped.filter(down).length + (down(run) ? 1 : 0)} of 4 so, ` +
+      `${walked.hung + run.hung + hopped.reduce((k, q) => k + q.hung, 0)} steps on ground that is not there; sneaking: held at the edge, ${(-sneaked.e).toFixed(2)} m from it`);
+  }
+  {
+    // Skimming over them at speed with Left Shift held, along them and across: the ground holds you as if it were whole.
+    let runs = 0, inside = 0, deepest = 0;
+    for (const [e, n, yaw] of [[0, -40, 0], [0.8, 100, 180], [-40, 2, 90], [40, 4, 270], [-30, -26, 45]]) for (const speed of [13, ...SPEEDS]) for (const rate of RATES) {
+      flyer(land, underground(tube), { e, n, up: 0, yaw: yaw * DEG, speed }).run(Math.min(8, 160 / speed), rate, KEY.FORWARD | KEY.DOWN, (s) => { if (s.under.inside) inside++; deepest = Math.min(deepest, s.over()); });
+      runs++;
+    }
+    report('... flying over them at speed, Left Shift held', inside === 0 && deepest > -1e-6, `${runs} flights at 13 to 360 m/s along and across: ${inside} steps in it, the feet ${(-deepest).toFixed(2)} m under the ground at most`);
+  }
+  {
+    // Flying slowly: down them and through, Left Shift held; straight down into them, however fast; up again out of them; and
+    // level with the ground across them, nothing in the way.
+    let through = 0, runs = 0;
+    for (const speed of [1, 4, 11]) for (const rate of RATES) {
+      let deep = 0;
+      const s = flyer(land, underground(tube), { n: -3, up: 0, speed });
+      s.run(45 / speed, rate, KEY.FORWARD | KEY.DOWN, () => { if (s.under.inside) deep = Math.min(deep, s.over()); });
+      runs++;
+      if (s.under.inside && deep < -DEEP + 0.7 && Math.abs(s.feet() - floorAt(s)) < 0.01) through++;
+    }
+    const drops = [2, 120, 360].map((speed) => flyer(land, underground(tube), { n: 3, up: 2, speed }).run(3, 60, KEY.DOWN));
+    const lifts = [2, 120].map((speed) => flyer(land, underground(tube), { n: 3, up: -1, speed }).run(3, 60, KEY.UP));
+    const past = [1, 5, 11, 60].map((speed) => flyer(land, underground(tube), { e: -4, n: 3, up: 0, yaw: 90 * DEG, speed }).run(8 / speed, 60, KEY.FORWARD));
+    report('... flying slowly down them, straight down into them, out of them and across', through === runs && drops.every((s) => s.under.inside && Math.abs(s.feet() - floorAt(s)) < 0.01) &&
+      lifts.every((s) => !s.under.inside && s.over() > 4) && past.every((s) => !s.under.inside && s.at()[0] > 3.5),
+      `${through} of ${runs} flights down and along its floor at 1 to 11 m/s; straight down onto them ${drops.filter((s) => s.under.inside).length} of 3, up out of them ${lifts.filter((s) => !s.under.inside).length} of 2; ` +
+      `level with the ground across them ${past.filter((s) => s.at()[0] > 3.5).length} of 4`);
+  }
+  {
+    // Up them and out from inside at any speed; the airplane rolling over them; a link onto them, and level with the ground
+    // over them; fallen from 300 m up onto them.
+    let out = 0, runs = 0;
+    for (const speed of SPEEDS) for (const rate of RATES) {
+      const s = flyer(land, underground(tube), { n: 30, feet: tube.floorAt(30) - LEVEL + 0.2, speed }).run(60 / speed, rate, KEY.FORWARD);
+      runs++;
+      if (!s.under.inside && s.at()[1] > PASSAGE + 5 && s.over() > -0.01) out++;
+    }
+    const under = underground(tube), plane = new PlaneController(), camera = new Camera({ lon: HERE.lon, lat: HERE.lat - 20 / M_LAT, height: land.heightAt(HERE.lon, HERE.lat - 20 / M_LAT) + PLANE.eye, yaw: 0, pitch: 0 });
+    let rolledIn = 0;
+    plane.enter({ camera, grounded: true });
+    plane.jet.v[1] = 20;
+    for (let i = 0; i < 4 * 120 && !plane.crashed; i++) { plane.step(1 / 120, 0, 0, camera, land.ground, { ...params, underground: under }, null); if (under.inside) rolledIn++; }
+    const rolled = metresFrom(HERE, camera)[1], put = [0, -1].map((up) => walker(land, underground(tube), { n: 3, up }));
+    for (const s of put) { s.walk.enter({ arrive: true }); s.run(1, 120, 0); }
+    const fall = walker(land, underground(tube), { n: 2.5, up: 300 });
+    fall.walk.grounded = false;
+    fall.run(12, 120, 0);
+    const on = (s) => s.under.inside && s.walk.grounded && Math.abs(s.feet() - floorAt(s)) < 0.01;
+    report('... up them and out at speed, the airplane over them, put and fallen onto them', out === runs && !rolledIn && !plane.crashed && rolled > 8 && put.every(on) && on(fall),
+      `out ${out} of ${runs} times at 20 to 360 m/s; the airplane rolled ${(rolled + 20).toFixed(0)} m over them, ${rolledIn} steps in it; put on them ${put.filter(on).length} of 2; from 300 m up ${on(fall) ? 'on them' : 'NOT on them'}`);
+  }
+}
+
+{
+  // Stairs whose floor is not the lowest one there: over a hollow of the ground; climbing out of a wide passage in that one's
+  // own room; folding back over themselves, their flights 0.35 m aside of each other. On foot along them from a place in
+  // them (`placeOf`: metres along them by metres east and north): the feet on their floor all the way, and in them.
+  const along = (land, tubes, tube, { e, n, yaw = 0 }, seconds, placeOf) => {
+    const start = placeOf(e, n), s = walker(land, underground(...tubes), { e, n, feet: tube.floorAt(start) - LEVEL, yaw: yaw * DEG });
+    s.walk.enter({ arrive: true });
+    s.step(1 / 120, 0);
+    let off = 0, left = 0;
+    s.run(seconds, 120, KEY.FORWARD, () => { if (!s.under.inside) left++; off = Math.max(off, Math.abs(s.feet() - tube.floorAt(placeOf(...s.at())))); });
+    return { off, left, far: Math.abs(placeOf(...s.at()) - start) };
+  };
+  const hollow = groundOf((e, n) => (Math.abs(e) < 3 && n > 0.6 && n < 2.2 ? -1.3 : 0)), over = stairsOn(hollow);
+  const main = tubeAlong(HERE, [[0, 0], [0, 40]], box({ width: 6, height: 4 }), LEVEL - 6);
+  const ramp = tubeAlong(HERE, [[1.5, 10], [1.5, 18], [6, 26]], box({ width: 2, height: 2.6 }), (s) => LEVEL - 6 + s / 4, { ends: [TUBE_END.JOIN, TUBE_END.CLOSED] });
+  const fold = tubeAlong(HERE, [[0, 0], [0, 10], [0.35, 10.3], [0.35, 0]], box({ width: 1.5, height: 2.3 }), (s) => LEVEL - 8 + 0.3 * s, { ends: [TUBE_END.CLOSED, TUBE_END.CLOSED] });
+  const upper = (e, n) => fold.length - n, lower = (e, n) => n;
+  const walks = [['over a hollow', along(hollow, [over], over, { e: 0, n: 0.3 }, 5, lower)],
+    ['up a ramp in its passage', along(flat, [main, ramp], ramp, { e: 1.5, n: 10.2 }, 5, (e, n) => n - 10)],
+    ['... down it', along(flat, [ramp, main], ramp, { e: 1.2, n: 17, yaw: 180 }, 4, (e, n) => n - 10)],
+    ['on the upper of two flights', along(flat, [fold], fold, { e: 0.1, n: 9, yaw: 180 }, 5, upper)],
+    ['under it', along(flat, [fold], fold, { e: 0.3, n: 1 }, 5, lower)]];
+  report('stairs over lower floors: on their own', walks.every(([, w]) => w.off < 0.02 && !w.left && w.far > 5),
+    walks.map(([name, w]) => `${name} ${w.far.toFixed(1)} m, the feet at most ${(100 * w.off).toFixed(1)} cm off${w.left ? `, ${w.left} steps NOT in them` : ''}`).join('; '));
 }
 
 /* ---- in it ---- */

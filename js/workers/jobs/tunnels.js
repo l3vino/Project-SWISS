@@ -24,9 +24,10 @@ export function tunnelJobs(ctx) {
     /**
      * The tubes of the tunnel runs of the detail tiles round the camera (engine/tunnels/groups.js): runs joined
      * across tiles, double tracks one bore, the ends of each. `priority` names each kind's importance; `hints` the
-     * points the bores' spines are to run through (5.18a).
+     * points the bores' spines are to run through (5.18a); `apart` the portals whose lines share none, `widths` each
+     * kind's (5.22c).
      */
-    'tunnel-tubes': ({ runs, priority, hints }) => ({ tubes: tubesFrom(runs, priority, hints ?? []) }),
+    'tunnel-tubes': ({ runs, priority, hints, apart, widths }) => ({ tubes: tubesFrom(runs, priority, hints, apart, widths) }),
 
     /**
      * What the landscape model has along tunnels (5.22b, engine/tunnels/ways.js): per tunnel ({ key, lines }) the metres
@@ -61,11 +62,12 @@ export function tunnelJobs(ctx) {
     'tunnel-trace': async ({ family, lon, lat, templates, schema, priority }, signal) => {
       const space = `${schema.id}.${schema.revision}|${family}`;
       const start = tileAtZoom(lon, lat, TRACE_ZOOM);
-      const listed = await cacheGet(`tunnel-tile|1|${space}|${start}`);
+      const listed = await cacheGet(`tunnel-tile|2|${space}|${start}`);
       for (const key of listed?.keys ?? []) {
-        const hit = await cacheGet(`tunnel-tube|1|${space}|${key}`);
+        const hit = await cacheGet(`tunnel-tube|2|${space}|${key}`);
         if (hit?.tube && placeOn(hit.tube, lon, lat).off <= 30) return { tube: hit.tube, tiles: 0, done: true, cached: true, bytes: 0 };
       }
+      const kinds = schemaKinds(schema);
       let bytes = 0;
       const tileRuns = async (z, x, y) => {
         const t = templates[(x + y) % templates.length];
@@ -73,15 +75,15 @@ export function tunnelJobs(ctx) {
         if (!got) return null;
         bytes += got.byteLength;
         const r = decodeVectorTile(ctx.core, got, { z, x, y, schema });
-        return r.block ? tunnelRuns(r.block.subarray(0, r.size), z, x, y, schemaKinds(schema)) : [];
+        return r.block ? tunnelRuns(r.block.subarray(0, r.size), z, x, y, kinds) : [];
       };
-      const found = await traceTunnel(tileRuns, family, lon, lat);
+      const found = await traceTunnel(tileRuns, family, lon, lat, { widths: Object.fromEntries(kinds.map((k) => [k.id, k.width])) });
       if (!found) return { tube: null, tiles: 0, done: false, bytes };
       const tube = thinned(found.tube, KEEP_STEP);
       if (found.done) {
-        await cachePut(`tunnel-tube|1|${space}|${tube.key}`, { bytes: tube.points.byteLength + 200, tube });
+        await cachePut(`tunnel-tube|2|${space}|${tube.key}`, { bytes: tube.points.byteLength + 200, tube });
         for (const tile of tilesAlong(found.tube, TRACE_ZOOM)) {
-          const key = `tunnel-tile|1|${space}|${tile}`;
+          const key = `tunnel-tile|2|${space}|${tile}`;
           const keys = (await cacheGet(key))?.keys ?? [];
           if (!keys.includes(tube.key)) await cachePut(key, { bytes: 64 * (keys.length + 1), keys: [...keys, tube.key] });
         }

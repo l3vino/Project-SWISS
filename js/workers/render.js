@@ -1275,9 +1275,9 @@ rpc.on('turn', ({ yaw, pitch }) => {
 rpc.on('view', () => (camera ? { camera: camera.state(), aboveGround: motionReport().aboveGround ?? null } : null));
 /*
  * Every railway line near a point, inside the tubes and out in the open (5.18g, the console's swissgpu.lines: where a
- * tube's tracks and the open track meet at a portal). The tubes' as the tunnels' thread has them (their spine as drawn
- * and as found, each track's offset right of it); the open lines' points (the detail road tiles' railway lines, 5.18d
- * vector/rails.js), each with its offset right of the nearest tube's drawn spine.
+ * tube's tracks and the open track meet at a portal). The tubes' as the tunnels' thread has them (the line each is built
+ * along, each track's offset right of it); the open lines' points (the detail road tiles' railway lines, 5.18d
+ * vector/rails.js), each with its offset right of the nearest tube's line.
  */
 rpc.on('lines', async ({ lon, lat, within = 60 }) => {
   const tubes = (await tunnels.thread.request('lines', { lon, lat, within }, undefined, { timeout: 5000 }).catch(() => null)) ?? [];
@@ -1289,7 +1289,7 @@ rpc.on('lines', async ({ lon, lat, within = 60 }) => {
       for (const p of stretches) {
         for (let i = 0; i < p.length; i += 3) {
           if (Math.hypot((p[i] - lon) * mLon, (p[i + 1] - lat) * M) > within) continue;
-          // The nearest drawn spine sample of any tube, and this point's offset right of it there.
+          // The nearest point of any tube's line, and this point's offset right of it there.
           let best = null, bestD = Infinity;
           for (const tube of tubes) {
             const S = tube.samples;

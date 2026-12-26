@@ -104,6 +104,6 @@ export class LocalScheduler {
 /* A job out longer than it may be: worth trying again (as rpc.js's timeouts are). */
 function timedOut(type, ms) {
   const err = new Error(`${type} took longer than ${ms} ms`);
-  err.retryable = true;
+  err.retry = true;
   return err;
 }

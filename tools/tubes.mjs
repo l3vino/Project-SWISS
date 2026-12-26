@@ -5,7 +5,7 @@
 
 import { placedCopy, PlacedTube, TubeQuery } from '../js/engine/tunnels/placed.js';
 import { Underground } from '../js/engine/tunnels/bore.js';
-import { clipGrid } from '../js/engine/tunnels/clips.js';
+import { clipGrid, topGrid } from '../js/engine/tunnels/clips.js';
 import { outlineAt } from '../js/engine/tunnels/sections.js';
 import { TUBE_END } from '../js/engine/tunnels/groups.js';
 
@@ -18,15 +18,15 @@ export const metresFrom = (at, { lon, lat }) => [(lon - at.lon) * metresLon(at.l
 /**
  * A tube along a line, placed.
  * @param at       { lon, lat }: where the line's metres are from
- * @param line     its points [east, north]
+ * @param line     its points [east, north], from mouth to mouth
  * @param section  its cross-section (sections.js box, horseshoe, circle)
  * @param floor    its floor, metres above the ellipsoid: a number, or (metres along it) => one
- * @param collar   metres it runs on out of each portal
- * @param ends     what its ends are (portals, unless told: TUBE_END)
+ * @param ends     what its ends are (portals, unless told: TUBE_END; up at the ground, TOP, `ground` must be given)
  * @param ceiling  where its ventilation ceiling runs, metres along [from, to], or null
- * @param ground   (lon, lat) => the ground as drawn: its portals' grids made from it (clips.js clipGrid), or null: none yet
+ * @param ground   (lon, lat) => the ground as drawn: its ends' grids made from it (clips.js clipGrid, topGrid), or null:
+ *                 none yet
  */
-export function tubeAlong(at, line, section, floor, { collar = 0, ends = [TUBE_END.PORTAL, TUBE_END.PORTAL], ceiling = null, ground = null } = {}) {
+export function tubeAlong(at, line, section, floor, { ends = [TUBE_END.PORTAL, TUBE_END.PORTAL], ceiling = null, ground = null } = {}) {
   const points = [], mx = metresLon(at.lat);
   let length = 0;
   line.forEach(([e, n], k) => {
@@ -39,10 +39,15 @@ export function tubeAlong(at, line, section, floor, { collar = 0, ends = [TUBE_E
     ends: [end(0, way(line[0], line[1]), ends[0]), end(last, way(line[last], line[last - 1]), ends[1])] };
   const es = line.map(([e]) => e), ns = line.map(([, n]) => n), pad = section.half + 30;
   const box = [at.lon + (Math.min(...es) - pad) / mx, at.lat + (Math.min(...ns) - pad) / M_LAT, at.lon + (Math.max(...es) + pad) / mx, at.lat + (Math.max(...ns) + pad) / M_LAT];
-  const fit = { collarWidth: 0, ends: ends.map((type) => (type === TUBE_END.PORTAL ? { collar, rise: 0, outline: outlineAt(section) } : null)) };
-  const floorAt = typeof floor === 'number' ? () => floor : floor;
+  const floorAt = typeof floor === 'number' ? () => floor : floor, outline = outlineAt(section);
+  // Up at the ground: open to the sky from there to where the ground covers its crown (fit.js fitPassage).
+  const placeAt = (s) => { let k = 0; while (k < last - 1 && points[5 * (k + 1) + 2] < s) k++; const u = (s - points[5 * k + 2]) / (points[5 * k + 7] - points[5 * k + 2]);
+    return [0, 1].map((i) => points[5 * k + i] + (points[5 * k + 5 + i] - points[5 * k + i]) * u); };
+  const openFrom = (e) => { let d = 0; while (d < length && ground(...placeAt(e ? length - d : d)) - floorAt(e ? length - d : d) < outline.crown) d += 0.05; return d; };
+  const fit = { collarWidth: 0, ends: ends.map((type, e) => (type === TUBE_END.PORTAL ? { rise: 0, outline }
+    : type === TUBE_END.TOP ? { top: true, open: openFrom(e), outline } : null)) };
   const placed = new PlacedTube(placedCopy({ tube, section, fit, floorAt, kind: null, sig: '' }, box, [null, null], ceiling));
-  if (ground) placed.clips = fit.ends.map((f, e) => f && clipGrid(placed, e, ground));
+  if (ground) placed.clips = fit.ends.map((f, e) => f && (f.top ? topGrid : clipGrid)(placed, e, ground));
   return placed;
 }
 

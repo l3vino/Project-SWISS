@@ -65,19 +65,36 @@
  * vertices there are the tile's own, which the tile beyond has too; and
  * within BORDER_FADE of an edge the rule gives way to one made only of what
  * both tiles have (edge_dz): the road's height along the edge fitted to the
- * ground on the edge (fit_edges). A road ending square (at a tunnel's mouth,
+ * ground on the edge (fit_edges). Off the edge itself that holds only where
+ * the edge beside a place lies under the road's middle; where it does not,
+ * the road has its own profile's height (own_share, 5.22c: a street up a
+ * cliff, over the edge at a slant, had the height of its top 25 m back at
+ * its foot, a ridge 5 m high in front of the underpass beneath it; a
+ * motorway along an edge 4 m from its middle had the verge's, 1 m over its
+ * own). A road ending square (at a tunnel's mouth,
  * below) reaches an edge only up to that end, in both tiles alike, and where
  * that keeps its width short of the edges near a vertex its own height holds
- * the vertex whole (5.18x10). A tall fill or a deep cut is made steeper
- * rather than wider (SPREAD, band_for).
+ * the vertex whole (5.18x10). So does a railway's by its given profile, the
+ * same in every tile, wherever it lies, and earth over a tunnel's tube has
+ * no say in any other line's level width there (5.22c: a track 5 m from an
+ * edge beside a tunnel's mouth, not reaching it, had a share of the earth
+ * the edge's rule knew of, a mound 2.5 m high in its bed). A tall fill or a
+ * deep cut is made steeper rather than wider (SPREAD, band_for).
  *
  * Pins: where a line comes off a bridge, the render thread knows the height
  * of the bridge's deck there (swisstopo's 3D bridge, as drawn) and how it
  * slopes, and sends them as a pin, a piece of negative priority: the line's
  * profile takes that height there, goes on at the deck's grade, and eases
- * back onto its own over a ramp that changes its grade by PIN_GRADE at most
- * (between PIN_RAMP and PIN_RAMP_MOST metres), so the road meets the deck
- * instead of dipping with the ground under the bridge's last metres. A
+ * back onto its own over a ramp that changes its grade by PIN_GRADE at most,
+ * or by as much as its kind climbs (5.22c: up to 40 m for all of them, steps
+ * went on climbing over a path's flat ground, up to 4.8 m over it, 16 m out
+ * of an underpass; between PIN_RAMP and PIN_RAMP_MOST metres), so the road
+ * meets the deck
+ * instead of dipping with the ground under the bridge's last metres. It has
+ * a say only over the ground it lies at the end of: a pin has no second end,
+ * and carries that stretch of its line there (js/engine/vector/pieces.js
+ * pinReach), so the ground past the bridge's other end, or past a tunnel's,
+ * goes by its own pin alone (5.22c). A
  * deck more than PIN_MOST off the road's own height there does not meet
  * it (a viaduct ending in the air over a road beneath) and is left alone.
  * Where a line goes into a tunnel (Stage 5.17d), the tunnel's floor at its
@@ -95,7 +112,11 @@
  * hillside behind that is dug (a road's level rounded on 4 m and more into
  * it: before the Gotthard road tunnel two round bites in its cliff, which
  * the lining's end followed), and holds it PORTAL_HOLD out against a
- * junction's height as a portal's pin does (5.18x10). Side 4 (Stage
+ * junction's height as a portal's pin does (5.18x10). It is always met too
+ * (5.22c: along a tile's edge a road's height comes from the ground on the
+ * edge, and where only its outer side lies on that in front of the mouth,
+ * by a bank 7 m high, the floor counted as no height of its road's: 2 m of
+ * bank stood on a motorway 2.5 m in front of its tunnel). Side 4 (Stage
  * 5.18n) is a floor: a way crossing over a tunnel's tube near its portal,
  * where the bare ground under it has the tunnel's cut (the elevation model
  * leaves out what bridges it: a road over an underpass's mouth dipped 5.6 m
@@ -103,6 +124,22 @@
  * line either way (a floor pin's grade field), eased back onto its own
  * beyond as a pin is; never lowered, and no junction's height pulls it down
  * there (it passes over).
+ * A line meets another, at one height, where its middle runs in the other's
+ * level width. Where it only runs beside that, the two widths touching, it
+ * takes the other's height only within BESIDE_TOL of its own ground (5.22c: a
+ * stair 4.6 m beside a funicular, 3.5 m over it, stood on its track; round 20
+ * towns' stations 3.1 of 261 km of ways lay 1 m or more off the bare ground,
+ * 1.2 since).
+ * The way out of a tunnel's mouth is kept clear (5.22c): MOUTH_NEAR metres out
+ * a junction's height holds its line only within BESIDE_TOL too, wherever it
+ * runs (the road beside an underpass, 3 m over the path out of it, stood the
+ * path at its own height 3 m in front of the mouth), and a line of its own
+ * (CLEAR_PRIORITY: js/engine/vector/portals.js clearWay) says how high the
+ * ground may stand there at most, whatever else reaches it: other ways' level
+ * widths and faces, the earth over a tube beside it, a tram's line, which
+ * nothing is cut for. It only ever lowers the ground, after all other rules,
+ * and goes by its own pins alone, which every tile has, so two tiles agree on
+ * their edge.
  * Given profiles (Stage 5.18d): each tile cut a line's height from its own
  * mesh, and tiles of different levels of detail disagree by up to ~1.7 m,
  * so a railway's track stepped where they met. A railway line now comes
@@ -113,7 +150,10 @@
  * the same in every tile), a piece of it is left as it is only where the
  * ground is level across and within GIVEN_TOL of it, and on the tile's
  * edges its height is fitted to it rather than to the ground on the edge,
- * so both tiles give the edge one height, whatever their levels.
+ * so both tiles give the edge one height, whatever their levels. And a line
+ * running beside an edge, its middle in one tile and part of its level width
+ * in the next, is cut into both (5.22c: into the one alone, the other's
+ * ground stood in it: a track 1.2 m from an edge at a tunnel's mouth).
  *
  * Every vertex on a face is marked (m->face: cut or fill, and how much), so
  * the shader colours faces from the ground beside them rather than from the
@@ -131,7 +171,7 @@
 /* Quantized units: points this close are one point. Positions end up as
  * whole units, so anything finer than half of one is lost anyway, and
  * snapping to it keeps triangles from turning into slivers that rounding
- * would flip (a unit is 0.6 cm on a level-18 tile, 1.9 cm on a level-15). */
+ * would flip (a unit is 0.2 cm on a level-18 tile, 1.9 cm on a level-15). */
 #define EPS 0.75
 #define CUT_SLOPE 1.0             /* tan 45° */
 #define FILL_SLOPE 0.6667         /* tan 34°: 1:1.5 */
@@ -157,13 +197,15 @@
 #define EARTH_FILL 0.5            /* and one falling away steeper than this (27°) is filled as rock */
 #define CREST_LINE 0.8            /* metres: a crest nearer the level width gets no line of its own */
 #define PIN_RAMP 12.0             /* metres: a pin eases back onto the profile over this at least */
-#define PIN_GRADE 0.06            /* and changes the grade by this at most */
+#define PIN_GRADE 0.06            /* and changes the grade by this at most, or by its kind's own steepest */
 #define PIN_RAMP_MOST 40.0        /* but over this at most */
 #define PIN_MOST 5.0              /* metres: a deck this far off the road's own height does not meet it */
 #define PIN_LOOK 15.0             /* metres on a deck's ground side where the road's own height is read for that */
 #define GIVEN_REACH 1.0           /* metres past a given profile's ends it still answers for (Stage 5.18d) */
 #define GIVEN_TOL 0.05            /* metres a piece's ground may stray from its given height and be left as it is */
 #define PORTAL_HOLD 3.0           /* metres out of a tunnel's portal (or mouth) its pin holds the line, against a junction's height */
+#define MOUTH_NEAR 15.0           /* and metres out a junction's height holds it only within BESIDE_TOL of its own ground */
+#define BESIDE_TOL 0.5            /* metres off another line's height a line that only runs beside it still takes it */
 #define FLOOR_SIDE 3.5            /* a pin's side beyond this is a floor (side 4: see the top), ±2 and ±3 a portal's */
 #define MOUTH_SIDE 1.1            /* and one from this to 1.5 a deck's whose line ends square there (a tunnel's mouth) */
 #define END_SHARP 0.3             /* metres beyond a square end the ground is its own again (a line there) */
@@ -172,15 +214,20 @@
 #define EDGE_BAND 8.0             /* the edge rule: metres beyond the level width its faces reach at most */
 #define EDGE_FACE 1.0             /* and their slope where they leave it (steepening outwards, so they meet any ground) */
 #define EDGE_TOL 0.1              /* metres the ground may stray from a road's height on the edge and be left as it is */
+#define EDGE_IN 0.01              /* metres past a level width's border a vertex is still in it: see edge_dz */
+#define EDGE_SAME 0.001           /* metres: two pieces whose distances differ by less are equally far off */
 #define EDGE_FIT 9u               /* points along the edge a road's height there is fitted to */
 #define FIT_CORE 0.5              /* within this share of its half-width of its middle, where it can be (else over all of it) */
+#define FIT_OWN 2.0               /* metres off the edge from where a road the edge there does not lie under has its own height */
 #define INSET 0.5                 /* metres from the tile's edge every line inserted stops: its vertices there stay the tile's own */
-/* Earth filled in over a tunnel's tube (js/engine/vector/portals.js FILL_PRIORITY, under every kind's: a short tube's
- * cover, and since 5.18w the earth over a tube by its portal, his words: "make it like real tunnel entrances") only ever
- * raises the ground: ground over its level width stays where it is, and no cut face is made beside it (a line of it
- * over a slope dug the high side down to it). */
-#define FILL_PRIORITY 1.0
-INLINE int raises_only(double priority) { return priority > FILL_PRIORITY - 0.5 && priority < FILL_PRIORITY + 0.5; }
+/* Earth filled in over a tunnel's tube (raises_only; under every kind's priority: a short tube's cover, and since 5.18w the
+ * earth over a tube by its portal, his words: "make it like real tunnel entrances") only ever raises the ground: ground
+ * over its level width stays where it is, and no cut face is made beside it (a line of it over a slope dug the high side
+ * down to it). The way kept clear in front of a tunnel's mouth (lowers_only) only ever lowers it, last of all (clear_top):
+ * within its level width to its pins' height at the most, beside it to a face as steep as they get, as far out as
+ * CLEAR_SIDE; CLEAR_CREST out, a line of vertices along that face's top. */
+#define CLEAR_SIDE 2.0
+#define CLEAR_CREST 1.2
 /* Whether two pieces' boxes lie more than rx, ry apart (quantized units). */
 INLINE int boxes_apart(const RoadPiece *A, const RoadPiece *B, double rx, double ry) {
   const double ax0 = A->u0 < A->u1 ? A->u0 : A->u1, ax1 = A->u0 < A->u1 ? A->u1 : A->u0, ay0 = A->v0 < A->v1 ? A->v0 : A->v1, ay1 = A->v0 < A->v1 ? A->v1 : A->v0;
@@ -579,10 +626,15 @@ static int clip_box(double ax, double ay, double bx, double by, double x0, doubl
   return *t1 - *t0 > 1e-9;
 }
 
-/* The part inside the tile's square. */
-INLINE int clip_square(double ax, double ay, double bx, double by, double *t0, double *t1) {
-  return clip_box(ax, ay, bx, by, 0, 0, Q, Q, t0, t1);
+/* The part of a piece inside the tile's square grown by `reach` metres (reach_in). */
+static int clip_tile(const RoadPiece *R, double reach, double mu, double mv, double *t0, double *t1) {
+  const double gx = reach / mu, gy = reach / mv;
+  return clip_box(R->u0, R->v0, R->u1, R->v1, -gx, -gy, Q + gx, Q + gy, t0, t1);
 }
+/* From how far outside a tile a piece shapes it by heights of its own, which need no ground under its middle, metres: one
+ * with a given profile from its half-width, a way kept clear from as far as it lowers the ground beside it. */
+INLINE double reach_in(const RoadPiece *R, u32 given) { return lowers_only(R->priority) ? m_abs(R->half) + CLEAR_SIDE : given ? m_abs(R->half) : 0; }
+INLINE int in_square(double x, double y) { return x >= 0 && y >= 0 && x <= Q && y <= Q; }
 
 /* ---- lines and their z-profiles ------------------------------------------- */
 
@@ -697,15 +749,17 @@ typedef struct {
   u32 line;                 /* index into the line table */
   u32 used;                 /* inserted (not already level) */
   u32 level;                /* in the tile and level already: its width is left as it is */
-  u32 crosses;              /* the tile's edges it crosses (bits: west, east, south, north): the tiles beyond have it too */
   u32 fit;                  /* the tile's edges its level width reaches (bits: west, east, south, north): */
   double fz[4], fg[4];      /* its height there, z = fz + fg * (metres along it from its start), fitted to the ground on the edge, */
   double fa[4], fb[4];      /* over this stretch along it (where the level width lies on the edge) */
   u32 stops;                /* the edges its level width would reach but for a square end (bits as fit): none of it there */
+  u32 outer;                /* the edges only the outer part of its level width reaches, past FIT_CORE (bits as fit) */
   u32 k0, k1;               /* its line's profile samples that cover it */
   u32 gFirst, gCount;       /* its line's given profile points (Stage 5.18d; gCount 0: none) */
   u32 sq0, sq1;             /* its start, its end square (Stage 5.17f: at a tunnel's portal pin on its line, side ±2 or ±1.25) */
-  Cuts run;                 /* its run's square ends near it, each the plane across the end piece: for the rule inside the tile */
+  double past[2];           /* metres its level width reaches past its start and its end: the outer corner of a bend there */
+  Cuts run;                 /* its run's square ends near it, each the plane across the end piece; or one past its run's end, in
+                             * the next road tile's data (edge): for the rule inside the tile */
   Cuts edge;                /* its line's square ends near it by their pins (5.18x10), each the plane across the end of the
                              * piece ending there (else through the pin, across its own way): for the edge rule and the
                              * fits, as every tile whose edge they could reach has the pins and those pieces, but holds
@@ -790,9 +844,17 @@ INLINE void measure_cut(const Prep *P, const Cuts *C, double mu, double mv, doub
   *across = (P->ux * cy - P->uy * cx) >= 0 ? d : -d;
 }
 
-/* The same, cut at its run's square ends (the rule inside the tile). */
-INLINE void measure(const Prep *P, double mu, double mv, double x, double y, double *across, double *along) {
-  measure_cut(P, &P->run, mu, mv, x, y, across, along);
+/* The same, and a point on the edge of its level width (within a quantized unit) in it, the outer corner of a bend too,
+ * where the two pieces' edges meet further than `half` from their joint (5.22c: a corner a few mm outside took the height of
+ * a road that crossed over the track there, and with no vertex between, the whole of the track's bed sloped to it, 2.3 m
+ * up). */
+static void measure(const Prep *P, const Cuts *C, double mu, double mv, double x, double y, double *across, double *along) {
+  measure_cut(P, C, mu, mv, x, y, across, along);
+  const double d = m_abs(*across), unit = mu > mv ? mu : mv;
+  if (d <= P->half || d > 2.0 * P->half + unit) return;
+  const double dx = (x - P->ax) * mu, dy = (y - P->ay) * mv, t = dx * P->ux + dy * P->uy, side = P->ux * dy - P->uy * dx;
+  if (t < -P->past[0] - unit || t > P->len + P->past[1] + unit || m_abs(side) > P->half + unit) return;
+  *across = side > P->half ? P->half : side < -P->half ? -P->half : side;
 }
 
 /* A small sort, for medians. */
@@ -867,7 +929,8 @@ static void fit_edges(Tin *T, Prep *P, double grade, double mu, double mv, const
     /* The ground there (along the middle part, where the road surely is,
      * when the middle reaches the edge), and how far along the piece each
      * point is; the stretch along it the whole width covers. */
-    const double f0 = c1 - c0 >= 0.1 ? c0 : t0, f1 = c1 - c0 >= 0.1 ? c1 : t1;
+    const int middle = c1 - c0 >= 0.1;
+    const double f0 = middle ? c0 : t0, f1 = middle ? c1 : t1;
     double sg[EDGE_FIT], zg[EDGE_FIT], tmp[EDGE_FIT * (EDGE_FIT - 1) / 2];
     double smin_ = 1e30, smax_ = -1e30;
     for (u32 k = 0; k < 2; k++) {
@@ -904,6 +967,7 @@ static void fit_edges(Tin *T, Prep *P, double grade, double mu, double mv, const
     P->fg[e] = g;
     P->fa[e] = smin_; P->fb[e] = smax_;
     P->fit |= 1u << e;
+    if (!middle) P->outer |= 1u << e;
   }
 }
 
@@ -919,12 +983,23 @@ static void fit_edges(Tin *T, Prep *P, double grade, double mu, double mv, const
  * Several pieces: the most important level width, then the nearest; else
  * their faces blended as the vertex rule blends bands. The change, or 0 with
  * *found clear where no piece reaches. Pieces are taken in any order: each
- * tile lists them in its own. */
-typedef struct { const double *s, *z, *g; const u32 *line; const u8 *portal, *floor; u32 n; } Pins;
+ * tile lists them in its own. Which side of a border a vertex lies on, and
+ * which of two pieces is the nearer, is not left to a tile's rounding
+ * (EDGE_IN, EDGE_SAME; 5.22c: a track's own vertices on the edge lie right on
+ * its level width's border, in it by the one tile and past it by the other,
+ * where the earth over a tube beside it had the say: a gap of 3.3 m by
+ * Lugano's station, up to 6.3 m in other towns). `noEarth`: the point lies in
+ * the level width of a road, a path or a track, where earth filled in over a
+ * tube has no say. */
+typedef struct { const double *s, *z, *g, *from, *to; const u32 *line; const u8 *met, *floor; u32 n; } Pins;   /* met: always */
 
-/* Metres over which a pin `delta` metres off the road eases back onto it (see the top). */
-static double pin_ramp(double delta) {
-  double ramp = m_abs(delta) / PIN_GRADE;
+/* Whether the ground `s` metres along a line lies in the stretch of it a pin there has a say over (see the top). */
+static int in_reach(double s, double from, double to) { return s > from - 0.05 && s < to + 0.05; }
+
+/* Metres over which a pin `delta` metres off the road eases back onto it, one whose kind climbs `grade` at most (see the
+ * top). */
+static double pin_ramp(double delta, double grade) {
+  double ramp = m_abs(delta) / (grade > PIN_GRADE ? grade : PIN_GRADE);
   return ramp < PIN_RAMP ? PIN_RAMP : ramp > PIN_RAMP_MOST ? PIN_RAMP_MOST : ramp;
 }
 
@@ -935,8 +1010,9 @@ static double floor_weight(double d, double hold, double ramp) {
   return d <= 0 ? 1.0 : d >= ramp ? 0.0 : 1.0 - ease01(d / ramp);
 }
 
-/* The height a line of earth filled in over a tube (raises_only) has `s` metres along it: its pins', one at each of its
- * points (js/engine/vector/portals.js), straight between them, level past its ends. Not eased from the ground under it
+/* The height a line of earth filled in over a tube (raises_only) has `s` metres along it, or a way kept clear in front of a
+ * mouth (lowers_only): its pins', one at each of its points (js/engine/vector/portals.js), straight between them, level past
+ * its ends. Not eased from the ground under it
  * (Stage 5.22a): by a portal that is the cliff the tube goes into, and along a tile's edge the earth climbed on with it
  * past its end, a cone 2 m high over the tube. */
 static double earth_at(const Pins *pins, u32 line, double s) {
@@ -958,8 +1034,22 @@ static double pin_delta(const Prep *P, const Pins *pins, const ProfilePoint *giv
   return pins->z[q] - road;
 }
 
-static double edge_dz(const Prep *prep, const RoadPiece *pieces, const Pins *pins, const ProfilePoint *given, const u32 *list,
-                      u32 from, u32 to, u32 bit, double mu, double mv, double x, double y, double zt, int *found, int *onFace,
+/* How much of its own profile's height, not the edge's fit, a road has `off` metres off an edge (5.22c): none where the
+ * edge right beside the point lies under its middle (FIT_CORE), all where it lies half a width further off that and more;
+ * and where only its outer side reaches the edge at all, all past that side. On the edge itself none anywhere: there both
+ * tiles have the fit. */
+static double own_share(const Prep *P, u32 bit, double off, double mu, double mv, double x, double y) {
+  const Cuts uncut = { 0 };
+  double across, along;
+  measure_cut(P, &uncut, mu, mv, bit == 1u ? 0 : bit == 2u ? Q : x, bit == 4u ? 0 : bit == 8u ? Q : y, &across, &along);
+  const double own = ease01((m_abs(across) - FIT_CORE * P->half) / P->half) * ease01(off / FIT_OWN);
+  const double side = P->outer & bit ? ease01(off / (FIT_CORE * P->half)) : 0;
+  return own > side ? own : side;
+}
+
+static double edge_dz(const Prep *prep, const RoadPiece *pieces, const Pins *pins, const ProfilePoint *given,
+                      const LineProfile *lines, const double *ps, const double *pz, const u32 *list, u32 from, u32 to, u32 bit,
+                      double off, double mu, double mv, double x, double y, double zt, int noEarth, int *found, int *onFace,
                       double *inFace) {
   double zLevel = 0, prLevel = 0, dLevel = 0, sLevel = 0;
   double sumW = 0, sumWD = 0, wMost = 0, inMost = 0;
@@ -968,21 +1058,25 @@ static double edge_dz(const Prep *prep, const RoadPiece *pieces, const Pins *pin
   for (u32 b = from; b < to; b++) {
     const u32 i = list[b];
     const Prep *P = &prep[i];
-    if (!(P->fit & bit)) continue;
+    if (!(P->fit & bit) || (noEarth && raises_only(pieces[i].priority))) continue;
     double across, along;
     measure_cut(P, &P->edge, mu, mv, x, y, &across, &along);
-    const double d = m_abs(across), in = d - P->half;
+    const double d = m_abs(across);
+    double in = d - P->half;
     if (in >= EDGE_BAND) continue;
+    if (in <= EDGE_IN && in > 0) in = 0;
     /* The road's height here: the fit, along the piece (not held to its
      * ends), carried at most a few metres past the stretch it was fitted on. */
     double sv = (x - P->ax) * mu * P->ux + (y - P->ay) * mv * P->uy;
     /* (A line with a given profile, Stage 5.18d: that profile at the point itself, held to exactly; the tile beyond
      * holds it there the same. And earth over a tube: its pins'.) */
     const int fill = raises_only(pieces[i].priority);
-    double zr, tol = EDGE_TOL;
+    double zr, tol = EDGE_TOL, own = 0, past = 0;      /* (`own`: how much of its profile's height it has; `past`: metres past that stretch) */
     if (fill) { zr = earth_at(pins, P->line, P->s0 + (P->s1 - P->s0) * sv / P->len); tol = 0.0; }
     else if (given_along(P, given, sv, &zr)) tol = 0.0;
     else {
+      if (P->used && lines[P->line].count) own = own_share(P, bit, off, mu, mv, x, y);
+      past = sv < P->fa[e] ? P->fa[e] - sv : sv > P->fb[e] ? sv - P->fb[e] : 0;
       if (sv < P->fa[e] - 4.0) sv = P->fa[e] - 4.0;
       if (sv > P->fb[e] + 4.0) sv = P->fb[e] + 4.0;
       zr = P->fz[e] + P->fg[e] * sv;
@@ -991,13 +1085,13 @@ static double edge_dz(const Prep *prep, const RoadPiece *pieces, const Pins *pin
      * in as the profile does it (the pins are the same for both tiles), and
      * at the deck itself no leeway. */
     if (!fill && pins->n && P->len > 0 && P->s1 != P->s0) {
-      const double perS = (P->s1 - P->s0) / P->len, sl = P->s0 + sv * perS;
+      const double perS = (P->s1 - P->s0) / P->len, sl = P->s0 + sv * perS, sMid = (P->s0 + P->s1) / 2;   /* (a piece lies in a pin's stretch whole or not at all) */
       double wBest = 0, zBest = 0, wFloor = 0;
       for (u32 q = 0; q < pins->n; q++) {
-        if (pins->line[q] != P->line || pins->floor[q]) continue;
+        if (pins->line[q] != P->line || pins->floor[q] || !in_reach(sMid, pins->from[q], pins->to[q])) continue;
         const double delta = pin_delta(P, pins, given, q, e, perS);
-        if (m_abs(delta) > PIN_MOST && !pins->portal[q]) continue;
-        const double ramp = pin_ramp(delta), d = m_abs(sl - pins->s[q]);
+        if (m_abs(delta) > PIN_MOST && !pins->met[q]) continue;
+        const double ramp = pin_ramp(delta, pieces[i].grade), d = m_abs(sl - pins->s[q]);
         if (d >= ramp) continue;
         const double w = 1.0 - ease01(d / ramp);
         if (w > wBest) { wBest = w; zBest = pins->z[q] + pins->g[q] * (sl - pins->s[q]); }
@@ -1008,18 +1102,25 @@ static double edge_dz(const Prep *prep, const RoadPiece *pieces, const Pins *pin
        * up to 5.22a over the height it had before them, which undid every pin that lowers a road, along the edges). */
       const double zPinned = zr;
       for (u32 q = 0; q < pins->n; q++) {
-        if (pins->line[q] != P->line || !pins->floor[q] || !(pins->z[q] > zPinned)) continue;
+        if (pins->line[q] != P->line || !pins->floor[q] || !(pins->z[q] > zPinned) || !in_reach(sMid, pins->from[q], pins->to[q])) continue;
         const double delta = pin_delta(P, pins, given, q, e, perS);
         if (!(delta > 0)) continue;
-        const double w = floor_weight(sl - pins->s[q], pins->g[q], pin_ramp(delta)), lifted = zPinned + (pins->z[q] - zPinned) * w;
+        const double w = floor_weight(sl - pins->s[q], pins->g[q], pin_ramp(delta, pieces[i].grade)), lifted = zPinned + (pins->z[q] - zPinned) * w;
         if (lifted > zr) { zr = lifted; if (w > wFloor) wFloor = w; }
       }
       tol *= 1.0 - wFloor;
     }
+    if (own > 0) { zr += (profile_at(&lines[P->line], ps, pz, piece_s(P, along)) - zr) * own; tol *= 1.0 - own; }
+    /* (Past the stretch of it that lies on the edge its height there is not known: its faces go round that stretch's
+     * end. 5.22c: beside the foot of the street up a cliff they stood along the edge, 4.6 m high and more.) */
+    if (in > 0 && past > 0) {
+      in += (m_sqrt(in * in + past * past) - in) * (1.0 - own);
+      if (in >= EDGE_BAND) continue;
+    }
     const double lo = zr - tol, hi = zr + tol;
     if (in <= 0) {
       const double pr = pieces[i].priority;
-      if (!level || pr > prLevel || (pr == prLevel && (d < dLevel || (d == dLevel && zr < sLevel)))) {
+      if (!level || pr > prLevel || (pr == prLevel && (d < dLevel - EDGE_SAME || (d < dLevel + EDGE_SAME && zr < sLevel)))) {
         zLevel = zt < lo ? lo : zt > hi && !fill ? hi : zt;
         prLevel = pr; dLevel = d; sLevel = zr;
       }
@@ -1038,6 +1139,32 @@ static double edge_dz(const Prep *prep, const RoadPiece *pieces, const Pins *pin
   *onFace = !level && sumW > 0;
   if (*onFace) *inFace = inMost;
   return level ? zLevel - zt : sumW > 0 ? sumWD / sumW : 0;
+}
+
+/* The most the ground may stand at a point by the ways kept clear in front of tunnels' mouths (lowers_only), 1e30 where
+ * none reaches it; `past`: metres beyond the level width of the one that says so. Each says it by its nearest piece (they
+ * come one after another), and from its own pins and pieces alone, which every tile has; cut at its line's square end, as
+ * for the edge rule, as the tile beyond may hold none of the piece ending there. */
+static double clear_top(const Prep *prep, const RoadPiece *pieces, const Pins *pins, const u32 *list, u32 from, u32 to,
+                        double mu, double mv, double x, double y, double *past) {
+  double top = 1e30, z = 1e30, out = 0, nearest = 1e30;
+  u32 line = NONE;
+  for (u32 b = from; b < to; b++) {
+    const Prep *P = &prep[list[b]];
+    if (!P->used || !lowers_only(pieces[list[b]].priority)) continue;
+    if (P->line != line) {
+      if (z < top) { top = z; *past = out; }
+      line = P->line; nearest = z = 1e30;
+    }
+    double across, along;
+    measure(P, &P->edge, mu, mv, x, y, &across, &along);
+    const double d = m_abs(across);
+    if (d >= nearest || d - P->half > CLEAR_SIDE) continue;
+    nearest = d; out = d - P->half;
+    z = earth_at(pins, line, P->s0 + (P->s1 - P->s0) * along / P->len) + (out > 0 ? FACE_MOST * out : 0);
+  }
+  if (z < top) { top = z; *past = out; }
+  return top;
 }
 
 /* The bucket grid pieces are found by: 32 x 32 cells over the tile. */
@@ -1151,9 +1278,11 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
   for (u32 i = 0; i < count; i++) if (pieces[i].priority < 0) npins++;
   double *pinS = (double *)take(npins * 8u + 8u, &oom), *pinZ = (double *)take(npins * 8u + 8u, &oom), *pinG = (double *)take(npins * 8u + 8u, &oom);
   double *pinU = (double *)take(npins * 8u + 8u, &oom), *pinV = (double *)take(npins * 8u + 8u, &oom);
+  double *pinFrom = (double *)take(npins * 8u + 8u, &oom), *pinTo = (double *)take(npins * 8u + 8u, &oom);
   double *pinWay = (double *)take(npins * 64u + 8u, &oom);   /* a square end there, behind then ahead: its point, the way out */
   u32 *pinL = (u32 *)take(npins * 4u + 4u, &oom);
   u8 *pinP = (u8 *)take(npins + 4u, &oom), *pinQ = (u8 *)take(npins + 4u, &oom), *pinF = (u8 *)take(npins + 4u, &oom);
+  u8 *pinMet = (u8 *)take(npins + 4u, &oom);        /* a tunnel's, at its portal or its mouth */
   u8 *pinWays = (u8 *)take(npins + 4u, &oom);       /* bits: a piece here ends there (behind it, ahead of it) */
   u8 *linePortal = (u8 *)take(nlines + 4u, &oom);   /* a line with a tunnel's portal pin on it */
   if (oom) return (st->status = QM_OOM);
@@ -1165,14 +1294,16 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
     const double side = m_abs(pieces[i].half);
     pinS[npins] = pieces[i].s0; pinZ[npins] = pieces[i].s1; pinG[npins] = pieces[i].grade;
     pinU[npins] = pieces[i].u0; pinV[npins] = pieces[i].v0;
+    pinFrom[npins] = pieces[i].u1; pinTo[npins] = pieces[i].v1;
     pinL[npins] = lineIndex[(u32)pieces[i].line];
     pinF[npins] = side > FLOOR_SIDE;                    /* a floor over a tube (its grade: its hold; see the top) */
     pinP[npins] = side > 1.5 && !pinF[npins];          /* a tunnel's portal (see the top) */
     pinQ[npins] = (pinP[npins] && side < 2.5) || (side > MOUTH_SIDE && side < 1.5);   /* a piece ending there ends square */
+    pinMet[npins] = pinP[npins] || pinQ[npins];
     if (pinP[npins]) linePortal[pinL[npins]] = 1;
     npins++;
   }
-  const Pins pinSet = { pinS, pinZ, pinG, pinL, pinP, pinF, npins };
+  const Pins pinSet = { pinS, pinZ, pinG, pinFrom, pinTo, pinL, pinMet, pinF, npins };
 
   /* Each piece measured; the ones whose ground is already level across are left out. */
   for (u32 i = 0; i < count; i++) {
@@ -1182,10 +1313,11 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
     P->used = 0;
     P->level = 0;
     P->sq0 = P->sq1 = 0;
+    P->past[0] = P->past[1] = 0;
     P->run.bits = P->edge.bits = 0;
-    P->crosses = 0;
     P->fit = 0;
     P->stops = 0;
+    P->outer = 0;
     P->k0 = P->k1 = 0;
     P->gFirst = P->gCount = 0;
     if (R->priority < 0) continue;            /* a pin (see the top): applied with the profiles */
@@ -1226,23 +1358,14 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
     P->bandL = P->bandR = BAND_MIN;
     P->faceL = P->faceR = 0;
     double t0, t1;
-    if (P->len < 0.05 || !clip_square(R->u0, R->v0, R->u1, R->v1, &t0, &t1)) continue;
+    const int clear = lowers_only(R->priority);
+    if (P->len < 0.05 || !clip_tile(R, reach_in(R, P->gCount), mu, mv, &t0, &t1)) continue;
     {
       double a = R->s0 + (R->s1 - R->s0) * t0, b = R->s0 + (R->s1 - R->s0) * t1;
       P->in0 = a < b ? a : b; P->in1 = a < b ? b : a;
     }
-    {
-      /* Which edges it crosses (where it enters and where it leaves). One
-       * that ends on the edge does not cross it. */
-      u32 bits = 0;
-      for (u32 e = 0; e < 2; e++) {
-        double f = e ? t1 : t0;
-        if (e ? !(f < 1 - 1e-9) : !(f > 1e-9)) continue;
-        double ex = R->u0 + (R->u1 - R->u0) * f, ey = R->v0 + (R->v1 - R->v0) * f;
-        bits |= ex <= 0.5 ? 1u : ex >= Q - 0.5 ? 2u : ey <= 0.5 ? 4u : ey >= Q - 0.5 ? 8u : 0u;
-      }
-      P->crosses = bits;
-    }
+    /* (A way kept clear: whatever the ground there is.) */
+    if (clear) { P->bandL = P->bandR = CLEAR_SIDE; P->used = 1; st->used++; continue; }
     /* Across the piece at three places: how far the ground at the edges of
      * the level width is above or below the middle, and how it slopes on
      * beyond them; so how far out a 45° cut (or a 1:1.5 fill) from each
@@ -1276,7 +1399,7 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
      * (its height along must change) or it crosses the tile's edge (the tile
      * beyond decides by probes of its own, which may disagree: both shape
      * it, so the two meet). */
-    if ((worst < LEVEL_MIN || worst < LEVEL_SLOPE * P->half) && givenOff <= GIVEN_TOL && t0 <= 0 && t1 >= 1) {
+    if ((worst < LEVEL_MIN || worst < LEVEL_SLOPE * P->half) && givenOff <= GIVEN_TOL && in_square(R->u0, R->v0) && in_square(R->u1, R->v1)) {
       int pinned = 0;
       double lo = (P->s0 < P->s1 ? P->s0 : P->s1) - PIN_RAMP_MOST, hi = (P->s0 < P->s1 ? P->s1 : P->s0) + PIN_RAMP_MOST;
       for (u32 q = 0; q < npins && !pinned; q++) {
@@ -1322,6 +1445,8 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
         P->edge.ux[e] = (e ? sgn : -sgn) * P->ux; P->edge.uy[e] = (e ? sgn : -sgn) * P->uy;
       }
     }
+    /* (A way kept clear has no height of its own to fit.) */
+    if (lowers_only(pieces[i].priority)) continue;
     fit_edges(&T, P, pieces[i].grade, mu, mv, given);
     lines[P->line].stops |= P->stops;
   }
@@ -1395,6 +1520,19 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
       }
     }
   }
+  /* And at its line's by a pin no piece here ends at (5.22c: the way out of a mouth less than a metre from a road tile's
+   * border goes on in the next tile's data, a run of its own with a round end, and that was cut back over the tunnel
+   * behind the mouth, up to 5 m of it open to the sky). Not where one does, outside this tile: the way turns in between,
+   * and the plane across its end, going on to the side, ran through a street 27 m from the mouth it turns into. */
+  for (u32 i = 0; i < count; i++) {
+    Prep *P = &prep[i];
+    if (pieces[i].priority < 0 || !P->used) continue;
+    for (u32 e = 0; e < 2; e++) {
+      if ((P->run.bits >> e & 1u) || !(P->edge.bits >> e & 1u) || (pinWays[P->edgePin[e]] >> e & 1u)) continue;
+      P->run.bits |= 1u << e;
+      P->run.x[e] = P->edge.x[e]; P->run.y[e] = P->edge.y[e]; P->run.ux[e] = P->edge.ux[e]; P->run.uy[e] = P->edge.uy[e];
+    }
+  }
 
   /* Samples: s, the middle's height, and per side the band, the face's
    * slope and where it meets the ground. */
@@ -1413,7 +1551,9 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
       /* Every SAMPLE_STEP inside the tile, and exactly where the piece
        * crosses its edge: there the tile beyond samples the same point. */
       double tc0 = 0, tc1 = 1;
-      if (!clip_square(R->u0, R->v0, R->u1, R->v1, &tc0, &tc1)) continue;
+      const int clear = lowers_only(R->priority);
+      const double reach = reach_in(R, P->gCount), outU = reach / mu, outV = reach / mv;
+      if (!clip_tile(R, reach, mu, mv, &tc0, &tc1)) continue;
       u32 j0 = k > runFrom[r] ? 1u : 0u;
       for (u32 i = 0; i <= steps + 2u; i++) {
         double f;
@@ -1427,7 +1567,7 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
           if (f >= tc1 - 1e-6 && tc1 < 1 - 1e-9) continue;
         }
         double x = R->u0 + (R->u1 - R->u0) * f, y = R->v0 + (R->v1 - R->v0) * f;
-        if (x < -1e-6 || y < -1e-6 || x > Q + 1e-6 || y > Q + 1e-6) continue;
+        if (x < -1e-6 - outU || y < -1e-6 - outV || x > Q + 1e-6 + outU || y > Q + 1e-6 + outV) continue;
         if (nsamples >= sampleCap) {
           u32 cap = sampleCap * 2u;
           double *s2 = (double *)take(cap * 8u, &oom), *z2 = (double *)take(cap * 8u, &oom), *x2 = (double *)take(cap * 6u * 8u, &oom);
@@ -1446,6 +1586,7 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
         double *X = sampX + nsamples * 6u;
         X[0] = band_for(zl - zc, (zl2 - zl) / PROBE, &X[2], &X[4]);
         X[1] = band_for(zr - zc, (zr2 - zr) / PROBE, &X[3], &X[5]);
+        if (clear) { X[0] = X[1] = CLEAR_SIDE; X[2] = X[3] = FACE_MOST; X[4] = X[5] = CLEAR_CREST; }
         sampS[nsamples] = P->s0 + (P->s1 - P->s0) * f;
         sampZ[nsamples] = zc;
         sampLine[nsamples] = l;
@@ -1534,7 +1675,7 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
       cornerCap = cap;
     }
     for (u32 k = 0; k <= m; k++) {
-      const Prep *A = k > 0 ? &prep[o[k - 1u]] : 0, *B = k < m ? &prep[o[k]] : 0;
+      Prep *A = k > 0 ? &prep[o[k - 1u]] : 0, *B = k < m ? &prep[o[k]] : 0;
       const RoadPiece *R = B ? &pieces[o[k]] : &pieces[o[k - 1u]];
       cx[k] = B ? R->u0 : R->u1; cy[k] = B ? R->v0 : R->v1;
       /* Left normals of the pieces either side (metres), and their mitre. */
@@ -1545,6 +1686,7 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
       double c = nx * bx + ny * by, scale = c > 1.0 / MITRE_MOST ? 1.0 / c : MITRE_MOST;
       mx[k] = nx * scale / mu; my[k] = ny * scale / mv;
       ch[k] = A && B ? (A->half > B->half ? A->half : B->half) : (A ? A->half : B->half);
+      if (A && B) A->past[1] = B->past[0] = ch[k] * m_sqrt(scale * scale - 1.0);
     }
     /* Per piece, cut to the tile: the level width's edges straight from
      * corner to corner; the crests (where a face meets the ground, rounded
@@ -1597,8 +1739,9 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
           if (what && (skip || !Ln->count)) continue;
           /* (A line with a given profile, Stage 5.18d: its level width's edges run to the tile's very edge, where the
            * tile beyond, of whatever level, puts the same vertices at the same heights, held to the profile there by
-           * both edge rules: so the track on it runs on across the edge without a step.) */
-          const double iu = what == 0 && Ln->given ? 0.0 : insetU, iv = what == 0 && Ln->given ? 0.0 : insetV;
+           * both edge rules: so the track on it runs on across the edge without a step. And a way kept clear.) */
+          const int whole = what == 0 && (Ln->given || lowers_only(Ln->priority));
+          const double iu = whole ? 0.0 : insetU, iv = whole ? 0.0 : insetV;
           double t0, t1;
           if (!clip_box(ox[0], oy[0], ox[1], oy[1], iu, iv, Q - iu, Q - iv, &t0, &t1)) continue;
           insert_segment(&T, ox[0] + (ox[1] - ox[0]) * t0, oy[0] + (oy[1] - oy[0]) * t0,
@@ -1610,7 +1753,12 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
      * the ground steps from the level to its own at the end (a tunnel's portal) rather than over the next of the
      * tile's own triangles. The other ends of a line pinned at a portal (a landing's far end, a short cutting's):
      * the line across alone, so its level width is level to its end and rounds off beyond it as any road's does
-     * (with none, one of the tile's own triangles from the portal's line to a vertex metres out sloped it). */
+     * (with none, one of the tile's own triangles from the portal's line to a vertex metres out sloped it). A line
+     * with a given profile: to the tile's very edge, as its level width's edges (5.22c: 0.5 m short of it, the ground
+     * on the edge sloped from the hill over the tube down onto the track metres in front of the mouth), and a way kept
+     * clear. */
+    const int whole = Ln->given || lowers_only(Ln->priority);
+    const double endU = whole ? 0.0 : insetU, endV = whole ? 0.0 : insetV;
     for (u32 e = 0; e < 2 && m > 0 && !T.oom; e++) {
       const Prep *P = &prep[o[e ? m - 1u : 0]];
       const u32 square = e ? P->sq1 : P->sq0;
@@ -1622,7 +1770,7 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
         const double ox = px + dU * (j ? END_SHARP : 0), oy = py + dV * (j ? END_SHARP : 0);
         const double x0 = ox + nU * P->half, y0 = oy + nV * P->half, x1 = ox - nU * P->half, y1 = oy - nV * P->half;
         double t0, t1;
-        if (!clip_box(x0, y0, x1, y1, insetU, insetV, Q - insetU, Q - insetV, &t0, &t1)) continue;
+        if (!clip_box(x0, y0, x1, y1, endU, endV, Q - endU, Q - endV, &t0, &t1)) continue;
         insert_segment(&T, x0 + (x1 - x0) * t0, y0 + (y1 - y0) * t0, x0 + (x1 - x0) * t1, y0 + (y1 - y0) * t1, chain, chainCap);
       }
     }
@@ -1686,8 +1834,8 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
     LineProfile *L = &lines[best];
     if (!L->count) { L->done = 1; continue; }
     u32 first = L->first, n = L->count;
-    /* (Earth over a tube: its pins' height, whatever the ground under it does.) */
-    if (raises_only(L->priority)) {
+    /* (Earth over a tube, a way kept clear: its pins' height, whatever the ground under it does.) */
+    if (by_pins(L->priority)) {
       for (u32 k = first; k < first + n; k++) pz[k] = earth_at(&pinSet, best, ps[k]);
       L->done = 1;
       continue;
@@ -1698,19 +1846,22 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
      * out stood its level up to the mouth, a step at the floor; js/engine/tunnels/tunnels.js alignPortals moves the
      * floor where that road's level holds the ground in front of the portal anyway). At a tube's mouth the same
      * (5.18x10: since 5.18v a way out is pinned there, not at the portal, and lost that: the street over an underpass
-     * 7 m in, within a junction's reach and 3.6 m up, gave the steps out of it its height, the mouth buried). */
+     * 7 m in, within a junction's reach and 3.6 m up, gave the steps out of it its height, the mouth buried); and on to
+     * MOUTH_NEAR only to a height near its own ground (`near`, 5.22c). */
     double *az = (double *)take(n * 8u + 8u, &oom);
-    u8 *held = (u8 *)take(n + 8u, &oom);
+    u8 *held = (u8 *)take(n + 8u, &oom), *near = (u8 *)take(n + 8u, &oom);
     if (oom) return (st->status = QM_OOM);
     /* (And over a tube, by a floor and as far as it eases back: the line passes over whatever junction lies under it,
      * Stage 5.18n.) */
     for (u32 i = 0; i < n; i++) {
       az[i] = 1e30;
-      held[i] = 0;
+      held[i] = near[i] = 0;
       for (u32 q = 0; q < npins && !held[i]; q++) {
         if (pinL[q] != best) continue;
         const double d = m_abs(ps[first + i] - pinS[q]);
-        held[i] = pinP[q] || pinQ[q] ? d < PORTAL_HOLD : pinF[q] && d < pinG[q] + PIN_RAMP;
+        const int mouth = pinP[q] || pinQ[q];
+        held[i] = mouth ? d < PORTAL_HOLD : pinF[q] && d < pinG[q] + PIN_RAMP;
+        if (mouth && d < MOUTH_NEAR) near[i] = 1;
       }
     }
     u32 anchored = 0;
@@ -1734,7 +1885,7 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
           Prep *O = &prep[bucketList[b]];
           if (!O->used || O->line == best || !lines[O->line].done) continue;
           double across, along;
-          measure(O, mu, mv, x, y, &across, &along);
+          measure(O, &O->run, mu, mv, x, y, &across, &along);
           /* Inside its level width, or so near that the two level widths
            * overlap (a path beside a road, the same road in two vector
            * tiles): one height for both, or a step where one gives way. */
@@ -1743,9 +1894,12 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
           /* Far above or below: one passes over the other (the bridge or
            * the underpass itself is no piece, but its approaches come this
            * close), not a junction. At a junction on a slope the two can
-           * differ by the hillside's rise across the other's width. */
-          double tol = 1.0 + 0.6 * (m_abs(across) > O->half ? m_abs(across) : O->half);
+           * differ by the hillside's rise across the other's width; one
+           * that only runs beside the other, or comes out of a tunnel's
+           * mouth, is at its height or not (5.22c). */
+          double tol = 1.0 + 0.6 * O->half;
           if (tol > 4.0) tol = 4.0;
+          if ((near[k] || m_abs(across) > O->half) && tol > BESIDE_TOL) tol = BESIDE_TOL;
           if (m_abs(praw[first + k] - z) > tol) continue;
           if (az[k] > 1e29) anchored++;
           az[k] = z;
@@ -1778,19 +1932,22 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
        * where the road climbs on to the bridge it is metres off 15 m away
        * (5.16c's first draft measured only there, and the stand-in
        * bridge's road, climbing its hill, lost its pin). A deck far off at
-       * both is not this road's. */
-      const int portal = m_abs(R->half) > 1.5;
+       * both is not this road's; a tunnel's floor at its mouth always is. */
+      const int met = m_abs(R->half) > MOUTH_SIDE;
       double sp = R->s0, dir = R->half > 0.5 ? 1.0 : R->half < -0.5 ? -1.0 : 0.0, delta = R->s1 - profile_at(L, ps, pz, sp);
       double off = m_abs(delta);
       if (m_abs(dir) > 0.5) {
-        double look = R->s1 + R->grade * dir * PIN_LOOK - profile_at(L, ps, pz, sp + dir * PIN_LOOK);
+        double sl = sp + dir * PIN_LOOK;
+        if (sl < R->u1) sl = R->u1;
+        if (sl > R->v1) sl = R->v1;
+        double look = R->s1 + R->grade * (sl - sp) - profile_at(L, ps, pz, sl);
         if (m_abs(look) < off) off = m_abs(look);
       }
-      if (off > PIN_MOST && !portal) continue;
-      const double ramp = pin_ramp(delta);
+      if (off > PIN_MOST && !met) continue;
+      const double ramp = pin_ramp(delta, L->grade);
       for (u32 k = 0; k < n; k++) {
         double d = m_abs(s[k] - sp);
-        if (d >= ramp) continue;
+        if (d >= ramp || !in_reach(s[k], R->u1, R->v1)) continue;
         double w = 1.0 - ease01(d / ramp);
         if (w > pinW[k]) { pinW[k] = w; pinOff[k] = (R->s1 + R->grade * (s[k] - sp) - out[k]) * w; }
       }
@@ -1826,11 +1983,11 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
       if (R->priority >= 0 || prep[i].line != best || !(m_abs(R->half) > FLOOR_SIDE)) continue;
       const double sp = R->s0, z = R->s1, hold = R->grade > 0 ? R->grade : 0;
       double lift = 0;
-      for (u32 k = 0; k < n; k++) if (m_abs(s[k] - sp) <= hold && z - out[k] > lift) lift = z - out[k];
+      for (u32 k = 0; k < n; k++) if (m_abs(s[k] - sp) <= hold && z - out[k] > lift && in_reach(s[k], R->u1, R->v1)) lift = z - out[k];
       if (!(lift > 0)) lift = z - profile_at(L, ps, pz, sp);
       if (!(lift > 0)) continue;
-      const double ramp = pin_ramp(lift);
-      for (u32 k = 0; k < n; k++) if (z > out[k]) out[k] += (z - out[k]) * floor_weight(s[k] - sp, hold, ramp);
+      const double ramp = pin_ramp(lift, L->grade);
+      for (u32 k = 0; k < n; k++) if (z > out[k] && in_reach(s[k], R->u1, R->v1)) out[k] += (z - out[k]) * floor_weight(s[k] - sp, hold, ramp);
     }
     L->done = 1;
   }
@@ -1890,11 +2047,10 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
      * near each edge is, so on an edge it is that edge's alone (the tile
      * beyond has only that one) and only on a corner both share. */
     const double w0 = wX * wY;
-    const double cX = (1.0 - wX) / (dX > 0.05 ? dX : 0.05), cY = (1.0 - wY) / (dY > 0.05 ? dY : 0.05);
-    const double piX = cX + cY > 0 ? cX / (cX + cY) : 0.5;
+    const double sX = (1.0 - wX) * dY, sY = (1.0 - wY) * dX, piX = sX + sY > 0 ? sX / (sX + sY) : 0.5;
     const double w1 = (1.0 - w0) * piX, w2 = (1.0 - w0) * (1.0 - piX);
     double dz = 0, inFace = 0;
-    int found = 0, onFace = 0, alone = 0;
+    int found = 0, onFace = 0, alone = 0, held = 0;
     if (w0 > 0) {
       double zLevel = 0, prLevel = -1, dLevel = 1e30;
       const Prep *levelP = 0;
@@ -1903,12 +2059,12 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
       for (u32 b = from; b < to; b++) {
         Prep *P = &prep[bucketList[b]];
         double across, along;
-        measure(P, mu, mv, x, y, &across, &along);
+        measure(P, &P->run, mu, mv, x, y, &across, &along);
         double d = m_abs(across);
         /* A road already level here: no other one's face reshapes it. */
         if (!P->used) { if (d <= P->half) keep = 1; continue; }
         const LineProfile *Ln = &lines[P->line];
-        if (!Ln->count) continue;
+        if (!Ln->count || lowers_only(Ln->priority)) continue;
         At at;
         profile_find(ps, P->k0, P->k1, piece_s(P, along), &at);
         double zp = at_value(&at, pz);
@@ -1950,11 +2106,13 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
       }
       /* A level width by a square end that keeps it short of the edges near here (a road out of a tunnel's mouth): the
        * edge rule has nothing of it and the tile beyond none of it, so its own height holds the vertex whole (5.18x10:
-       * faded towards the edge, the road out of a mouth 1.7 m from one kept most of the cliff it was cut into). */
-      if (level && levelP->run.bits && (lines[levelP->line].stops & (bitX | bitY)) && !(levelP->fit & (bitX | bitY))) {
+       * faded towards the edge, the road out of a mouth 1.7 m from one kept most of the cliff it was cut into). And a
+       * railway's, by its given profile, which the edge rule holds it to where it reaches an edge (5.22c, see the top). */
+      if (level && (lines[levelP->line].given ||
+                    (levelP->run.bits && (lines[levelP->line].stops & (bitX | bitY)) && !(levelP->fit & (bitX | bitY))))) {
         dz = zLevel - zt; found = 1; alone = 1;
       }
-      else if (level) { dz += w0 * (zLevel - zt); found = 1; }
+      else if (level) { dz += w0 * (zLevel - zt); found = 1; held = !raises_only(prLevel); }
       else if (!keep && sumW > 0) { dz += w0 * (sumWD / sumW); found = 1; onFace = 1; inFace = inMost; }
     }
     /* Each edge near: its own rule, in its share (on the corner itself the
@@ -1965,11 +2123,18 @@ u32 qm_shape(QmMesh *m, const RoadPiece *pieces, u32 count, const ProfilePoint *
       if (!(we > 1e-9)) continue;
       int f = 0, face = 0;
       double in = 0;
-      double d1 = edge_dz(prep, pieces, &pinSet, given, bucketList, from, to, e ? bitY : bitX, mu, mv, x, y, zt, &f, &face, &in);
+      double d1 = edge_dz(prep, pieces, &pinSet, given, lines, ps, pz, bucketList, from, to, e ? bitY : bitX, e ? dY : dX,
+                          mu, mv, x, y, zt, held, &f, &face, &in);
       if (!f) continue;
       dz += we * d1;
       found = 1;
       if (face && !onFace) { onFace = 1; inFace = in; }
+    }
+    /* Then no higher than the ways kept clear in front of tunnels' mouths let it stand. */
+    {
+      double past = 0;
+      const double top = clear_top(prep, pieces, &pinSet, bucketList, from, to, mu, mv, x, y, &past);
+      if (zt + dz > top) { dz = top - zt; found = 1; onFace = past > 0; inFace = past; }
     }
     if (!found) continue;
     double z = zt + dz;

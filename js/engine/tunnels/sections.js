@@ -78,6 +78,9 @@ const MAIN = new Set(['motorway', 'trunk', 'primary', 'secondary']);
 
 /* Metres over a cut-and-cover box's inside its roof slab and the soil on it take. */
 export const ROOF = 0.6;
+/* The ground lying gently over a tube is its roof from its headroom (clearanceFor) and this many metres over its floor up
+ * (terrain.wgsl). */
+export const ROOF_UNDER = 0.5;
 
 /* How much longer than a table entry one of its tubes may be, and what share of it it is at the least (a twin tube may
  * begin and end at junctions inside: the Ceneri base tunnel's west one, 14.4 of 15.4 km); how far its middle may lie from
@@ -160,13 +163,29 @@ export const LOOK_SLAB = 1, LOOK_MASONRY = 2, LOOK_SAFETY = 4, LOOK_NARROW = 8;
  * out of it): longer, a hill path's or a forest track's runs through bare rock (5.18t: a path's underpass was drawn as
  * a cave); a passage's (PAVED) is a box however long. A passage's width over its way's own, and from which it is high. */
 const WALK_UNDERPASS = 100, WALK_MORE = 0.7, WALK_WIDE = 4.5;
+/* A passage's stairs (5.22c, tunnel.c stairs): its steps 17 cm high, a handrail 0.9 m over their edges. */
+const STAIRS = { up: 0.17, rail: 0.9 };
+
+/** The section of a walking passage whose size is given (passage-tubes.js: { half, height }, metres): a box, as wide as
+ *  its walls alone need (`free`: no tracks or lanes run in it, mesh.js boreWide). */
+export function passageSection({ half, height }) {
+  const sec = box({ width: 2 * half, height });
+  sec.low.free = true;
+  return sec;
+}
+
+/** And the kind it is drawn as; one with an end up at the ground (`up`) has the ground for its roof from its ceiling up,
+ *  no lower: both start at one place where its stairs run in under it. */
+export function passageKind({ half, height }, up) {
+  return { id: 'passage', width: 2 * half - WALK_MORE, exact: true, clear: up ? height - ROOF_UNDER : 0 };
+}
 
 /**
  * How a tube looks inside: its lamps (metres apart, colour at a metre, size along, where: tunnels.js lampAt), its
  * walls' colour (linear albedo), its fittings (a railway's contact wire `overhead` metres up, its conductor rail over
  * each track, `gauge` half its gauge (its rails); a road tube's pairs of jet fans every `fanStep` metres, where it has no
- * ventilation ceiling: under 500 m a tube needs none), `ways` (a road: 1 one way, its lanes dashed apart; 2 both ways, a solid line between) and its
- * flags (LOOK_*).
+ * ventilation ceiling: under 500 m a tube needs none), `stairs` (a passage's, where its floor climbs as they do), `ways` (a
+ * road: 1 one way, its lanes dashed apart; 2 both ways, a solid line between) and its flags (LOOK_*).
  * @param tube   groups.js tube (family, kind, oneway)
  * @param kind   its kind from the schema's tables
  * @param sec    its section as built (fit.js: a box where the ground leaves no room for more)
@@ -195,7 +214,7 @@ export function lookFor(tube, kind, sec, entry, length = tube.length) {
   // a small road's (below) where it is an underpass, the bare rock where it is longer.
   if (PAVED.has(id) || (WALKS.has(id) && length < WALK_UNDERPASS)) {
     return { look: LOOK.FOOT, lamps: { step: 4, colour: [5.0, 5.2, 5.5], size: 1.2, place: 'vault' }, wall: [0.58, 0.59, 0.58],
-      overhead: 0, fanStep: 0, ways: 2, flags: 0 };
+      overhead: 0, fanStep: 0, stairs: STAIRS, ways: 2, flags: 0 };
   }
   if (WALKS.has(id) || id === 'track' && length >= WALK_UNDERPASS) {
     return { look: LOOK.ROCK, lamps: { step: 30, colour: [1.4, 1.15, 0.8], size: 0.25, place: 'wall' }, wall: [0.20, 0.18, 0.16],
@@ -240,6 +259,7 @@ export function ceilingSpan(ends, length, lampStep) {
  */
 export function clearanceFor(tube, kind) {
   const id = kind?.id ?? '';
+  if (kind?.clear > 0) return kind.clear;
   if (tube.family === 2) return id === 'funicular' ? 2.6 : NARROW.has(id) ? 3.6 : 4.6;
   if (PATHS.has(id)) return 2.0;
   return MAIN.has(id) ? 4.0 : 2.5;

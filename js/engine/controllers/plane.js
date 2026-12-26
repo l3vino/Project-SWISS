@@ -212,7 +212,8 @@ export class PlaneController {
     controls.level = params.planeLevel !== false;
     this.viewMode = params.planeView === 'nose' ? 'nose' : 'path';
     const under = this.under = params.underground ?? null, wheels = camera.height - PLANE.eye;
-    under?.here(camera, wheels, ground);
+    // (Never down a passage's stairs.)
+    under?.here(camera, wheels, ground, false);
     // In a tunnel's room what is built is cut away (tunnels/placed.js roomAt): its solids do not count there.
     const jet = this.jet, solid = solids?.active && !params.flyThrough && !under?.cleared(camera.lon, camera.lat, wheels) ? solids : null;
     jet.target = Math.min(jet.target, PLANE.most * air(camera.height, this.air).sound);

@@ -33,9 +33,10 @@ const M_LAT = 111132;
  * @param tileRuns  async (z, x, y) => the tile's runs (runs.js), [] if it has none, null if it is missing
  * @param family    'road' or 'rail'
  * @param lon, lat  a point inside the tunnel (best a little beyond the open end of the tube near the camera)
+ * @param widths    kind id → its ways' width (groups.js)
  * @returns { tube (groups.js, the whole tunnel), tiles: how many were read, done: both ends found } or null
  */
-export async function traceTunnel(tileRuns, family, lon, lat, { zoom = TRACE_ZOOM, most = TRACE_MOST } = {}) {
+export async function traceTunnel(tileRuns, family, lon, lat, { zoom = TRACE_ZOOM, most = TRACE_MOST, widths = {} } = {}) {
   const runs = [], seen = new Set(), queue = [tileOf(lon, lat, zoom)];
   let tube = null;
   while (queue.length && seen.size < most) {
@@ -44,7 +45,7 @@ export async function traceTunnel(tileRuns, family, lon, lat, { zoom = TRACE_ZOO
     seen.add(key);
     const got = await tileRuns(zoom, t.x, t.y);
     if (got) for (const r of got) if (r.family === family) runs.push(r);
-    tube = nearestTube(tubesFrom(runs), lon, lat, family);
+    tube = nearestTube(tubesFrom(runs, {}, [], [], widths), lon, lat, family);
     if (!tube) continue;
     for (const e of tube.ends) {
       if (e.type !== TUBE_END.OPEN) continue;
@@ -74,6 +75,23 @@ export function placeOn(tube, lon, lat, near = -1, out = {}) {
   }
   lookAlong(p, n, lon, lat, m, 0, n, out);
   if (!Number.isFinite(out.off)) { out.s = 0; out.across = 0; out.dirX = 1; out.dirY = 0; out.k = 0; out.middle = 0; out.extra = 0; }
+  return out;
+}
+
+/**
+ * The same by the part of the tube its piece `k` is in: from there on along the spine as long as it comes nearer (stairs
+ * that fold back over themselves lie twice at one place).
+ */
+export function placeFrom(tube, lon, lat, k, out = {}) {
+  const p = tube.points, n = p.length / TUBE_POINT, m = 111320 * Math.cos((lat * Math.PI) / 180);
+  out.off = Infinity;
+  lookAlong(p, n, lon, lat, m, k, k + 2, out);
+  for (let way = -1; way < 2; way += 2) {
+    for (let j = k + way, off = Infinity; out.off < off; j += way) {
+      off = out.off;
+      lookAlong(p, n, lon, lat, m, j, j + 2, out);
+    }
+  }
   return out;
 }
 

@@ -52,9 +52,15 @@
  * pairs of jet fans under the crown every `fanStep` metres (longitudinal
  * ventilation), FAN_ENDS from its ends at least.
  *
+ * Stairs (5.22c, MAT_STEP): where a walking passage's floor climbs as steeply
+ * as stairs do, steps stand on it, `stepUp` high, a handrail along both walls
+ * (stairs()).
+ *
  * Where the tunnel stops (a dead end) it is closed by a wall; where it runs
  * on beyond what is built, by a dark cap (the shader draws it as the dark
- * far down a tunnel); where it opens into another tube, not at all.
+ * far down a tunnel); where it opens into another tube, not at all; up at the
+ * ground (5.22c), by one last step's riser, however high the ground lies
+ * there, and the outer side of its floor under it.
  *
  * Vertices, 48 bytes: position (float32x3, metres from the spec's ECEF
  * origin), normal and material (snorm16x4: the inward normal, the material
@@ -78,7 +84,8 @@
 
 typedef struct {
   u32 pointCount, profileCount;
-  u32 flags;           /* per end two bits (end 0 bits 0–1, end 1 bits 2–3): END_* */
+  u32 flags;           /* per end two bits (end 0 bits 0–1, end 1 bits 2–3): END_*; bits 4 and 5: an END_WALL up at the
+                        * ground (5.22c: the top of a passage's stairs) */
   float spring;        /* metres up where the walls end and the vault begins */
   double originX, originY, originZ;   /* ECEF metres the positions are relative to */
   float ringStep, collar, ceiling;    /* metres; ceiling: a flat slab across at that height, 0 none */
@@ -107,12 +114,19 @@ typedef struct {
   float wallY;            /* metres up the middle of the circle its walls run on under its walkways (a bored tube's,
                            * sections.js wallRound), 0 upright walls: a walkway giving way slides down it (5.18m) */
   float ceilFrom, ceilTo; /* metres along the tube its ceiling runs from and to (5.18x's fix; past its ends: to them) */
-} TunnelSpec;             /* 168 bytes */
+  float stepUp;           /* metres high its stairs' steps are, as near as whole ones allow (5.22c), 0 none */
+  float stepRail;         /* metres over their edges a handrail runs along both walls, 0 none */
+} TunnelSpec;             /* 176 bytes */
 
 enum { END_JOIN = 0, END_PORTAL = 1, END_WALL = 2, END_DARK = 3 };
-/* Metres past a JOIN end its cap stands, in the room it opens into (5 cm: past the other's pieces' end there, which is
- * the end's own plane where two tubes meet end to end, by more than a pixel's rounding). */
+/* Metres past a JOIN end its lining ends and its cap stands, in the room it opens into (5 cm: past the other's pieces'
+ * end there, which is the end's own plane where two tubes meet end to end, by more than a pixel's rounding; up to 5.22b
+ * the cap alone, a slit all round between the two). */
 #define JOIN_CAP_OUT 0.05
+/* A ring no further than this in from a JOIN end is the one mesh.js puts FACE_STEP in from it, and faces as it does
+ * (5.22c: it faced the mean of the two ways, so where the end turns to the tube it opens into its corner stood up to
+ * 0.85 m past the end, a hole beside the cap). */
+#define FACE_NEAR 0.1
 
 /* A point of the line: degrees, metres above the ellipsoid (the floor),
  * metres along the tunnel, its Web Mercator position (reference pixels from
@@ -139,7 +153,8 @@ enum { MAT_FLOOR = 1, MAT_WALKWAY = 2, MAT_WALL = 3, MAT_VAULT = 4, MAT_COLLAR =
   MAT_BED = 12 /* a track's bed on the floor (5.17q): its sleepers or its slab, drawn against bedAcross */,
   MAT_WING = 13 /* a portal's concrete (5.17v): its headwall and wing walls, light, with its formwork's marks */,
   MAT_CAP = 14 /* the cap past an end opening into another tube (5.18m): drawn as a wall, left out wherever it lies in
-                * that one's room (tunnel.wgsl fsMeet), not only from MEET_IN in as walls are */ };
+                * that one's room (tunnel.wgsl fsMeet), not only from MEET_IN in as walls are */,
+  MAT_STEP = 15 /* a step (5.22c, stairs()), `bedAcross` metres from its edge, or the riser at a passage's top (put_plain) */ };
 
 typedef struct { double x, y, z; } V3;
 INLINE V3 v3(double x, double y, double z) { V3 r = { x, y, z }; return r; }
@@ -199,6 +214,9 @@ static double walkway_at(double wide) {
 static u32 nr;
 static float ra[2 * PROFILE_MOST], rh[2 * PROFILE_MOST], rna[2 * PROFILE_MOST], rnh[2 * PROFILE_MOST], rm[2 * PROFILE_MOST];
 static u8 joinNext[2 * PROFILE_MOST];
+/* Each point's place at the last ring and metres along the wall it has come (the tube's walls: tunnel_mesh). */
+static V3 wallAt[2 * PROFILE_MOST];
+static double wallRun[2 * PROFILE_MOST];
 
 __attribute__((noinline)) static void put_vertex(Out *o, V3 p, V3 n, double material, double along, double a, double h, double mx, double my) {
   u8 *w = o->v + o->nv * TUNNEL_STRIDE;
@@ -466,6 +484,14 @@ static void threshold(Out *o, const Ring *R, double spring, double cw, double di
       add(F.c, add(scale(F.right, b), scale(F.up, -THRESHOLD))), add(F.c, add(scale(F.right, a), scale(F.up, -THRESHOLD))),
       n, R->s, R->mx, R->my);
   }
+}
+
+/* Ring R at end `end`, of type `type`, as the lining ends there: where it opens into another tube at its cap, out of the
+ * end (JOIN_CAP_OUT). */
+static Ring end_ring(const Ring *R, u32 end, u32 type) {
+  Ring last = *R;
+  if (type == END_JOIN) ring_beyond(&last, R, end == 0 ? -JOIN_CAP_OUT : JOIN_CAP_OUT, 0.0);
+  return last;
 }
 
 /* Where a portal's collar's outer side runs: the rings a..b it passes (in order along the tube) and, where it
@@ -885,7 +911,9 @@ static void luminaires(Out *o, const Ring *rings, u32 nring, double spring, doub
 }
 
 /* A handrail along both walls `hr` metres up (5.17p: railway tunnels' walkways, TSI SRT 0.8 to 1.1 m over them), 8 cm
- * off the wall, 5 cm square, ring to ring. */
+ * off the wall, 5 cm square, ring to ring, closed at its ends. */
+#define HANDRAIL_V(rings) ((rings) * 16u + 16u)
+#define HANDRAIL_I(rings) ((rings) * 48u + 24u)
 static void handrails(Out *o, const Ring *rings, u32 nring, double spring, double hr) {
   u32 prevBase = 0;
   int prevHave = 0;
@@ -915,7 +943,163 @@ static void handrails(Out *o, const Ring *rings, u32 nring, double spring, doubl
         quad_facing(o, p0, p0 + 1u, c0 + 1u, c0, nf);
       }
     }
+    if (have && (r == 0 || r + 1u == nring)) {
+      const V3 n = scale(F.along, r == 0 ? -1.0 : 1.0);
+      for (int side = -1; side <= 1; side += 2) {
+        const double c = side > 0 ? right - 0.105 : left + 0.105;
+        const u32 b = o->nv;
+        for (u32 q = 0; q < 4u; q++) put_at(o, R, F, c + (q == 0 || q == 3 ? -0.025 : 0.025), hr + (q < 2 ? -0.025 : 0.025), n, MAT_FIXTURE, R->s);
+        quad_facing(o, b, b + 1u, b + 2u, b + 3u, n);
+      }
+    }
     prevBase = base; prevHave = have;
+  }
+}
+
+/* ---- stairs (5.22c) ----
+ * Where a walking passage's floor climbs STAIR_GRADE a metre or more, steps stand on it from the foot of the flight to
+ * its head: each a riser up from the floor and a tread level on to where the floor has come up to it, wall to wall, the
+ * next one's foot (so nothing of the floor shows between them, and what walks on that floor walks up the line of their
+ * edges, a riser under it). A handrail along both walls, on brackets, runs on level over the landings. */
+#define STAIR_GRADE 0.18
+#define RAIL_ON 0.3         /* metres a handrail runs on over a landing */
+#define BRACKET_EVERY 1.2   /* metres between its brackets at most */
+
+/* The next flight from ring *b on: from ring *a to *b the floor climbs or falls that steeply all the way; 0: none. */
+static int next_flight(const Ring *rings, u32 nring, u32 *a, u32 *b) {
+  double up = 0;
+  for (u32 r = *b; r + 1u < nring; r++) {
+    const double dh = rings[r + 1u].h - rings[r].h;
+    const int steep = m_abs(dh) >= STAIR_GRADE * (rings[r + 1u].s - rings[r].s) && dh != 0.0;
+    if (up == 0.0) {
+      if (!steep) continue;
+      *a = r; up = dh;
+    } else if (!steep || dh * up < 0.0) return 1;
+    *b = r + 1u;
+  }
+  return up != 0.0;
+}
+
+/* How many steps a flight from ring A to ring B has, each as near `up` high as whole ones allow; 0: too low for one. */
+static u32 steps_in(const Ring *A, const Ring *B, double up) {
+  return (u32)(m_abs(B->h - A->h) / up + 0.5);
+}
+
+/* How many steps and brackets the flights of a tube have (the room they take). */
+static u32 stairs_size(const Ring *rings, u32 nring, double up, u32 *brackets) {
+  u32 a = 0, b = 0, steps = 0;
+  *brackets = 0;
+  while (up > 0.0 && next_flight(rings, nring, &a, &b)) {
+    steps += steps_in(&rings[a], &rings[b], up);
+    *brackets += 2u * ((u32)((rings[b].s - rings[a].s) / BRACKET_EVERY) + 2u);
+  }
+  return steps;
+}
+
+/* A vertex of a step at ring R: `edge` metres from the step's edge; in its map position's place how far its face runs
+ * from there and `kind` (0 a step, 1 and -1 put_plain's; tunnel.wgsl tStep). */
+static void put_step(Out *o, const Ring *R, Frame F, double a, double h, V3 n, double edge, double deep, double kind) {
+  bedAcross = edge;
+  put_vertex(o, add(F.c, add(scale(F.right, a), scale(F.up, h))), n, MAT_STEP, R->s, a, h, deep, kind);
+  bedAcross = 0.0;
+}
+
+/* A plain stone face across the tube at ring R from h0 to h1 metres over its floor, facing `n`; `kind` -1: only up to the
+ * ground (tunnel.wgsl tOverTop), 1: all of it. */
+static void put_plain(Out *o, const Ring *R, double spring, double h0, double h1, V3 n, double kind) {
+  double left = R->off, right = R->off;
+  if (!crossings(R, spring, 0.02, &left, &right)) return;
+  const Frame F = frame_of(R);
+  const u32 b = o->nv;
+  way = F.along; boreOff = R->off; boreWide = R->wide > 0.05 ? R->wide : 1.0;
+  put_step(o, R, F, left, h0, n, 1.0, 2.0, kind);
+  put_step(o, R, F, right, h0, n, 1.0, 2.0, kind);
+  put_step(o, R, F, right, h1, n, 1.0, 2.0, kind);
+  put_step(o, R, F, left, h1, n, 1.0, 2.0, kind);
+  quad_facing(o, b, b + 1u, b + 2u, b + 3u, n);
+}
+
+/* A step: its riser at P, `high` up from the floor there, facing down the flight (`down`: along the way 1, else -1), its
+ * tread level from there to Q. */
+static void put_tread(Out *o, const Ring *P, const Ring *Q, double spring, double high, double down) {
+  double a[2] = { P->off, P->off }, b[2] = { Q->off, Q->off };
+  if (!crossings(P, spring, 0.02, &a[0], &a[1]) || !crossings(Q, spring, 0.02, &b[0], &b[1])) return;
+  const Frame F = frame_of(P), G = frame_of(Q);
+  const V3 n = scale(F.along, down);
+  const double deep = m_abs(Q->s - P->s), over = P->h + high - Q->h;
+  const u32 v = o->nv;
+  way = F.along; boreOff = P->off; boreWide = P->wide > 0.05 ? P->wide : 1.0;
+  put_step(o, P, F, a[0], 0.0, n, high, high, 0.0);
+  put_step(o, P, F, a[1], 0.0, n, high, high, 0.0);
+  put_step(o, P, F, a[1], high, n, 0.0, high, 0.0);
+  put_step(o, P, F, a[0], high, n, 0.0, high, 0.0);
+  quad_facing(o, v, v + 1u, v + 2u, v + 3u, n);
+  put_step(o, P, F, a[0], high, F.up, 0.0, deep, 0.0);
+  put_step(o, P, F, a[1], high, F.up, 0.0, deep, 0.0);
+  way = G.along; boreOff = Q->off; boreWide = Q->wide > 0.05 ? Q->wide : 1.0;
+  put_step(o, Q, G, b[1], over, F.up, deep, deep, 0.0);
+  put_step(o, Q, G, b[0], over, F.up, deep, deep, 0.0);
+  quad_facing(o, v + 4u, v + 5u, v + 6u, v + 7u, F.up);
+}
+
+/* The brackets of a flight's handrails `hr` metres up: a bar 2 cm square from the wall to under the rail each. */
+static void brackets(Out *o, const Ring *rings, u32 nring, double spring, double hr) {
+  const double s0 = rings[0].s, long_ = rings[nring - 1u].s - s0;
+  const u32 n = (u32)(long_ / BRACKET_EVERY) + 1u;
+  for (u32 i = 0; i <= n; i++) {
+    Ring R;
+    double left, right;
+    ring_at(&R, rings, nring, s0 + 0.1 + (long_ - 0.2) * i / n);
+    left = right = R.off;
+    if (!crossings(&R, spring, hr, &left, &right)) continue;
+    const Frame F = frame_of(&R);
+    way = F.along; boreOff = R.off; boreWide = R.wide > 0.05 ? R.wide : 1.0;
+    for (int side = -1; side <= 1; side += 2) {
+      const double wall = side > 0 ? right : left, in = wall - side * 0.105;
+      for (u32 f = 0; f < 4u; f++) {
+        const V3 nf = f == 0 ? F.up : f == 1 ? F.along : f == 2 ? scale(F.up, -1.0) : scale(F.along, -1.0);
+        const V3 t = f & 1u ? F.up : F.along;
+        const u32 b = o->nv;
+        for (u32 q = 0; q < 4u; q++) {
+          const double a = q < 2 ? wall : in, d = q == 0 || q == 3 ? -0.01 : 0.01;
+          const V3 p = add(add(F.c, scale(F.right, a)), add(scale(F.up, hr - 0.035), add(scale(nf, 0.01), scale(t, d))));
+          put_vertex(o, p, nf, MAT_FIXTURE, R.s, a, hr, R.mx, R.my);
+        }
+        quad_facing(o, b, b + 1u, b + 2u, b + 3u, nf);
+      }
+    }
+  }
+}
+
+/* The steps of a tube's flights, `up` high or as near to that as whole ones allow, and their handrails `rail` metres over
+ * their edges. `room`: for two rings more than the tube has. */
+static void stairs(Out *o, const Ring *rings, u32 nring, double spring, double up, double rail, Ring *room) {
+  u32 a = 0, b = 0;
+  while (next_flight(rings, nring, &a, &b)) {
+    const u32 n = steps_in(&rings[a], &rings[b], up);
+    if (!n) continue;
+    const int climbs = rings[b].h > rings[a].h;             /* along the way, or against it */
+    const u32 head = climbs ? b : a;
+    const double foot = climbs ? rings[a].h : rings[b].h, high = m_abs(rings[b].h - rings[a].h) / n;
+    u32 k = climbs ? a : b;
+    Ring P = rings[k], Q;
+    for (u32 i = 1; i <= n; i++) {
+      /* On to where the floor has come up to its tread. */
+      const double h = foot + i * high;
+      u32 next = climbs ? k + 1u : k - 1u;
+      while (next != head && rings[next].h < h) { k = next; next = climbs ? k + 1u : k - 1u; }
+      if (i == n) Q = rings[head];
+      else ring_lerp(&Q, &rings[k], &rings[next], (h - rings[k].h) / (rings[next].h - rings[k].h));
+      put_tread(o, &P, &Q, spring, high, climbs ? -1.0 : 1.0);
+      P = Q;
+    }
+    if (rail <= 0.0) continue;
+    u32 m = 0;
+    if (a > 0) ring_beyond(&room[m++], &rings[a], -RAIL_ON, 0.0);
+    for (u32 r = a; r <= b; r++) room[m++] = rings[r];
+    if (b + 1u < nring) ring_beyond(&room[m++], &rings[b], RAIL_ON, 0.0);
+    handrails(o, room, m, spring, rail + high);
+    brackets(o, &rings[a], b - a + 1u, spring, rail + high);
   }
 }
 
@@ -1220,8 +1404,9 @@ EXPORT u32 tunnel_mesh(u32 specOff, u32 pointsOff, u32 profileOff, u32 resOff) {
       Ring *R = &rings[nring++];
       ring_between(R, A, B, (double)j / parts);
       R->te = te; R->tn = tn;
-      /* A corner: the mean of the ways either side. */
-      if (j == 0 && i > 0) {
+      /* A corner: the mean of the ways either side; right by an end opening into another tube as that end (FACE_NEAR). */
+      if (i == 1 && j == 0 && end0 == END_JOIN && A[3] - pts[3] < FACE_NEAR) { R->te = pte; R->tn = ptn; }
+      else if (j == 0 && i > 0 && !(i + 2 == np && end1 == END_JOIN && B[3] - A[3] < FACE_NEAR)) {
         double se = pte + te, sn = ptn + tn, ls = m_sqrt(se * se + sn * sn);
         if (ls > 1e-9) { R->te = se / ls; R->tn = sn / ls; }
       }
@@ -1254,11 +1439,15 @@ EXPORT u32 tunnel_mesh(u32 specOff, u32 pointsOff, u32 profileOff, u32 resOff) {
   double fanFirst = 0;
   const u32 fanCount = fan_places(rings, nring, spec->fanStep, &fanFirst);
   const u32 lampCount = spec->lampStep > 0.5f && nring > 1 ? (u32)((rings[nring - 1].s - rings[0].s) / spec->lampStep) + 2u : 0u;
+  /* (The stairs: per step a riser and a tread; along each flight its handrails, rings beyond its ends with it.) */
+  u32 bracketCount = 0;
+  const u32 stepCount = stairs_size(rings, nring, spec->stepUp, &bracketCount), flights = stepCount && spec->stepRail > 0 ? stepCount : 0u;
   Out o;
   o.ox = spec->originX; o.oy = spec->originY; o.oz = spec->originZ;
   o.capV = nring * nr + shellLoops * nr + 2u * (2u * 2u * nr) + 2u * (4u * nr + 8u) + 2u * (nr + 1u) + 2u * 32u + 4u * (nring + 2u) +
     2u * (nr + 4u) + (contact > 0 ? nring * TRACKS_MOST * (8u + 32u) : 0) + (spec->gauge > 0 ? nring * TRACKS_MOST * 18u : 0) +
-    fanCount * 2u * (16u + 18u + 16u) + lampCount * 20u + (spec->handrail > 0 ? nring * 16u : 0) + 16u;
+    fanCount * 2u * (16u + 18u + 16u) + lampCount * 20u + (spec->handrail > 0 ? HANDRAIL_V(nring) : 0) + 16u +
+    stepCount * 8u + 2u * 8u + (flights ? HANDRAIL_V(2u * nring) + flights * HANDRAIL_V(2u) + bracketCount * 16u : 0);
   for (u32 e = 0; e < 2; e++) {
     const u32 n = cutN[e];
     if (n) o.capV += 2u * n + 26u * n + (nr + 2u * HEAD_N + 8u) * 4u + (spec->gauge > 0 ? n * TRACKS_MOST * 18u : 0) + 16u;
@@ -1266,7 +1455,8 @@ EXPORT u32 tunnel_mesh(u32 specOff, u32 pointsOff, u32 profileOff, u32 resOff) {
   o.capI = (nring > 1 ? (nring - 1) * nr * 6u : 0) + shellLoops * nr * 6u + 2u * (2u * nr * 6u) + 2u * (6u * nr + 12u) +
     2u * (nr * 3u) + 2u * 48u + (nring + 1u) * 12u + 2u * 3u * (nr + 3u) + (contact > 0 ? nring * TRACKS_MOST * (24u + 48u) : 0) +
     (spec->gauge > 0 ? nring * TRACKS_MOST * 54u : 0) +
-    fanCount * 2u * (48u + 48u + 24u) + lampCount * 30u + (spec->handrail > 0 ? nring * 48u : 0) + 16u;
+    fanCount * 2u * (48u + 48u + 24u) + lampCount * 30u + (spec->handrail > 0 ? HANDRAIL_I(nring) : 0) + 16u +
+    stepCount * 12u + 2u * 12u + (flights ? HANDRAIL_I(2u * nring) + flights * HANDRAIL_I(2u) + bracketCount * 24u : 0);
   for (u32 e = 0; e < 2; e++) {
     const u32 n = cutN[e];
     if (n) o.capI += 6u * n + 40u * n + (nr + 2u * HEAD_N + 8u) * 6u + (spec->gauge > 0 ? n * TRACKS_MOST * 54u : 0) + 16u;
@@ -1275,9 +1465,11 @@ EXPORT u32 tunnel_mesh(u32 specOff, u32 pointsOff, u32 profileOff, u32 resOff) {
   if (!vOff || !iOff) return (res->status = TUNNEL_OOM);
   o.v = (u8 *)PTR(vOff); o.idx = (u32 *)PTR(iOff); o.nv = 0; o.ni = 0;
 
-  /* The tube. */
+  /* The tube. A wall's and a vault's vertex has its own place in its map position's: metres along the wall itself, and
+   * its height above the ellipsoid (5.22c, tunnel.wgsl tFootWall: tiles as large where the bore turns or widens as
+   * elsewhere, their rows level, and those of two tubes that meet at one height). */
   for (u32 r = 0; r < nring; r++) {
-    const Ring *R = &rings[r];
+    const Ring last = r == 0 ? end_ring(&rings[0], 0, end0) : end_ring(&rings[r], 1, r + 1 == nring ? end1 : END_WALL), *R = &last;
     Frame F = frame_of(R);
     way = F.along; boreOff = R->off; boreWide = R->wide > 0.05 ? R->wide : 1.0;
     for (u32 k = 0; k < nr; k++) {
@@ -1286,6 +1478,13 @@ EXPORT u32 tunnel_mesh(u32 specOff, u32 pointsOff, u32 profileOff, u32 resOff) {
       V3 n = add(scale(F.right, q.na), scale(F.up, q.nh));
       /* The map position: right is (tn, -te) metres east and north; merc y runs south. */
       double mx = R->mx + R->tn * q.a * R->ppm, my = R->my + R->te * q.a * R->ppm;
+      if (rm[k] == MAT_WALL || rm[k] == MAT_VAULT) {
+        const V3 d = sub(p, wallAt[k]);
+        const double up = dot(d, F.up), on2 = dot(d, d) - up * up;
+        wallRun[k] = r == 0 ? R->s : wallRun[k] + m_sqrt(on2 > 0.0 ? on2 : 0.0);
+        wallAt[k] = p;
+        mx = wallRun[k]; my = R->h + q.h;
+      }
       put_vertex(&o, p, n, rm[k], R->s, q.a, q.h, mx, my);
     }
   }
@@ -1309,15 +1508,27 @@ EXPORT u32 tunnel_mesh(u32 specOff, u32 pointsOff, u32 profileOff, u32 resOff) {
   if (spec->lampStep > 0) luminaires(&o, rings, nring, spring, ceil, ceilFrom, ceilTo, spec->lampStep, spec->lampA, spec->lampH, spec->lampSize);
   if (spec->handrail > 0) handrails(&o, rings, nring, spring, spec->handrail);
   if (fanCount) fans(&o, rings, nring, spring, spec->fanStep);
+  if (stepCount) {
+    const u32 roomOff = arena_alloc((nring + 2u) * (u32)sizeof(Ring));
+    if (!roomOff) return (res->status = TUNNEL_OOM);
+    stairs(&o, rings, nring, spring, spec->stepUp, spec->stepRail, (Ring *)PTR(roomOff));
+  }
 
   for (u32 end = 0; end < 2; end++) {
     const u32 type = end == 0 ? end0 : end1;
-    const Ring *R = end == 0 ? &rings[0] : &rings[nring - 1];
+    const Ring last = end_ring(end == 0 ? &rings[0] : &rings[nring - 1], end, type), *R = &last;
     const double dir = end == 0 ? -1.0 : 1.0;   /* outwards along the way */
     Frame F = frame_of(R);
     V3 out = scale(F.along, dir);
     way = F.along; boreOff = R->off; boreWide = R->wide > 0.05 ? R->wide : 1.0;
 
+    /* Up at the ground: one riser more, what of it stands over the ground left out (tunnel.wgsl tOverTop), and the outer
+     * side of the floor, where the ground lies lower. */
+    if (type == END_WALL && (spec->flags >> (4u + end)) & 1u) {
+      put_plain(&o, R, spring, 0.0, spring, scale(out, -1.0), -1.0);
+      put_plain(&o, R, spring, -THRESHOLD, 0.0, out, 1.0);
+      continue;
+    }
     if (type == END_WALL || type == END_DARK || type == END_JOIN) {
       /* A fan from the middle, facing into the tube. Where it opens into another (5.17p) JOIN_CAP_OUT past its end,
        * in that one's room, which leaves out what of it lies there (tunnel.wgsl fsMeet): what is left closes what
@@ -1326,14 +1537,12 @@ EXPORT u32 tunnel_mesh(u32 specOff, u32 pointsOff, u32 profileOff, u32 resOff) {
        * is not drawn, the end closed. */
       u32 base = o.nv;
       double mid = R->off, mh = spring + (ch - spring) * (ch > spring ? m_sqrt(R->wide > 0.05 ? R->wide : 1.0) : 1.0);
-      V3 n = scale(out, -1.0), c0 = type == END_JOIN ? add(F.c, scale(out, JOIN_CAP_OUT)) : F.c;
+      V3 n = scale(out, -1.0);
       u32 mat = type == END_DARK ? MAT_DARK : type == END_JOIN ? MAT_CAP : MAT_WALL;
-      put_vertex(&o, add(c0, add(scale(F.right, mid), scale(F.up, mh))), n, mat, R->s, mid, mh,
-        R->mx + R->tn * mid * R->ppm, R->my + R->te * mid * R->ppm);
+      put_vertex(&o, add(F.c, add(scale(F.right, mid), scale(F.up, mh))), n, mat, R->s, mid, mh, mid, R->h + mh);
       for (u32 k = 0; k < nr; k++) {
         Placed q = placed(R, spring, ra[k], rh[k], rna[k], rnh[k]);
-        put_vertex(&o, add(c0, add(scale(F.right, q.a), scale(F.up, q.h))), n, mat, R->s, q.a, q.h,
-          R->mx + R->tn * q.a * R->ppm, R->my + R->te * q.a * R->ppm);
+        put_vertex(&o, add(F.c, add(scale(F.right, q.a), scale(F.up, q.h))), n, mat, R->s, q.a, q.h, q.a, R->h + q.h);
       }
       for (u32 k = 0; k < nr; k++) {
         if (!joinNext[k]) continue;

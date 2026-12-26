@@ -19,12 +19,22 @@
  *           5.17d took the node for a junction underground),
  *   DEAD    where the line just ends (a tunnel the data stops in).
  * Only the segments inside the tile are taken (the block also has the few
- * metres past its edge that the tile beyond has too). A stretch marked
+ * metres past its edge that the tile beyond has too: the runs there apart,
+ * for the ground alone, `beyond`). A stretch marked
  * tunnel on a layer over the ground (5.17e: base.vt's layer 1 and up) is a
  * covered way above it, not a tunnel: the covered walks along Bellinzona's
  * walls (the Murata, layer 2) are left out (5.17d built them as boxes along
  * the ground, standing out of it for 180 m). Runs on a decode thread with the
  * tile (workers/codec.js), and in the tests.
+ *
+ * With `crossings`, also what the data says of how ways pass each other
+ * (5.18p, 5.22c): two whose lines cross without a point they share are not
+ * on one level. An open road or path crossing under another is a run of its
+ * own (`implied`); a road's or path's tunnel is told what passes over it
+ * (`crossed`) and which open ways begin at its points, and how far each
+ * runs before it meets another (`meets`): a station's passage is mapped as a
+ * tunnel, its open stairs and ramps as ways of their own that run from it
+ * up to a platform or a street (passages.js).
  */
 
 import { BLOCK, ATTR, segmentArcs } from '../../formats/vector-tile.js';
@@ -35,6 +45,16 @@ const LINK_CUT_A = 1 << 22, LINK_CUT_B = 1 << 23, LINK_END_A = 1 << 24, LINK_END
 /* Metres of the open line kept beyond a portal: its approach, whose ground places the portal's floor (a road
  * turning away right at a portal leaves the straight way out over the slope beside it). */
 const APPROACH_KEEP = 30;
+/* Where that line ends it is followed on along another open one from there: the only one, or of several the one that turns
+ * least, by less than 45 degrees (5.22c: known for 2.9 m out of a motorway tunnel in Zurich up to 5.22b, the ground and the
+ * mouth beyond that were looked for straight on, and nothing of the road there met its floor). */
+const ON_COS = Math.SQRT1_2;
+/* Metres of an open way beginning at a tunnel kept (`meets`), and most of its line's pieces. */
+const WAY_KEEP = 45, WAY_PIECES = 64;
+/* Metres from a tunnel's end that just ends a railway's open track is looked for (`track`: stairs up to a platform). */
+const TRACK_NEAR = 20;
+/** Metres from where a way crosses over a tunnel its points are given at, along it to either side (`crossed`). */
+export const CROSSED_AT = [8, 11, 14, 17, 20];
 /* Metres from a portal another way's open line is taken as passing over it (`over`, 5.18n), and the stretch of it kept:
  * its segments that come that near. */
 const OVER_NEAR = 20;
@@ -45,6 +65,9 @@ const OVER_NEAR = 20;
  * either side. Cells of IMPLIED_CELL tile units the crossings are looked for in. */
 const IMPLIED_SIN = 0.5, JUNCTION_NEAR = 2, IMPLIED_MERGE = 10, IMPLIED_PAST = 4, IMPLIED_LEAST = 8;
 const IMPLIED_SIDES = [2, 6, 10, 15, 20], IMPLIED_CELL = 64;
+/* A tunnel's line turning by 170 degrees or more at a point comes back along itself there: a spur (withoutSpurs); two points
+ * of it after one another this close, metres, are one. */
+const SPUR_COS = Math.cos((170 * Math.PI) / 180), SAME_POINT = 0.01;
 
 /* An implied run is kept (impliedHolds) where the bare ground at its crossings stands IMPLIED_OVER over the line between
  * its lowest on either side past the way's clearance (sections.js clearanceFor: a main road 4 m, another 2.5 m, a path
@@ -90,16 +113,32 @@ export function impliedHolds(run, heights, clearance) {
  * @param block  the tile's block (formats/vector-tile.js)
  * @param z, x, y  the tile (Web Mercator)
  * @param kinds  the schema's kinds (schemaTables(schema).kinds): id and family per kind number
- * @param implied  whether to add the stretches where a road or path passes under another way without a tunnel in the
- *               data (5.18p, impliedOf: runs with `implied`; the tunnels' thread keeps those the ground shows)
- * @returns [{ kind, family, layer, oneway, points: Float64Array [lon, lat, …], ends: [{ type, degree, approach, bridge, grade, pin, over }, …] }]
- *          (approach: at a PORTAL, the line on beyond it, [lon, lat, …] from the portal out, APPROACH_KEEP metres
- *          at most, as far as the block has it; else null. bridge: whether that line goes on as a bridge. pin: where that line's road is pinned to the tunnel's
- *          floor (vector/portals.js): { x, y } the portal in the block's units, its `line`, `s` the distance along
- *          it there (segmentArcs'), `dir` +1 where the line runs on out of the portal with s growing, -1 falling;
- *          else null. over: at a PORTAL, the other ways that may pass over it (5.18n, overOf), else null)
+ * @param crossings  whether to look at how its ways cross and meet: to add the stretches where a road or path passes under
+ *               another way without a tunnel in the data (5.18p, impliedOf: runs with `implied`; the tunnels' thread keeps
+ *               those the ground shows), and to give a road's or path's tunnel `crossed` and `meets` (5.22c)
+ * @param beyond  a list that gets the runs with a portal in the strip past the tile's edge, which are the next tile's own
+ *               (5.22c): for this tile's ground, whose roads run on into that strip (vector/portals.js: by a motorway's
+ *               mouth 3 m past an edge in St. Gallen it stood 5.8 m over the next tile's)
+ * @returns [{ kind, family, layer, oneway, town, points: Float64Array [lon, lat, …],
+ *             ends: [{ type, degree, approach, bridge, grade, pin, over }, …], meets, crossed }]
+ *          (town: the share of it under a built-up place, as the tile has it (ATTR.town), all of it where an open railway
+ *          passes over it: a station's, 5.22c.
+ *          approach: at a PORTAL, the line on beyond it, [lon, lat, …] from the portal out, APPROACH_KEEP metres
+ *          at most, as far as the block has it; else null. bridge: whether that line goes on as a bridge. pin: where
+ *          that line's road is pinned to the tunnel's floor (vector/portals.js): { x, y } the portal in the block's
+ *          units, its `line`, `s` the distance along it there (segmentArcs'), `dir` +1 where the line runs on out of the
+ *          portal with s growing, -1 falling, `legs` the lines the approach runs along: [{ line, s, dir, from (metres out
+ *          it starts) }], that one first (5.22c); else null. over: at a PORTAL, the other ways that may pass over it
+ *          (5.18n, overOf), else null.
+ *          meets: the open ways that begin at one of its points: [{ at (the point's number), points: Float64Array
+ *          [lon, lat, …] (from it out, itself not among them), kinds: [{ id, to (metres out) }], stop }], each on through
+ *          points where only one way goes on, WAY_KEEP metres at most, to its `stop`: 'junction', 'end', 'tunnel',
+ *          'bridge', the tile's 'edge', or 'far'. crossed: the open ways that pass over it: [{ lon, lat, kind (its id), family, reach (metres along the
+ *          tunnel, either side, its level width takes), along: Float64Array [lon, lat, …] (that way's points CROSSED_AT
+ *          metres from there, back along it, then on along it; its line's end past that) }]. And at its DEAD ends `track`:
+ *          metres to the nearest open railway track, Infinity where none is within TRACK_NEAR)
  */
-export function tunnelRuns(block, z, x, y, kinds, { implied = false } = {}) {
+export function tunnelRuns(block, z, x, y, kinds, { crossings = false, beyond = null } = {}) {
   if (!block) return [];
   const u32 = new Uint32Array(block.buffer, block.byteOffset, block.byteLength >>> 2);
   const f32 = new Float32Array(block.buffer, block.byteOffset, block.byteLength >>> 2);
@@ -192,20 +231,38 @@ export function tunnelRuns(block, z, x, y, kinds, { implied = false } = {}) {
     tunnelEnds.set(a, (tunnelEnds.get(a) ?? 0) + 1);
     tunnelEnds.set(b, (tunnelEnds.get(b) ?? 0) + 1);
   }
-  if (!tunnelEnds.size && !implied) return [];
-  // A line's segments from segment k on (step 1) or back (step -1) while open, from the point (px, py): its points
-  // [lon, lat, …], APPROACH_KEEP metres at most.
-  const walk = (lineFirst, lineEnd, k, step, px, py) => {
-    const out = [];
-    let len = 0;
-    while (k >= lineFirst && k < lineEnd && !tunnel(k) && len < APPROACH_KEEP) {
-      const o = segs + k * 8, qx = step > 0 ? f32[o + 2] : f32[o], qy = step > 0 ? f32[o + 3] : f32[o + 1];
+  if (!tunnelEnds.size && !crossings) return [];
+  // The open way out of a portal at (px, py), from segment `seg` of a line on (step 1) or back (step -1), and on where that
+  // line ends (ON_COS): the end's `approach` ([lon, lat, …], APPROACH_KEEP metres at most), whether it goes on as a bridge,
+  // its grade and its pin.
+  const wayOut = ({ seg, step, first, end }, px, py) => {
+    const approach = [], legs = [], pin = pinOf(seg, step, px, py), start = seg;
+    let len = 0, dx = 0, dy = 0;
+    for (let i = 0; i < WAY_PIECES && len < APPROACH_KEEP; i++) {
+      if (seg < first || seg >= end) {
+        if (tunnelEnds.has(at(segs + (seg - step) * 8 + (step > 0 ? 2 : 0)))) break;
+        const on = openEndsAt(at(segs + (seg - step) * 8 + (step > 0 ? 2 : 0))).filter((v) => v.seg !== seg - step).map((v) => {
+          const o = segs + v.seg * 8, ux = (f32[o + 2] - f32[o]) * v.step, uy = (f32[o + 3] - f32[o + 1]) * v.step;
+          return { ...v, cos: (ux * dx + uy * dy) / (Math.hypot(ux, uy) * Math.hypot(dx, dy) || 1) };
+        }).sort((a, b) => b.cos - a.cos);
+        if (!on.length || (on.length > 1 && on[0].cos < ON_COS)) break;
+        ({ seg, step, first, end } = on[0]);
+      }
+      if (tunnel(seg)) break;
+      if (!legs.length || legs.at(-1).line !== (u32[segs + seg * 8 + 7] & 0xffff)) {
+        const { line, s, dir } = pinOf(seg, step, px, py);
+        legs.push({ line, s, dir, from: len });
+      }
+      const o = segs + seg * 8, qx = step > 0 ? f32[o + 2] : f32[o], qy = step > 0 ? f32[o + 3] : f32[o + 1];
+      if (qx !== px || qy !== py) { dx = qx - px; dy = qy - py; }
       len += Math.hypot(qx - px, qy - py) * metresPerUnit;
-      out.push(lonOf(qx), latOf(qy));
+      approach.push(lonOf(qx), latOf(qy));
       px = qx; py = qy;
-      k += step;
+      seg += step;
     }
-    return out.length ? Float64Array.from(out) : null;
+    // (`bridge` on the end, not on the line: a typed array's own properties do not cross to the render thread, and 5.17s's
+    // never did. Only where it goes on as one is a deck over its first metres its own.)
+    return { approach: approach.length ? Float64Array.from(approach) : null, bridge: approach.length > 0 && onBridge(start), grade: gradeOf(start), pin: { ...pin, legs } };
   };
   // The steepest a segment's way climbs (its kind's `grade`).
   const gradeOf = (k) => kinds[ATTR.kind(u32[segs + k * 8 + 6])]?.grade ?? 0;
@@ -228,23 +285,76 @@ export function tunnelRuns(block, z, x, y, kinds, { implied = false } = {}) {
     }
     return openEnds.get(key) ?? [];
   };
+  // An open way from the point it begins at (one of openEndsAt), as `meets` has it.
+  const openWay = ({ seg, step, first, end }) => {
+    const points = [], along = [];
+    let len = 0, stop = 'far';
+    for (let i = 0; i < WAY_PIECES && len < WAY_KEEP; i++) {
+      if (onBridge(seg)) { stop = 'bridge'; break; }
+      const o = segs + seg * 8, q = step > 0 ? o + 2 : o, id = kinds[ATTR.kind(u32[o + 6])]?.id ?? 'unknown';
+      len += Math.hypot(f32[o + 2] - f32[o], f32[o + 3] - f32[o + 1]) * metresPerUnit;
+      points.push(lonOf(f32[q]), latOf(f32[q + 1]));
+      if (along.at(-1)?.id === id) along.at(-1).to = len; else along.push({ id, to: len });
+      const on = openEndsAt(at(q)).filter((v) => v.seg !== seg);
+      if (tunnelEnds.has(at(q))) { stop = 'tunnel'; break; }
+      if (on.length !== 1) { stop = on.length ? 'junction' : u32[o + 7] & (step > 0 ? LINK_CUT_B : LINK_CUT_A) ? 'edge' : 'end'; break; }
+      ({ seg, step, first, end } = on[0]);
+    }
+    return points.length ? { points: Float64Array.from(points), kinds: along, stop } : null;
+  };
+  // Those that begin at the points of the tunnel of segments s to e - 1.
+  const meetsOf = (s, e) => {
+    const out = [];
+    for (let i = 0; i <= e - s; i++) {
+      for (const c of openEndsAt(at(i ? segs + (s + i - 1) * 8 + 2 : segs + s * 8))) {
+        const way = openWay(c);
+        if (way) out.push({ at: i, ...way });
+      }
+    }
+    return out;
+  };
+  // Metres from a point to the nearest open railway track within TRACK_NEAR (Infinity: none).
+  let tracks = null;
+  const trackNear = (px, py) => {
+    if (!tracks) {
+      tracks = [];
+      for (let k = 0, count = u32[BLOCK.segmentCount]; k < count; k++) if (!tunnel(k) && kinds[ATTR.kind(u32[segs + k * 8 + 6])]?.family === 2) tracks.push(segs + k * 8);
+    }
+    let best = TRACK_NEAR / metresPerUnit;
+    for (const o of tracks) {
+      if (Math.min(f32[o], f32[o + 2]) > px + best || Math.max(f32[o], f32[o + 2]) < px - best ||
+          Math.min(f32[o + 1], f32[o + 3]) > py + best || Math.max(f32[o + 1], f32[o + 3]) < py - best) continue;
+      best = Math.min(best, gap(o, px, py));
+    }
+    return best < TRACK_NEAR / metresPerUnit ? best * metresPerUnit : Infinity;
+  };
+  // The share of segments s to e - 1 the tile has in a built-up place.
+  const townOf = (s, e) => {
+    let built = 0, all = 0;
+    for (let k = s; k < e; k++) {
+      const o = segs + k * 8, len = Math.hypot(f32[o + 2] - f32[o], f32[o + 3] - f32[o + 1]);
+      all += len;
+      if (ATTR.town(u32[o + 6])) built += len;
+    }
+    return all > 0 ? built / all : 0;
+  };
   const runs = [];
+  // (The roads' and paths' tunnels by their segments, for what crosses them.)
+  const bySegment = new Map();
   for (let l = 0, count = u32[BLOCK.lineCount]; l < count; l++) {
     const first = u32[lines + l * 4], end = first + u32[lines + l * 4 + 1];
     for (let s = first; s < end;) {
-      if (!tunnel(s) || !inside(s)) { s++; continue; }
+      const own = inside(s);
+      if (!tunnel(s) || !(own || beyond)) { s++; continue; }
       let e = s + 1;
-      while (e < end && tunnel(e) && inside(e)) e++;
+      while (e < end && tunnel(e) && inside(e) === own) e++;
       // s .. e - 1: the run.
       const a = segs + s * 8, b = segs + (e - 1) * 8;
       const attr = u32[a + 6], kind = kinds[ATTR.kind(attr)];
       const endOf = (k, side) => {
         const link = u32[segs + k * 8 + 7];
         const nb = side ? e : s - 1;            // the segment beyond this end along the line
-        if (nb >= first && nb < end) {
-          if (!inside(nb)) return { type: END.CUT, degree: 0 };
-          if (!tunnel(nb)) return { type: END.PORTAL, degree: 0 };
-        }
+        if (nb >= first && nb < end) return { type: tunnel(nb) ? END.CUT : END.PORTAL, degree: 0 };
         if (link & (side ? LINK_CUT_B : LINK_CUT_A)) return { type: END.CUT, degree: 0 };
         if (link & (side ? LINK_END_B : LINK_END_A)) {
           const degree = (link >>> (side ? 19 : 16)) & 7;
@@ -270,12 +380,7 @@ export function tunnelRuns(block, z, x, y, kinds, { implied = false } = {}) {
         const nb = side ? e : s - 1;
         if (nb >= first && nb < end) {
           if (tunnel(nb)) return;
-          d.approach = walk(first, end, nb, side ? 1 : -1, px, py);
-          // (Whether it goes on as a bridge: only then is a deck over its first metres its own, 5.17s. On the end, not on
-          // the line: a typed array's own properties do not cross to the render thread, and 5.17s's never did.)
-          d.bridge = Boolean(d.approach) && onBridge(nb);
-          d.grade = gradeOf(nb);
-          d.pin = pinOf(nb, side ? 1 : -1, px, py);
+          Object.assign(d, wayOut({ seg: nb, step: side ? 1 : -1, first, end }, px, py));
           d.over = overOf(px, py, l, l);
           return;
         }
@@ -287,13 +392,11 @@ export function tunnelRuns(block, z, x, y, kinds, { implied = false } = {}) {
           if (cos > straightest) { straightest = cos; best = c; }
         }
         if (!best) return;
-        d.approach = walk(best.first, best.end, best.seg, best.step, px, py);
-        d.bridge = Boolean(d.approach) && onBridge(best.seg);
-        d.grade = gradeOf(best.seg);
-        d.pin = pinOf(best.seg, best.step, px, py);
+        Object.assign(d, wayOut(best, px, py));
         d.over = overOf(px, py, l, d.pin.line);
       };
       const ends = [endOf(s, 0), endOf(e - 1, 1)];
+      if (!own && !ends.some((d) => d.type === END.PORTAL)) { s = e; continue; }
       ends.forEach((d, side) => {
         d.approach = null;
         d.bridge = false;
@@ -302,11 +405,24 @@ export function tunnelRuns(block, z, x, y, kinds, { implied = false } = {}) {
         d.over = null;
         if (d.type === END.PORTAL) approachOf(side, d);
       });
-      runs.push({ kind: kind?.id ?? 'unknown', family: kind?.family ?? 'road', layer: ATTR.layer(attr), oneway: ATTR.oneway(attr) !== 0, points, ends });
+      const meets = own && crossings && kind?.family === 1 ? meetsOf(s, e) : null, line = withoutSpurs(points, meets);
+      if (!line) { s = e; continue; }
+      const run = { kind: kind?.id ?? 'unknown', family: kind?.family ?? 'road', layer: ATTR.layer(attr), oneway: ATTR.oneway(attr) !== 0, town: townOf(s, e),
+        points: line, ends };
+      if (meets) {
+        run.meets = meets;
+        run.crossed = [];
+        for (let k = s; k < e; k++) bySegment.set(k, run);
+        ends.forEach((d, side) => { if (d.type === END.DEAD) d.track = side ? trackNear(f32[b + 2], f32[b + 3]) : trackNear(f32[a], f32[a + 1]); });
+      }
+      (own ? runs : beyond).push(run);
       s = e;
     }
   }
-  if (implied) runs.push(...impliedOf());
+  if (crossings) {
+    impliedOf();
+    for (const run of runs) if (run.crossed?.some((c) => c.family === 2)) run.town = 1;
+  }
   return runs;
 
   /* Where a road or path passes under another way that the data does not tunnel it under (5.18p, his words: "there are
@@ -320,20 +436,23 @@ export function tunnelRuns(block, z, x, y, kinds, { implied = false } = {}) {
    * tunnels' thread keeps it only where the bare ground stands over it as a road's clearance and a structure would (the
    * elevation model kept the bridge as ground there, as by Bellinzona: 6.0 m over the road for 18 m; where it left the
    * bridge out, the way runs in the open under the deck), as a hydrologist breaches an embankment where a stream
-   * crosses a road. Crossings in the tile's own square only (the tile beyond has the rest). */
+   * crosses a road. Crossings in the tile's own square only (the tile beyond has the rest: those in the strip past the
+   * edge go to `beyond`). What crosses a road's or path's tunnel so, but for bridges, goes to its run (`crossed`, 5.22c). */
   function impliedOf() {
     arcs ??= segmentArcs(block);
     const mpu = f32[BLOCK.metresPerUnit], count = u32[BLOCK.segmentCount];
     const lenOf = (k) => Math.hypot(f32[segs + k * 8 + 2] - f32[segs + k * 8], f32[segs + k * 8 + 3] - f32[segs + k * 8 + 1]) * mpu;
     const lineOf = (k) => u32[segs + k * 8 + 7] & 0xffff;
     const kindOf = (k) => kinds[ATTR.kind(u32[segs + k * 8 + 6])];
-    // Each segment's part (LOWER: a way that may pass under, open, a road's or path's shaped into the ground; UPPER: one
-    // that may pass over, not a tunnel, a road's or railway's, shaped into the ground or a bridge), and the cells.
-    const LOWER = 1, UPPER = 2, part = new Uint8Array(count), cellKey = (cx, cy) => (cx + 1024) * 4096 + cy + 1024;
+    // Each segment's part (LOWER: a way that may pass under, open, a road's or path's shaped into the ground; TUNNELLED:
+    // one that does, a road's or path's tunnel; UPPER: one that may pass over, not a tunnel, a road's or railway's,
+    // shaped into the ground or a bridge), and the cells.
+    const LOWER = 1, UPPER = 2, TUNNELLED = 4, part = new Uint8Array(count), cellKey = (cx, cy) => (cx + 1024) * 4096 + cy + 1024;
     const cells = new Map();
     for (let k = 0; k < count; k++) {
       const a = u32[segs + k * 8 + 6], kd = kindOf(k);
       if (!kd) continue;
+      if (bySegment.has(k)) part[k] |= TUNNELLED;
       if (!tunnel(k) && !onBridge(k) && kd.shape && kd.family === 1) part[k] |= LOWER;
       if (ATTR.brunnel(a) !== TUNNEL && (kd.family === 1 || kd.family === 2) && (kd.shape || ATTR.brunnel(a) === BRIDGE)) part[k] |= UPPER;
       if (!part[k]) continue;
@@ -361,11 +480,30 @@ export function tunnelRuns(block, z, x, y, kinds, { implied = false } = {}) {
       }
       return false;
     };
-    // The crossings, by the line passing under (each pair looked at in the cell its crossing lies in only).
-    const found = new Map();
+    // The points of segment b's line CROSSED_AT metres from (px, py) on it, back and on.
+    const besideOf = (b, px, py) => {
+      const l = lineOf(b), first = u32[lines + l * 4], end = first + u32[lines + l * 4 + 1], out = [];
+      for (const step of [-1, 1]) {
+        let k = b, x0 = px, y0 = py, len = 0;
+        for (const d of CROSSED_AT) {
+          for (; k >= first && k < end; k += step) {
+            const q = segs + k * 8 + (step > 0 ? 2 : 0), l1 = Math.hypot(f32[q] - x0, f32[q + 1] - y0) * metresPerUnit;
+            if (len + l1 >= d) break;
+            len += l1; x0 = f32[q]; y0 = f32[q + 1];
+          }
+          if (k < first || k >= end) { out.push(lonOf(x0), latOf(y0)); continue; }
+          const q = segs + k * 8 + (step > 0 ? 2 : 0), f = (d - len) / (Math.hypot(f32[q] - x0, f32[q + 1] - y0) * metresPerUnit);
+          out.push(lonOf(x0 + (f32[q] - x0) * f), latOf(y0 + (f32[q + 1] - y0) * f));
+        }
+      }
+      return Float64Array.from(out);
+    };
+    // The crossings, by the line passing under (each pair looked at in the cell its crossing lies in only), and those past
+    // the tile's edge.
+    const found = new Map(), past = new Map();
     for (const [key, list] of cells) {
       for (const a of list) {
-        if (!lower(a)) continue;
+        if (!(part[a] & (LOWER | TUNNELLED))) continue;
         const oa = segs + a * 8, la = lineOf(a), ax = f32[oa], ay = f32[oa + 1], dx = f32[oa + 2] - ax, dy = f32[oa + 3] - ay;
         for (const b of list) {
           if (a === b || !(part[b] & UPPER) || lineOf(b) === la) continue;
@@ -373,34 +511,38 @@ export function tunnelRuns(block, z, x, y, kinds, { implied = false } = {}) {
           if (!(Math.abs(den) >= IMPLIED_SIN * Math.hypot(dx, dy) * Math.hypot(ex, ey))) continue;
           const t = ((f32[ob] - ax) * ey - (f32[ob + 1] - ay) * ex) / den, u = ((f32[ob] - ax) * dy - (f32[ob + 1] - ay) * dx) / den;
           if (!(t > 0.001 && t < 0.999 && u > 0.001 && u < 0.999)) continue;
-          const px = ax + dx * t, py = ay + dy * t;
-          if (px < 0 || px > E || py < 0 || py > E || cellKey(Math.floor(px / IMPLIED_CELL), Math.floor(py / IMPLIED_CELL)) !== key) continue;
+          const px = ax + dx * t, py = ay + dy * t, place = px < 0 || px > E || py < 0 || py > E ? past : found;
+          if ((place === past && !beyond) || cellKey(Math.floor(px / IMPLIED_CELL), Math.floor(py / IMPLIED_CELL)) !== key) continue;
           const sin = Math.abs(den) / (Math.hypot(dx, dy) * Math.hypot(ex, ey));
           if (ATTR.layer(u32[ob + 6]) < ATTR.layer(u32[oa + 6]) || shared(la, lineOf(b), px, py)) continue;
-          const kb = kindOf(b);
-          let list2 = found.get(la);
-          if (!list2) found.set(la, (list2 = []));
-          list2.push({ s: arcs[a] + lenOf(a) * t, reach: (kb.width / 2 + kb.bench) / sin, seg: a, lon: lonOf(px), lat: latOf(py) });
+          const kb = kindOf(b), reach = (kb.width / 2 + kb.bench) / sin, under = bySegment.get(a);
+          if (under) {
+            if (!onBridge(b)) under.crossed.push({ lon: lonOf(px), lat: latOf(py), kind: kb.id, family: kb.family, reach, along: besideOf(b, px, py) });
+            continue;
+          }
+          let list2 = place.get(la);
+          if (!list2) place.set(la, (list2 = []));
+          list2.push({ s: arcs[a] + lenOf(a) * t, reach, seg: a, lon: lonOf(px), lat: latOf(py), rail: kb.family === 2 });
         }
       }
     }
-    const out = [];
-    for (const [la, crossings] of found) {
-      crossings.sort((p, q) => p.s - q.s);
-      const first = u32[lines + la * 4], end = first + u32[lines + la * 4 + 1];
-      for (let i = 0; i < crossings.length;) {
-        let j = i, lo = crossings[i].s - crossings[i].reach, hi = crossings[i].s + crossings[i].reach;
-        while (j + 1 < crossings.length && crossings[j + 1].s - crossings[j + 1].reach - hi <= IMPLIED_MERGE) {
-          j++;
-          lo = Math.min(lo, crossings[j].s - crossings[j].reach);
-          hi = Math.max(hi, crossings[j].s + crossings[j].reach);
+    for (const [places, out] of [[found, runs], [past, beyond]]) {
+      for (const [la, crossings] of places) {
+        crossings.sort((p, q) => p.s - q.s);
+        const first = u32[lines + la * 4], end = first + u32[lines + la * 4 + 1];
+        for (let i = 0; i < crossings.length;) {
+          let j = i, lo = crossings[i].s - crossings[i].reach, hi = crossings[i].s + crossings[i].reach;
+          while (j + 1 < crossings.length && crossings[j + 1].s - crossings[j + 1].reach - hi <= IMPLIED_MERGE) {
+            j++;
+            lo = Math.min(lo, crossings[j].s - crossings[j].reach);
+            hi = Math.max(hi, crossings[j].s + crossings[j].reach);
+          }
+          const run = impliedRun(la, first, end, crossings.slice(i, j + 1), lo, hi);
+          if (run) out.push(run);
+          i = j + 1;
         }
-        const run = impliedRun(la, first, end, crossings.slice(i, j + 1), lo, hi);
-        if (run) out.push(run);
-        i = j + 1;
       }
     }
-    return out;
 
     /* The implied run of line la (its segments first..end) over crossings whose level widths reach from lo to hi along it. */
     function impliedRun(la, first, end, crossings, lo, hi) {
@@ -451,10 +593,38 @@ export function tunnelRuns(block, z, x, y, kinds, { implied = false } = {}) {
           probe.push(lonOf(u[0]), latOf(u[1]), s);
         }
       }
-      const attr = u32[segs + crossings[0].seg * 8 + 6], kind = kinds[ATTR.kind(attr)];
-      return { kind: kind?.id ?? 'unknown', family: kind?.family ?? 1, layer: ATTR.layer(attr), oneway: ATTR.oneway(attr) !== 0,
-        points: Float64Array.from(pts), ends: [endAt(sA, a, -1), endAt(sB, b, 1)],
+      const attr = u32[segs + crossings[0].seg * 8 + 6], kind = kinds[ATTR.kind(attr)], points = withoutSpurs(Float64Array.from(pts));
+      return points && { kind: kind?.id ?? 'unknown', family: kind?.family ?? 1, layer: ATTR.layer(attr), oneway: ATTR.oneway(attr) !== 0,
+        town: crossings.some((c) => c.rail) ? 1 : townOf(crossings[0].seg, crossings[crossings.length - 1].seg + 1),
+        points, ends: [endAt(sA, a, -1), endAt(sB, b, 1)],
         implied: { probe: Float64Array.from(probe), crossings: crossings.length, lo, hi } };
     }
   }
+}
+
+/* A tunnel's points ([lon, lat, …]) without its line's spurs (5.22c): where it runs on past a node and back along itself
+ * (an arm of a roundabout under the ground in Bern: 3.6 m past the ring), the point it turns at is left out: no tube folds
+ * back on itself. Not where another way begins there: `meets` (tunnelRuns'), whose points' numbers are kept in step. Null
+ * where nothing is left of it: it only ran out and back. */
+function withoutSpurs(points, meets = null) {
+  const kept = [], out = [], one = new Map(), mLon = 111320 * Math.cos((points[1] * Math.PI) / 180), mLat = 111132;
+  // The way from the k-th last of the points kept to the one after it, metres.
+  const way = (k) => { const a = out.length - 2 * k; return [(out[a + 2] - out[a]) * mLon, (out[a + 3] - out[a + 1]) * mLat]; };
+  const turnsBack = () => {
+    if (kept.length < 3) return false;
+    const [ax, ay] = way(3), [bx, by] = way(2);
+    return ax * bx + ay * by < SPUR_COS * Math.hypot(ax, ay) * Math.hypot(bx, by) && !meets?.some((m) => m.at === kept[kept.length - 2]);
+  };
+  const standsStill = () => kept.length > 1 && Math.hypot(...way(2)) < SAME_POINT;
+  for (let i = 0; 2 * i < points.length; i++) {
+    out.push(points[2 * i], points[2 * i + 1]);
+    kept.push(i);
+    for (;;) {
+      if (standsStill()) { out.splice(-2); one.set(kept.pop(), kept.at(-1)); }
+      else if (turnsBack()) { out.splice(-4, 2); kept.splice(-2, 1); }
+      else break;
+    }
+  }
+  for (const m of meets ?? []) { while (one.has(m.at)) m.at = one.get(m.at); m.at = kept.indexOf(m.at); }
+  return kept.length < 2 ? null : 2 * kept.length < points.length ? Float64Array.from(out) : points;
 }

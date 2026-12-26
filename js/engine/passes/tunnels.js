@@ -4,7 +4,8 @@
  * metres from its own earth-centred origin; per mesh a 256-byte slot at its
  * own dynamic offset says where that origin is from the camera, where it is
  * on the imagery grid (for the roads painted on the floor), where its
- * portals and lamps are and what it is made of (shaders/tunnel.wgsl). One
+ * portals and lamps are, what daylight comes in out of the tubes joined to
+ * it and what it is made of (shaders/tunnel.wgsl). One
  * indexed draw a mesh, back faces culled: the triangles face inwards, so
  * from outside nothing but the inside shows through the opened terrain
  * (terrain.wgsl fsCut, fsPortal) and the collar round it. Meshes outside the
@@ -24,7 +25,9 @@
  * buffer of CLIP_SLOTS grids) is drawn
  * by fsClip, which leaves out what of it stands over the ground (fsMeet does
  * too), and its lining's end round each mouth after the meshes (5.18v,
- * clips.js ringMesh: small meshes of their own, with their tube's slot). The
+ * clips.js ringMesh: small meshes of their own, with their tube's slot; by
+ * fsRing where another's bore reaches into that tube, 5.22c: none of it stands
+ * across the mouth beside it). The
  * rest bind an empty slot and are drawn by fs, which discards nothing (a
  * discard in a pipeline costs all its pixels their early depth test).
  */
@@ -35,16 +38,17 @@ import { TopK } from '../topk.js';
 import { EYE } from '../tunnels/view.js';
 import { nearestFirst, cutsReach, boreShows, CUT_FLOATS, CUT_MOST, CUT_SLOT_BYTES } from '../tunnels/cuts.js';
 import { mouthRows, CLIP_SLOT_FLOATS, MOUTH_AT } from '../tunnels/clips.js';
+import { packDaylight } from '../tunnels/daylight.js';
 import { Slots, CutSlots } from './slots.js';
 
 const MAX_TUBES = 256;
 const SLOT_STRIDE = 256;
 const SLOT_FLOATS = SLOT_STRIDE / 4;
-const SLOT_BYTES = 208;
+const SLOT_BYTES = 256;
 /* Portals' grids of the ground kept on the GPU at once (two a mesh drawn near enough to have them), and the slot
- * fields' first floats (tunnel.wgsl Tube clipA, clipB; kerbs; fades; whole). */
+ * fields' first floats (tunnel.wgsl Tube clipA, clipB; kerbs; fades; whole; joints; long). */
 const CLIP_SLOTS = 160;
-const CLIP_AT = 28, KERBS_AT = 44, FADES_AT = 48, WHOLE_AT = 50;
+const CLIP_AT = 28, KERBS_AT = 44, FADES_AT = 48, WHOLE_AT = 50, JOINTS_AT = 52, LONG_AT = 60;
 /* Slots for the meshes another bore reaches into (5.17m), in one uniform buffer made once; slot 0 is empty, for all
  * the others. A mesh's pieces are put nearest the camera first again once it has moved MEET_RESORT metres (where
  * more than CUT_MOST reach into it). */
@@ -87,23 +91,25 @@ export class TunnelsPass {
       primitive: { topology: 'triangle-list', cullMode: 'back', frontFace: 'ccw' },
       depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: true, depthCompare: 'greater' },
     });
-    const [pipeline, clipPipeline, meetPipeline] = await Promise.all([
+    const [pipeline, clipPipeline, meetPipeline, ringPipeline] = await Promise.all([
       device.createRenderPipelineAsync(describe('tunnels', 'fs')),
       device.createRenderPipelineAsync(describe('tunnels-clip', 'fsClip')),
       device.createRenderPipelineAsync(describe('tunnels-meet', 'fsMeet')),
+      device.createRenderPipelineAsync(describe('tunnels-ring', 'fsRing')),
     ]);
     // Diagnostics → Show tunnel joins (5.18e): fsMeet drawing what it leaves out, made the first time it is asked for.
     const showDescriptor = describe('tunnels-meet-show', 'fsMeet');
     showDescriptor.fragment.constants = { MEET_SHOW: 1 };
-    return new TunnelsPass(device, { pipeline, clipPipeline, meetPipeline, showDescriptor, slotLayout, timer, tunnels, view, imagery, vector, frame });
+    return new TunnelsPass(device, { pipeline, clipPipeline, meetPipeline, ringPipeline, showDescriptor, slotLayout, timer, tunnels, view, imagery, vector, frame });
   }
 
-  constructor(device, { pipeline, clipPipeline, meetPipeline, showDescriptor, slotLayout, timer, tunnels, view, imagery, vector, frame }) {
+  constructor(device, { pipeline, clipPipeline, meetPipeline, ringPipeline, showDescriptor, slotLayout, timer, tunnels, view, imagery, vector, frame }) {
     this.device = device;
     this.pipeline = pipeline;
     this.clipPipeline = clipPipeline;
     this.meetPipeline = meetPipeline;
     this.cutPipeline = meetPipeline;  // the one drawing the meshes others reach into: it, or showPipeline
+    this.ringPipeline = ringPipeline;
     this.showDescriptor = showDescriptor;
     this.showPipeline = null;
     this.showWanted = false;
@@ -212,11 +218,13 @@ export class TunnelsPass {
       // railway's walkways where they start further in (railKerbs).
       let clipped = false;
       d.set(m.whole, o + WHOLE_AT);
+      packDaylight(m, w, o + JOINTS_AT);
+      d[o + LONG_AT] = m.tube.length;
       for (let e = 0; e < 2; e++) {
         const g = m.tube?.clips?.[e], slot = g ? this.#clipSlot(m, e, g) : -1, a = o + CLIP_AT + 4 * e, b = o + CLIP_AT + 8 + 4 * e;
         if (slot < 0) { d.fill(0, a, a + 4); d.fill(0, b, b + 4); continue; }
         d[a] = g.d0; d[a + 1] = g.step; d[a + 2] = g.c0; d[a + 3] = g.cStep;
-        d[b] = g.rows; d[b + 1] = g.cols; d[b + 2] = slot * CLIP_SLOT_FLOATS; d[b + 3] = g.front ? (g.front.bare ? 3 : 2) : g.kerbs ? 4 : 1;
+        d[b] = g.rows; d[b + 1] = g.cols; d[b + 2] = slot * CLIP_SLOT_FLOATS; d[b + 3] = g.top ? 5 : g.front ? (g.front.bare ? 3 : 2) : g.kerbs ? 4 : 1;
         const kerbs = g.front?.kerbs ?? g.kerbs;
         if (kerbs) d.set(kerbs, o + KERBS_AT + 2 * e);
         if (g.front) d[o + FADES_AT + e] = g.front.fade;
@@ -293,20 +301,23 @@ export class TunnelsPass {
         pass.drawIndexed(m.indexCount);
       }
     }
-    // Their linings' ends round their mouths (5.18v, view.js #ring: with their tube's slot; fs, nothing left out).
-    let ringsSet = false;
-    for (let i = 0; i < this.draws.length; i++) {
-      const rings = this.draws[i].tube?.rings;
-      if (!rings) continue;
-      for (const r of rings) {
-        if (!r) continue;
-        if (!ringsSet) { pass.setPipeline(this.pipeline); ringsSet = true; }
-        offsets[0] = i * SLOT_STRIDE;
-        offsets[1] = 0;
-        pass.setBindGroup(1, this.slots, offsets);
-        pass.setVertexBuffer(0, r.vbuf);
-        pass.setIndexBuffer(r.ibuf, 'uint32');
-        pass.drawIndexed(r.indexCount);
+    // Their linings' ends round their mouths (5.18v, view.js #ring: with their tube's slot): whole (fs), then those of tubes
+    // others reach into (fsRing, 5.22c).
+    for (const meets of [false, true]) {
+      let set = false;
+      for (let i = 0; i < this.draws.length; i++) {
+        const rings = (this.meetSlot[i] !== 0) === meets ? this.draws[i].tube?.rings : null;
+        if (!rings) continue;
+        for (const r of rings) {
+          if (!r) continue;
+          if (!set) { pass.setPipeline(meets ? this.ringPipeline : this.pipeline); set = true; }
+          offsets[0] = i * SLOT_STRIDE;
+          offsets[1] = this.meetSlot[i] * CUT_SLOT_BYTES;
+          pass.setBindGroup(1, this.slots, offsets);
+          pass.setVertexBuffer(0, r.vbuf);
+          pass.setIndexBuffer(r.ibuf, 'uint32');
+          pass.drawIndexed(r.indexCount);
+        }
       }
     }
     pass.end();

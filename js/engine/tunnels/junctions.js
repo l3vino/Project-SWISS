@@ -140,6 +140,47 @@ export function networkFloors(tubes, links) {
   return out;
 }
 
+/**
+ * The heights where walking ways meet end to end, none of them going on through (5.22c): level with the lowest place those
+ * joined so lead to, the others climbing from there to theirs, as stairs out of a passage do; higher only where a climb would
+ * be steeper than its tube's limit. (Not spread evenly as a road's: under what a passage passes under, the lower floor is the
+ * one with room over it.)
+ * @param tubes  networkFloors', a `fixed` height also where one opens into the side of another; `limit` finite
+ * @param links  networkFloors', of two ends each
+ * @returns networkFloors', of the tubes joined so to one another alone
+ */
+export function levelFloors(tubes, links) {
+  const byKey = new Map(tubes.map((t) => [t.key, t])), place = unionFind(), net = unionFind(), linked = new Set();
+  const endAt = (key, s) => `${key}|${s > byKey.get(key).length / 2 ? 1 : 0}`;
+  for (const { from, at, to, s } of links) {
+    if (!byKey.has(from) || !byKey.has(to)) continue;
+    place.join(endAt(from, at), endAt(to, s));
+    net.join(from, to);
+    linked.add(from).add(to);
+  }
+  const list = [...linked].map((key) => ({ ...byKey.get(key), ends: [0, 1].map((e) => place.find(`${key}|${e}`)) }));
+  const lowest = new Map(), fixed = new Map();
+  for (const t of list) {
+    t.ends.forEach((p, e) => {
+      const h = t.fixed[e], id = net.find(t.key);
+      if (!Number.isFinite(h)) return;
+      fixed.set(p, Math.min(h, fixed.get(p) ?? Infinity));
+      lowest.set(id, Math.min(h, lowest.get(id) ?? Infinity));
+    });
+  }
+  const height = new Map(list.flatMap((t) => t.ends.map((p) => [p, fixed.get(p) ?? lowest.get(net.find(t.key)) ?? NaN])));
+  for (let round = 0, moved = true; moved && round < ROUNDS; round++) {
+    moved = false;
+    for (const { ends: [a, b], length, limit } of list) {
+      for (const [p, q] of [[a, b], [b, a]]) {
+        const least = height.get(q) - limit * length;
+        if (!fixed.has(p) && height.get(p) < least - STILL) { height.set(p, least); moved = true; }
+      }
+    }
+  }
+  return new Map(list.filter((t) => lowest.has(net.find(t.key))).map((t) => [t.key, { ends: t.ends.map((p) => height.get(p)), stations: [] }]));
+}
+
 /** A floor through a tube's ends and its stations, straight between them (metres along → height). */
 export function stationFloor(length, ends, stations) {
   const pts = [];
@@ -160,13 +201,15 @@ export function stationFloor(length, ends, stations) {
   };
 }
 
-/* The steepest a tunnel's floor may climb. A road's: as its kind (5.22b). A railway's (5.18h, for the probe's check too):
+/* The steepest a tunnel's floor may climb. A road's: as its kind (5.22b); a tram's or a metro's too (5.22c: held to a
+ * railway's 28 per mille, no height kept Lausanne's metro to that from its depot's portal to the station 108 m up, 1.8 km
+ * on, and its tube came out of the hill 25 m over the portal). A railway's (5.18h, for the probe's check too):
  * AlpTransit's flat route 12.5 per mille (the base tunnels: sections.js section 'tube'), a standard-gauge line 28 (the
  * Gotthard line's ramps were built at up to 28, the Lötschberg's at 27: 25 flagged the old Ceneri line's tunnels,
  * 2.1–2.5% as measured), narrow gauge 70 (the Bernina's adhesion); rack railways and funiculars none. */
 export function gradeLimit(kind, entry) {
   const id = kind?.id ?? '';
-  if (kind?.family === 1) return kind.grade;
+  if (kind?.family === 1 || id === 'tram' || id === 'transit_other') return kind.grade;
   if (id === 'rack' || id === 'rack_rail' || id === 'funicular') return Infinity;
   if (id === 'narrow_gauge' || entry?.section === 'metre') return 0.07;
   if (entry?.section === 'tube') return 0.0125;

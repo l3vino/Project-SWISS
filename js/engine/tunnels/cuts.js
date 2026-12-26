@@ -12,9 +12,9 @@
  * chain of points along its middle at its floor, each with its outline
  * there (sections.js outlineAt: as wide as the mesh makes the bore at that
  * point) and the way the mesh faces there, the mesh's own points (mesh.js
- * meshPoints: straight between them, as the mesh is), run on out of each
- * portal to its collar and CUT_PAST beyond (a wall the portal stands in; the
- * terrain to MOUTH_PAST: the road in front of the portal is its own). From a
+ * meshPoints: straight between them, as the mesh is), run on CUT_PAST out of
+ * each mouth (a wall the portal stands in; the terrain to MOUTH_PAST: the road
+ * in front of the portal is its own). From a
  * point to the next lies a piece, ending on the planes the mesh's rings stand
  * in there (5.22a: where the bore turns, two pieces meet on one plane, no wedge
  * of ground between them). Each tile drawn (passes/terrain.js, the terrain at
@@ -34,7 +34,7 @@
 
 import { geodeticToEcef } from '../../core/math.js';
 import { outlineAt } from './sections.js';
-import { POINT_DOUBLES, MESH_END } from './mesh.js';
+import { POINT_DOUBLES, FACE_STEP, MESH_END } from './mesh.js';
 
 /* Doubles a cut point: its middle at the floor (earth-centred, metres), then its outline: the walls' half-width and
  * top, the arch's middle up, half-width and half-height (sections.js outlineAt; archA 0 a flat roof), the floor's
@@ -42,8 +42,8 @@ import { POINT_DOUBLES, MESH_END } from './mesh.js';
  * from OUTLINE_AT up to WAY_AT. */
 export const CUT_DOUBLES = 11;
 const OUTLINE_AT = 3, WAY_AT = 9;
-/* Metres the cut of what is built runs on beyond a portal's collar (placed.js roomAt: the controllers leave the
- * solids alone there too), and the terrain's (5.18p: past the step a line of ground ending square there makes, over
+/* Metres the cut of what is built runs on beyond a mouth (placed.js roomAt: the controllers leave the solids alone
+ * there too), and the terrain's (5.18p: past the step a line of ground ending square there makes, over
  * shape.c's END_SHARP: by a box starting 0.1 m in from its portal, the ground filled in over it stood across its mouth
  * from 0 to 0.1 m, seen from both sides). */
 export const CUT_PAST = 1.25, MOUTH_PAST = 0.4;
@@ -53,6 +53,10 @@ export const CUT_PAST = 1.25, MOUTH_PAST = 0.4;
  * past the other, then how much further for each metre right of its way (pushPiece; LEAN_AT on). */
 export const CUT_FLOATS = 24;
 const LEAN_AT = 22;
+/* Whose floor and ceiling stay whole where the rooms of a mesh and of a bore in its slot meet (meetOf): neither's, the
+ * bore's, the mesh's. STAYS_STEP times that is added to the piece's lowR (cut.wgsl staysOf). */
+export const STAYS = { NEITHER: 0, BORE: 1, MESH: 2 };
+const STAYS_STEP = 100;
 /* A slot of pieces (bore.wgsl CutSlot, bound with a dynamic offset: passes/terrain.js a tile's, passes/tunnels.js a
  * tube's): a 16-float header (its frame, how many, how far they reach) and CUT_MOST pieces, padded to the 256 bytes
  * dynamic offsets go by (WebGPU minUniformBufferOffsetAlignment). (31 up to 5.18y: a tile 53 m wide by Lugano's station
@@ -64,15 +68,21 @@ export const CUT_SLOT_FLOATS = Math.ceil((CUT_HEADER + CUT_MOST * CUT_FLOATS) / 
  * (pushPiece): a junction cavern's end wall (mesh.js WALL_THIN), where the bore steps aside and in from one ring to the
  * next. */
 const RUN_ON = 0.02;
+/* How far a piece's end leans at most, metres along for each across (pushPiece), and how far off the way the mesh faces at a
+ * point a coarser chain's line may leave it (its cosine; thin()): a line that starts with a metre's spur back takes no
+ * ground 10 m beside its bore. */
+const LEAN_MOST = 2, LEAVES = 0.7;
 /* Metres round a piece its bore may reach past its outline (cutsReach), and under its floor (an approach's ground is
  * looked at APRON_TOP under it). */
 const CUT_REACH = 0.5, REACH_UNDER = 1.1;
 /* Metres of ground over the vault from which on nothing reaches into the bore. */
 const DEEP = 30;
-/* Point flags: deep under the ground; beyond a portal (the collar and CUT_PAST out of it); a tube's mouth, and an end
+/* Point flags: deep under the ground; beyond a portal (CUT_PAST out of its mouth); a tube's mouth, and an end
  * opening into another with its last stretch, kept (thin); where the terrain's bore runs on MOUTH_PAST past the tube's
- * mouth (5.18v: that piece of it cuts the ground only from STRIP_FROM over the floor up, cutsInFrame). */
-const FLAG_DEEP = 1, FLAG_BEYOND = 2, FLAG_END = 4, FLAG_MOUTH = 8;
+ * mouth (5.18v: that piece of it cuts the ground only from STRIP_FROM over the floor up, cutsInFrame); open to the sky
+ * (5.22c: a passage's stairs from their top to where its roof begins, and OPEN_ON metres on). */
+const FLAG_DEEP = 1, FLAG_BEYOND = 2, FLAG_END = 4, FLAG_MOUTH = 8, FLAG_OPEN = 16;
+const OPEN_ON = 1;
 /* Metres over the floor from which the bore's piece MOUTH_PAST past a tube's mouth cuts the ground (5.18v: it cut from
  * under the floor, and between the tube's floor and the way out of it lay a slit 0.4 m long with nothing in it, the
  * open track left out over it too; the step it is for, a line of ground ending square, stands over the floor). */
@@ -90,42 +100,35 @@ const metresLon = (lat) => 111320 * Math.cos((lat * Math.PI) / 180);
  * A tube's cut.
  * @param mp       mesh.js meshPoints' answer (points: lon, lat, floor, s, …, the bore's middle right of the line, how wide)
  * @param sec      its cross-section (sections.js)
- * @param ends     per end: { type (MESH_END), collar (metres the tube runs on out of it), rise (its floor's there, a
- *                 metre out), deck (whether its way goes on as a bridge) } (collar, rise and deck only for a portal)
+ * @param ends     per end: { type (MESH_END), rise (its floor's there, a metre out), deck (whether its way goes on as a
+ *                 bridge) } (both only for a portal), open (up at the ground: metres in from it its roof begins)
  * @param coverAt  (s along the tube) => metres of ground over its vault there (NaN not known), or null
+ * @param fine     its points to the centimetre (FINE_OFF): a passage's, whose rooms meet in sharp corners
  * @returns { points: Float64Array (CUT_DOUBLES each), flags: Uint8Array, count, centre: [x, y, z], radius (a
  *          bounding sphere round it), widest (metres to either side of its middle), kerb, lowR (outlineAt's: the same
  *          all along), joins, decks (per end whether it opens into another, whether its way goes on as a bridge) }
  */
-export function boreCut(mp, sec, ends, coverAt = null) {
-  const p = mp.points, n = mp.count, out = [], flags = [];
+export function boreCut(mp, sec, ends, coverAt = null, fine = false) {
+  const p = mp.points, n = mp.count, out = [], flags = [], joined = [ends[0]?.type === MESH_END.JOIN, ends[1]?.type === MESH_END.JOIN];
+  const sAt = (k) => p[k * POINT_DOUBLES + 3], open = ends.map((e) => (e?.type === MESH_END.TOP ? (e.open ?? 0) + OPEN_ON : -1));
   // The mesh's point k as a cut point, or one `d` metres on from it the way the mesh faces there, its floor `dh` higher.
   const put = (k, flag, d = 0, dh = 0) => {
-    const o = k * POINT_DOUBLES, way = wayAt(p, n, k), [lon, lat] = middleOf(p, k, way), w = outlineAt(sec, p[o + 8]);
+    const o = k * POINT_DOUBLES, way = wayAt(p, n, k, joined), [lon, lat] = middleOf(p, k, way), w = outlineAt(sec, p[o + 8]);
     const e = geodeticToEcef(lon + (way[0] * d) / metresLon(lat), lat + (way[1] * d) / M_LAT, p[o + 2] + dh);
     out.push(e[0], e[1], e[2], w.half, w.top, w.archY, w.archA, w.archH, w.inner, way[0], way[1]);
     flags.push(flag);
   };
-  const joined = [ends[0]?.type === MESH_END.JOIN, ends[1]?.type === MESH_END.JOIN];
-  // Its points out of end e, outwards, where the mesh runs on there (tunnel.c ring_beyond): [metres, flag]. An end
-  // opening into another: JOIN_PAST on. A portal: to its collar and CUT_PAST on, the floor rising as the approach does.
-  // The terrain's bore runs on to MOUTH_PAST past the collar, a point of its own, kept (5.18o: it stopped at the portal
-  // as mapped, and where the tube runs on out of it under a way crossing over its mouth, fit.js, the ground stood in the
-  // tube's last 4 m by the Ceneri north portal, seen through the mouth and walked through; 5.18p: and past the mouth,
-  // over the step the ground filled in over a short tube ends in), and one at the mouth itself, so that piece is its
-  // own (STRIP_FROM).
-  const beyond = (e) => {
-    if (joined[e]) return [[JOIN_PAST, FLAG_END]];
-    if (ends[e]?.type !== MESH_END.PORTAL) return [];
-    const collar = Math.max(0, ends[e].collar ?? 0);
-    return [...(collar > 0.01 ? [[collar, FLAG_END]] : []), [collar + MOUTH_PAST, FLAG_END | FLAG_MOUTH], [collar + CUT_PAST, FLAG_BEYOND]];
-  };
-  const covered = (k) => (coverAt ? coverAt(p[k * POINT_DOUBLES + 3]) : NaN);
-  const flagOf = (k) => ((joined[0] && k <= 1) || (joined[1] && k >= n - 2) ? FLAG_END : covered(k) > DEEP ? FLAG_DEEP : 0);
+  // Its points out of end e, outwards, where its room runs on there: [metres, flag]. An end opening into another:
+  // JOIN_PAST on. A portal: CUT_PAST on from its mouth, the floor rising as the approach does; the terrain's bore to
+  // MOUTH_PAST, a point of its own, kept (5.18p: over the step the ground filled in over a short tube ends in), so that
+  // piece is its own (STRIP_FROM).
+  const beyond = (e) => (joined[e] ? [[JOIN_PAST, FLAG_END]] : ends[e]?.type === MESH_END.PORTAL ? [[MOUTH_PAST, FLAG_END | FLAG_MOUTH], [CUT_PAST, FLAG_BEYOND]] : []);
+  const covered = (k) => (coverAt ? coverAt(sAt(k)) : NaN), toSky = (k) => sAt(k) - sAt(0) <= open[0] || sAt(n - 1) - sAt(k) <= open[1];
+  const flagOf = (k) => ((joined[0] && k <= 1) || (joined[1] && k >= n - 2) ? FLAG_END : covered(k) > DEEP ? FLAG_DEEP : 0) | (toSky(k) ? FLAG_OPEN : 0);
   for (const [d, flag] of beyond(0).reverse()) put(0, flag, -d, (ends[0].rise ?? 0) * d);
   for (let k = 0; k < n; k++) put(k, flagOf(k));
   for (const [d, flag] of beyond(1)) put(n - 1, flag, d, (ends[1].rise ?? 0) * d);
-  const thinned = thin(out, flags);
+  const thinned = fine ? thin(out, flags, FINE_OFF, FINE_OFF) : thin(out, flags);
   const points = Float64Array.from(thinned.points), count = points.length / CUT_DOUBLES;
   flags.length = 0;
   flags.push(...thinned.flags);
@@ -144,11 +147,14 @@ export function boreCut(mp, sec, ends, coverAt = null) {
 }
 
 /* The way a tube's mesh faces at point k of meshPoints' `n` points, east and north: the mean of the ways to it and on
- * from it (tunnel.c: its ring there stands square to that). */
-function wayAt(p, n, k) {
-  const m = metresLon(p[k * POINT_DOUBLES + 1]);
-  let x = 0, y = 0;
-  for (let i = Math.max(0, k - 1); i <= k && i + 1 < n; i++) {
+ * from it (tunnel.c: its ring there stands square to that); a point right by an end opening into another tube (`joined`:
+ * per end) as that end does (mesh.js FACE_STEP, tunnel.c FACE_NEAR). */
+function wayAt(p, n, k, joined = [false, false]) {
+  const m = metresLon(p[k * POINT_DOUBLES + 1]), near = (i) => p[(i + 1) * POINT_DOUBLES + 3] - p[i * POINT_DOUBLES + 3] < 2 * FACE_STEP;
+  let x = 0, y = 0, first = Math.max(0, k - 1), last = Math.min(k, n - 2);
+  if (joined[0] && k === 1 && near(0)) last = 0;
+  else if (joined[1] && k === n - 2 && near(k)) first = k;
+  for (let i = first; i <= last; i++) {
     const a = i * POINT_DOUBLES, b = a + POINT_DOUBLES, dx = (p[b] - p[a]) * m, dy = (p[b + 1] - p[a + 1]) * M_LAT, l = Math.hypot(dx, dy);
     if (l > 1e-9) { x += dx / l; y += dy / l; }
   }
@@ -244,21 +250,19 @@ const isFront = (kerb) => kerb < FRONT_KIND;
  * is its road however it slopes (withFrontFlat; 0 until its tube's grid there is made), its kerb field FRONT_KIND less
  * the road's ways, its lowR field the walkways' height. Kept on the cut (`fronts`, each with its `end`).
  * @param cut     boreCut's answer
- * @param fronts  per end null (no road tunnel's portal) or { ways (1 or 2), length (the tube's), collar (metres it runs on
- *                out of the portal) }
+ * @param fronts  per end null (no road tunnel's portal) or { ways (1 or 2), length (the tube's) }
  */
 export function addFronts(cut, fronts) {
   const D = CUT_DOUBLES, p = cut.points;
   cut.fronts = [];
   fronts.forEach((q, e) => {
     if (!q) return;
-    const step = e ? -1 : 1, to = Math.min(FRONT_IN, q.collar + q.length / 2), most = e ? q.length + q.collar : to - q.collar;
+    const step = e ? -1 : 1, to = Math.min(FRONT_IN, q.length / 2), most = e ? q.length : to;
     const shift = FRONT_REPEAT * Math.ceil((most + 1) / FRONT_REPEAT), out = [];
     // The point `f` of the way from point o to point i, d metres in from the mouth.
     const put = (o, i, f, d) => {
       const at = (k) => p[o * D + k] + (p[i * D + k] - p[o * D + k]) * f;
-      out.push(at(0), at(1), at(2), at(3), FRONT_TOP, (e ? q.length + q.collar - d : d - q.collar) - shift, 0, -d, at(8),
-        at(WAY_AT), at(WAY_AT + 1));
+      out.push(at(0), at(1), at(2), at(3), FRONT_TOP, (e ? q.length - d : d) - shift, 0, -d, at(8), at(WAY_AT), at(WAY_AT + 1));
     };
     // From the mouth in (past the points out in front of it).
     let i = e ? cut.count - 1 : 0, d = 0;
@@ -298,8 +302,9 @@ export function withFrontFlat(cut, e, flat) {
  * MERGE_OUT of that line's, with the same flags as both, and the two no further apart than MERGE_LONG. The mesh has a
  * ring every couple of metres, and a tile's pixels look at each piece that reaches it (passes/terrain.js: at most
  * CUT_MOST a tile, the nearest first; 1686 pieces over 14 tiles where his GPU was reset in 5.17h): now a few a tube
- * where it runs straight. */
-const MERGE_OFF = 0.05, MERGE_OUT = 0.02, MERGE_LONG = 150;
+ * where it runs straight. FINE_OFF: both of a passage's (5.22c: tunnel.wgsl MEET_SNUG goes by them); OPEN_OFF: where it is
+ * open to the sky, the ground ending right at its walls. */
+const MERGE_OFF = 0.05, MERGE_OUT = 0.02, MERGE_LONG = 150, FINE_OFF = 0.01, OPEN_OFF = 0.003;
 
 function thin(pts, flags, off = MERGE_OFF, outline = MERGE_OUT) {
   const n = flags.length, D = CUT_DOUBLES, keep = [0];
@@ -308,12 +313,14 @@ function thin(pts, flags, off = MERGE_OFF, outline = MERGE_OUT) {
     const a = i * D, b = j * D;
     const dx = pts[b] - pts[a], dy = pts[b + 1] - pts[a + 1], dz = pts[b + 2] - pts[a + 2], l2 = dx * dx + dy * dy + dz * dz;
     if (l2 > MERGE_LONG * MERGE_LONG || flags[j] !== flags[i]) return false;
+    const most = flags[i] & FLAG_OPEN ? Math.min(off, OPEN_OFF) : off;
+    if (Math.min(Math.abs(alongWay(pts, a, dx, dy, dz)), Math.abs(alongWay(pts, b, dx, dy, dz))) < LEAVES * Math.sqrt(l2)) return false;
     for (let k = i + 1; k < j; k++) {
       if (flags[k] !== flags[i]) return false;
       const o = k * D;
       const t = l2 > 1e-9 ? ((pts[o] - pts[a]) * dx + (pts[o + 1] - pts[a + 1]) * dy + (pts[o + 2] - pts[a + 2]) * dz) / l2 : 0;
       if (t < 0 || t > 1) return false;
-      if (Math.hypot(pts[o] - pts[a] - dx * t, pts[o + 1] - pts[a + 1] - dy * t, pts[o + 2] - pts[a + 2] - dz * t) > off) return false;
+      if (Math.hypot(pts[o] - pts[a] - dx * t, pts[o + 1] - pts[a + 1] - dy * t, pts[o + 2] - pts[a + 2] - dz * t) > most) return false;
       for (let q = OUTLINE_AT; q < WAY_AT; q++) if (Math.abs(pts[o + q] - (pts[a + q] + (pts[b + q] - pts[a + q]) * t)) > outline) return false;
     }
     return true;
@@ -329,14 +336,22 @@ function thin(pts, flags, off = MERGE_OFF, outline = MERGE_OUT) {
   return { points, flags: kept };
 }
 
+/* How far a line (earth-centred metres) runs along the way the mesh faces at the cut point at `o`, whose east and north
+ * are those of its own place. */
+function alongWay(pts, o, dx, dy, dz) {
+  const x = pts[o], y = pts[o + 1], z = pts[o + 2], r = Math.hypot(x, y) || 1, east = (x * dy - y * dx) / r;
+  const north = (r * dz - (z * (x * dx + y * dy)) / r) / Math.hypot(r, z);
+  return east * pts[o + WAY_AT] + north * pts[o + WAY_AT + 1];
+}
+
 /* (5.22a) A far tile's ground is cut along a coarser chain of its bore's points: those within `tolerance` of the line
  * between the points kept either side, their outline within that of the line's (thin). The terrain pass gives a quarter of
  * the tile's own error (terrain.js geometricError: 0.29 m at level 16, 0.59 at 15, 1.18 at 14), so a piece stands off the
  * bore by less than the tile's ground does off the real ground; from level 17 on, the exact chain. Up to 5.18y every tile
  * had that: in a bend a piece every 10 m or so, a level-14 tile 4 km south-east of Lugano's station 203 pieces for its 63
  * places, a level-15 one 3 km north of it 89, the farthest dropped and the ground standing in those tubes. Only its deep
- * stretches and its ends past the terrain's stay apart: a mouth's own pieces (its collar's, STRIP_FROM's 0.4 m) are less
- * than a pixel there, and with them a town's short passages alone took more places than a tile has. The chain is what the
+ * stretches and its ends past the terrain's stay apart: a mouth's own piece (STRIP_FROM's 0.4 m) is less than a pixel
+ * there, and with those a town's short passages alone took more places than a tile has. The chain is what the
  * bore's points are, so it is made once for them and a tolerance. */
 const coarseChains = new WeakMap(), COARSE_FLAGS = FLAG_DEEP | FLAG_BEYOND;
 
@@ -408,10 +423,11 @@ export function cutsInFrame(cuts, frame, lo, size, terrain, out = [], tolerance 
       if (f[i - 1] & f[i] & FLAG_DEEP) continue;
       const strip = stripAt(i), ends = [i - 1 === first || (!strip && stripAt(i - 1)), i === last || (!strip && stripAt(i + 1))];
       // The terrain's pieces carry the headroom the tube needs where the others carry its walkways' height (terrain.wgsl
-      // inBore: ground lying gently over the tube that high stays as its roof, 5.18u), and where the floor's half-width
-      // between the walkways goes (unused there), the height they cut the ground from: STRIP_FROM for the piece past a
-      // mouth (5.18v), else 0 (from under the floor).
-      pushPiece(out, chain, i - 1, frame, ends, terrain ? { box, kerb: cut.clear ?? 0, inner: strip ? STRIP_FROM : 0 } : { box });
+      // inBore: ground lying gently over the tube that high stays as its roof, 5.18u), and where the floor's half-widths
+      // between the walkways go (unused there), the height they cut the ground from: STRIP_FROM for the piece past a
+      // mouth (5.18v), else 0 (from under the floor); and 1 where the bore is open to the sky (5.22c: cut to its walls).
+      const sky = (f[i - 1] | f[i]) & FLAG_OPEN ? 1 : 0;
+      pushPiece(out, chain, i - 1, frame, ends, terrain ? { box, kerb: cut.clear ?? 0, inner: [strip ? STRIP_FROM : 0, sky] } : { box });
     }
     // Its open approaches' floors and the ground in front of a road tunnel's (the terrain's only).
     for (const whole of terrain ? [...(cut.aprons ?? []), ...(cut.fronts ?? [])] : []) {
@@ -435,23 +451,23 @@ function inFrame(p, i, { origin: o, east: e, north: n, up: u }) {
  * fronts: points, kerb, lowR), in a frame, appended to `out` unless it does not reach `box` ({ lo, size } in that
  * frame). Each end lies in the plane the mesh's ring stands in there, square to the way the mesh faces (wayAt), not to
  * the piece's own way: how much further it runs for each metre right of that is the plane's slope against it (5.22a),
- * the tangent of half the turn where the bore bends, its middle's drift where that moves aside. Its half-widths lie along
- * those planes too, and square to its own way it is that much narrower at each end (`slimA`, `slimB`: the cosine of what
- * the ring there stands aslant to it, over that of half the turn between the two: a bend alone takes none, the walls
- * between its rings standing as wide as elsewhere). `ends`: whether the bore ends there, else it runs on RUN_ON into the
- * next. `kerb` and `inner`: in place of the walkways' height and the floor's half-width between them, where given (the
- * terrain's). `main`: its bore is one this mesh's opens into (boreMeets). */
-function pushPiece(out, chain, k, frame, ends, { box = null, kerb = chain.kerb, inner = null, main = false } = {}) {
+ * the tangent of half the turn where the bore bends, its middle's drift where that moves aside, LEAN_MOST at most. Its
+ * half-widths lie along those planes too, and square to its own way it is that much narrower at each end (`slimA`,
+ * `slimB`: the cosine of what the ring there stands aslant to it: a ring in a bend is no wider than elsewhere, so the
+ * walls between two of them stand that much nearer). `ends`: whether the bore ends there, else it runs on RUN_ON into the
+ * next. `kerb` and `inner`: in place of the walkways' height and the floor's half-width between them at each end, where
+ * given (the terrain's). `stays`: whose floor and ceiling stay whole, its bore's or the mesh's (STAYS). */
+function pushPiece(out, chain, k, frame, ends, { box = null, kerb = chain.kerb, inner = null, stays = STAYS.NEITHER } = {}) {
   const p = chain.points, i = k * CUT_DOUBLES, j = i + CUT_DOUBLES, a = inFrame(p, i, frame), b = inFrame(p, j, frame);
   const dx = b[0] - a[0], dy = b[1] - a[1], ex = p[i + WAY_AT], ey = p[i + WAY_AT + 1], fx = p[j + WAY_AT], fy = p[j + WAY_AT + 1];
   // How far it runs along the ways the mesh faces at its ends (a front's chain runs against them).
   const alongA = dx * ex + dy * ey, alongB = dx * fx + dy * fy;
   if (!(Math.min(Math.abs(alongA), Math.abs(alongB)) > 2 * RUN_ON)) return;
-  const leanA = (dy * ex - dx * ey) / alongA, leanB = (dx * fy - dy * fx) / alongB;
+  const lean = (v) => Math.max(-LEAN_MOST, Math.min(LEAN_MOST, v)), leanA = lean((dy * ex - dx * ey) / alongA), leanB = lean((dx * fy - dy * fx) / alongB);
   // (As wide as elsewhere, a piece 0.3 m long and 0.2 m aside of an 18 m wide underpass by Lugano took the ground up to
-  // 18 m beside it.)
-  const l = Math.hypot(dx, dy), turn = (l * Math.hypot(ex + fx, ey + fy)) / 2;
-  const slimA = Math.min(1, Math.abs(alongA) / turn), slimB = Math.min(1, Math.abs(alongB) / turn), front = isFront(chain.kerb);
+  // 18 m beside it; as wide as a bend's rings are square to them, a stair's room by Lausanne up to 0.5 m of the ground
+  // beside its walls.)
+  const l = Math.hypot(dx, dy), slimA = Math.min(1, Math.abs(alongA) / l), slimB = Math.min(1, Math.abs(alongB) / l), front = isFront(chain.kerb);
   const halfA = p[i + 3] * slimA, halfB = p[j + 3] * slimB, archA = p[i + 6] * (front ? 1 : slimA), archB = p[j + 6] * (front ? 1 : slimB);
   if (box) {
     const { lo, size } = box, side = Math.max(halfA, halfB, front ? 0 : Math.max(archA, archB)) + MARGIN;
@@ -462,7 +478,7 @@ function pushPiece(out, chain, k, frame, ends, { box = null, kerb = chain.kerb, 
   }
   out.push(a[0], a[1], a[2], halfA, b[0], b[1], b[2], halfB,
     p[i + 4], p[i + 5], archA, p[i + 7], p[j + 4], p[j + 5], archB, p[j + 7],
-    inner ?? p[i + 8] * slimA, inner ?? p[j + 8] * slimB, kerb, main ? -1 - chain.lowR : chain.lowR,
+    inner ? inner[0] : p[i + 8] * slimA, inner ? inner[1] : p[j + 8] * slimB, kerb, chain.lowR + STAYS_STEP * stays,
     ends[0] ? 0 : RUN_ON, ends[1] ? 0 : RUN_ON, leanA, leanB);
 }
 
@@ -475,7 +491,7 @@ function crosses(x, y, ux, uy, long, wide, lo, size) {
 }
 
 /* Whether bore A opens into bore B: one of A's JOIN ends lies within B's reach (its pieces' half-width and a metre of
- * its floor line), so A is a branch of B (5.17q; marked in its pieces: cut.wgsl lowR). */
+ * its floor line), so A is a branch of B (5.17q). */
 function opensInto(A, B) {
   for (const e of [0, 1]) {
     if (!A.joins?.[e]) continue;
@@ -567,10 +583,12 @@ export function boreMeets(cuts) {
   return out;
 }
 
-/* What two cuts take of each other: [B's pieces reaching into A, A's into B], each { pieces, main } or null (none). Kept as
- * long as both cuts are (a tube placed anew has a new one), asked either way round: one tube comes or goes at a time, and up
- * to 5.18y every pair was gone through again at each, piece by piece: with 638 tubes, after six towns, a second a time and
- * seven tenths of what the tunnels' thread did, the tubes minutes behind the camera. */
+/* What two cuts take of each other: [B's pieces reaching into A, A's into B], each { pieces, stays } or null (none).
+ * `stays`: a branch's floor and ceiling give way to those of the tube it opens into, of two meeting end to end the one's to
+ * the other's (STAYS, marked in the pieces; a passage's do, tunnel.wgsl givesWay). Kept as long as both cuts are (a tube
+ * placed anew has a new one), asked either way round: one tube comes or goes at a time, and up to 5.18y every pair was gone
+ * through again at each, piece by piece: with 638 tubes, after six towns, a second a time and seven tenths of what the
+ * tunnels' thread did, the tubes minutes behind the camera. */
 const met = new WeakMap();
 function meetOf(A, B) {
   const kept = met.get(A)?.get(B);
@@ -583,8 +601,9 @@ function meetOf(A, B) {
       inB.add(b);
     }
   }
-  const taken = (into, of, pieces) => (pieces.size ? { pieces: [...pieces].sort((x, y) => x - y), main: opensInto(into, of) } : null);
-  const ofB = taken(A, B, inB), ofA = taken(B, A, inA), made = [ofB, ofA];
+  const taken = (pieces, stays) => (pieces.size ? { pieces: [...pieces].sort((x, y) => x - y), stays } : null);
+  const { NEITHER, BORE, MESH } = STAYS, [toA, toB] = opensInto(A, B) ? [BORE, MESH] : opensInto(B, A) ? [MESH, BORE] : [NEITHER, NEITHER];
+  const ofB = taken(inB, toA), ofA = taken(inA, toB), made = [ofB, ofA];
   for (const [one, other, answer] of [[A, B, made], [B, A, [ofA, ofB]]]) {
     if (!met.has(one)) met.set(one, new WeakMap());
     met.get(one).set(other, answer);
@@ -600,9 +619,9 @@ function meetOf(A, B) {
  * @param frame  { origin: [x, y, z] earth-centred, east, north, up }: its mesh's
  */
 export function meetsInFrame(cuts, meets, frame, out = []) {
-  for (const { other, pieces, main } of meets) {
+  for (const { other, pieces, stays } of meets) {
     const c = cuts[other];
-    for (const k of pieces) pushPiece(out, c, k, frame, [k === 0, k + 1 === c.count - 1], { main });
+    for (const k of pieces) pushPiece(out, c, k, frame, [k === 0, k + 1 === c.count - 1], { stays });
   }
   return out;
 }

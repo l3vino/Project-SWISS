@@ -40,7 +40,8 @@
 //         a cross-passage door every 500 m (TSI SRT); its overhead line
 //         (tunnel.c);
 //   foot  tiled walls with a band at hand height, a white ceiling of panels,
-//         stone paving with a tactile guidance strip, bright lamps;
+//         stone paving with a tactile guidance strip, bright lamps; stairs
+//         of stone, a light strip along each step's edge (tunnel.c, 5.22c);
 //   rock  a path's or a farm track's bare rock, wet streaks down it, a dim
 //         bulb now and then.
 
@@ -58,6 +59,8 @@ const T_LAMP    : u32 = 11u;
 const T_BED     : u32 = 12u;
 const T_WING    : u32 = 13u;   // a portal's concrete (5.17v): its headwall and wing walls
 const T_CAP     : u32 = 14u;   // the cap past an end opening into another tube (5.18m): a wall, left out in that one's room
+const T_STEP    : u32 = 15u;   // a stair's step (5.22c): `bed` metres from its edge, `near` how far its face runs from there
+                               // and 0; or there -1, 1: the plain stone faces at a passage's top, in and out of it
 // Metres outside the other's room a fitting still goes (5.17q: a handrail along a wall left out at a junction stood
 // across the opening in the hand's width of wall left at its edge, live by Giubiasco).
 const MEET_FITTING : f32 = 0.25;   // a track's bed on the floor (5.17q): `bed` metres across from its middle
@@ -95,7 +98,8 @@ struct Tube {
   // the portal (out of it negative), metres between rows, its first column's metres right of the bore's middle, metres
   // between columns (clipA); its rows, its columns, where its values start in clipGround (a road tunnel's ways right
   // after them, 5.18x9), what it is (clipB): 0 none, 1 a grid, 2 a road tunnel's with its front marked (CLIP_FRONT), 3
-  // one whose floor is left out over lower ground there, 4 a railway's whose walkways start further in (railKerbs).
+  // one whose floor is left out over lower ground there, 4 a railway's whose walkways start further in (railKerbs), 5 a
+  // passage's by an end up at the ground, its stairs open to the sky up to where its roof begins (topGrid, 5.22c).
   clipA      : array<vec4f, 2>,
   clipB      : array<vec4f, 2>,
   // Metres in from each portal its sides start, its walkways' ends there (a road tunnel's: clips.js frontOf; a
@@ -105,6 +109,10 @@ struct Tube {
   fades      : vec2f,
   // Per portal, 1: the eye is in the tube, or in one it runs into, behind the slice its lining ends on there (5.22a).
   whole      : vec2f,
+  // The daylight that comes in out of the tubes joined to it, the strongest first (daylight.js packDaylight): per joint its
+  // share of the way along, `long` metres, and how much; 0 none.
+  joints     : array<vec4u, 2>,
+  long       : f32,
 };
 
 @group(1) @binding(0) var<uniform> tube : Tube;
@@ -123,7 +131,8 @@ struct VSOut {
   @location(8) rel    : vec3f,   // from the mesh's origin, metres (earth-centred axes): for the bores meeting it
   @location(9) bore   : vec2f,   // the bore here: its middle (metres right of the line), how many lines wide
   @location(10) bed   : f32,     // a track's bed: metres across from the track's middle (tunnel.c bedAcross)
-  @location(11) near  : vec2f,   // and the nearest track left and right of it, metres from it (its Mercator's place)
+  @location(11) near  : vec2f,   // and the nearest track left and right of it, metres from it (its Mercator's place); a
+                                 // wall's or a vault's: metres along the wall itself, its height above the ellipsoid
 };
 
 // How much higher than one line's the vault stands where the bore is `wide` lines wide, over the springline (sections.js
@@ -196,8 +205,8 @@ fn tHash(p : vec2f) -> f32 {
 }
 
 // A pixel of a tube: metres along, right of the bore's middle (`side` 1 right, -1 left) and up from the floor; metres
-// a pixel spans along and across; the floor's half-width here and the walkways' height; where the fittings are counted
-// from (its first portal, else where its metres start).
+// a pixel spans along and across, of `near` and of `bed`, and of the imagery; the floor's half-width here and the
+// walkways' height; where the fittings are counted from (its first portal, else where its metres start).
 struct TPx {
   s         : f32,
   x         : f32,
@@ -205,19 +214,28 @@ struct TPx {
   side      : f32,
   fw        : f32,
   fa        : f32,
+  fnear     : vec2f,
+  fbed      : f32,
+  dmx       : vec2f,
+  dmy       : vec2f,
   floorHalf : f32,
   walk      : f32,
   first     : f32,
 };
 
-fn tPixel(in : VSOut, fw : f32, fa : f32) -> TPx {
+// (First of all in each entry point: what a pixel spans is asked while control flow is still uniform.)
+fn tPixel(in : VSOut) -> TPx {
   var p : TPx;
+  p.dmx = dpdx(in.merc);
+  p.dmy = dpdy(in.merc);
+  p.fw = max(fwidth(in.along), 1e-3);
+  p.fa = max(fwidth(in.ah.x) + fwidth(in.ah.y), 1e-3);
+  p.fnear = max(fwidth(in.near), vec2f(1e-3));
+  p.fbed = max(fwidth(in.bed), 1e-3);
   p.s = in.along;
   p.x = in.ah.x - in.bore.x;
   p.h = in.ah.y;
   p.side = select(-1.0, 1.0, p.x >= 0.0);
-  p.fw = fw;
-  p.fa = fa;
   p.floorHalf = tube.inner * in.bore.y;
   p.walk = tube.kerb;
   p.first = select(0.0, tube.portals.x, tube.portals.x > -1e8);
@@ -421,8 +439,9 @@ fn tRailFittings(p : TPx, wall : TSurf) -> TSurf {
 
 // ---- footways and the hills ----
 
-fn tFootWall(p : TPx, grain : f32) -> TSurf {
-  let t = tGrid(p.s, p.h + abs(p.x), vec2f(0.3, 0.15), 0.003, p.fw, p.fa);
+// Tiles 30 by 15 cm, their rows level however the passage climbs, a band of dark ones at hand height over its floor.
+fn tFootWall(in : VSOut, p : TPx) -> TSurf {
+  let t = tGrid(in.near.x, in.near.y, vec2f(0.3, 0.15), 0.003, p.fnear.x, p.fnear.y);
   var c = tube.wall * (0.94 + 0.12 * t.y);
   c = mix(c, T_BAND, smoothstep(0.88 - p.fa, 0.88 + p.fa, p.h) * (1.0 - smoothstep(1.12 - p.fa, 1.12 + p.fa, p.h)));
   var o = tPlain(mix(c, T_GROUT, t.x));
@@ -439,6 +458,17 @@ fn tFootFloor(p : TPx, grain : f32) -> vec3f {
   let gx = p.x + p.floorHalf - 0.6;
   let ribs = (0.5 + 0.5 * cos(gx * 104.72)) * (1.0 - smoothstep(0.01, 0.03, p.fa));
   return mix(c, T_TACTILE * (1.0 - 0.25 * ribs), vtBand(gx, 0.15, p.fa));
+}
+
+// A step (5.22c, tunnel.c put_tread): of the paving's stone, a light strip along its edge on both its faces, so each
+// shows from above and from below, the corner under the next one in the shade; the face at a passage's top plain.
+fn tStep(in : VSOut, p : TPx, n : vec3f, up : vec3f, grain : f32) -> vec3f {
+  let tread = dot(n, up) > 0.7;
+  let slab = tHash(vec2f(floor(p.x / 1.2), floor(p.s / 0.3)));
+  var c = T_PAVING * (1.05 + 0.1 * slab) * (1.0 + 0.15 * grain) * (1.0 - 0.4 * vtBand(p.x - round(p.x / 1.2) * 1.2, 0.004, p.fa));
+  if (abs(in.near.y) > 0.5) { return c; }
+  c = mix(c, T_TACTILE, vtBand(in.bed, select(0.02, 0.05, tread), p.fbed));
+  return c * (1.0 - 0.4 * exp(-max(in.near.x - in.bed, 0.0) / 0.06) * (1.0 - smoothstep(0.03, 0.12, p.fbed)));
 }
 
 fn tRock(p : TPx) -> TSurf {
@@ -515,11 +545,11 @@ fn tTrack(px : RoadPixel, g : RoadGroup, colour : vec3f, gauge : f32, fw : f32, 
   return mix(c, VT_RAIL_HEAD_RGB, max(vtBand(r.x, 0.036, fw), max(vtBand(r.y, 0.036, fw), vtBand(r.z, 0.036, fw))));
 }
 
-fn tFloor(in : VSOut, p : TPx, dmx : vec2f, dmy : vec2f, grain : f32) -> vec3f {
+fn tFloor(in : VSOut, p : TPx, grain : f32) -> vec3f {
   if (tube.look == LOOK_RAIL) { return tRailFloor(p, in.ah.x, grain); }
   if (tube.look == LOOK_FOOT) { return tFootFloor(p, grain); }
   if (tube.look == LOOK_ROCK) {
-    return vectorRoads(in.merc, dmx, dmy, VT_GRAVEL_RGB * (1.0 + 0.5 * grain), vec2f(1.0, 0.0), vec4f(0.0), VT_IN_TUNNEL, vec3f(0.0));
+    return vectorRoads(in.merc, p.dmx, p.dmy, VT_GRAVEL_RGB * (1.0 + 0.5 * grain), vec2f(1.0, 0.0), vec4f(0.0), VT_IN_TUNNEL, vec3f(0.0));
   }
   // A road tunnel's floor between its kerbs is its road: asphalt, its aggregate's grain (5.17p: the data's lines kink).
   let q = vec2f(p.s, in.ah.x);
@@ -536,8 +566,9 @@ fn tWalkway(p : TPx, n : vec3f, up : vec3f, grain : f32) -> vec3f {
 }
 
 fn tFixture(n : vec3f, up : vec3f, grain : f32) -> TSurf {
-  // A conductor rail's aluminium and the copper contact wire under it; a jet fan's casing.
-  var o = tPlain(select(T_FAN, select(T_ALU, T_COPPER, dot(n, up) < -0.7), tube.look == LOOK_RAIL) * (1.0 + 0.1 * grain));
+  // A conductor rail's aluminium and the copper contact wire under it; a stair's handrails of steel; a jet fan's casing.
+  let copper = tube.look == LOOK_RAIL && dot(n, up) < -0.7;
+  var o = tPlain(select(select(T_FAN, T_ALU, tube.look == LOOK_RAIL || tube.look == LOOK_FOOT), T_COPPER, copper) * (1.0 + 0.1 * grain));
   o.shine = 24.0;
   o.ks = 0.35;
   return o;
@@ -552,7 +583,7 @@ fn tRail(n : vec3f, up : vec3f, grain : f32) -> TSurf {
   return o;
 }
 
-fn tSurface(in : VSOut, p : TPx, dmx : vec2f, dmy : vec2f, n : vec3f) -> TSurf {
+fn tSurface(in : VSOut, p : TPx, n : vec3f) -> TSurf {
   let q = vec2f(p.s, in.ah.x + in.ah.y);
   let grain = 0.5 * (tNoise(q * 2.7) - 0.5) + 0.3 * (tNoise(q * 0.6) - 0.5) + 0.2 * (tNoise(q * 9.0) - 0.5);
   let m = in.material;
@@ -560,15 +591,17 @@ fn tSurface(in : VSOut, p : TPx, dmx : vec2f, dmy : vec2f, n : vec3f) -> TSurf {
   if (m == T_FIXTURE) { return tFixture(n, up, grain); }
   if (m == T_RAIL) { return tRail(n, up, grain); }
   if (m == T_BED) { return tPlain(tBed(in, p, grain)); }
-  // A luminaire's housing's diffuser (tunnel.c, 5.17p): the lamp's own light.
-  if (m == T_LAMP) { var o = tPlain(vec3f(0.05)); o.glow = tube.lampColour * 0.35; return o; }
+  // A luminaire's housing's diffuser (tunnel.c, 5.17p): white, and the lamp's own light. (Up to 5.22b2 dark but for that: gray
+  // against the white tiles where daylight comes in.)
+  if (m == T_LAMP) { var o = tPlain(vec3f(0.8)); o.glow = tube.lampColour * 0.35; return o; }
   if (m == T_INSULATOR) { var o = tPlain(vec3f(0.32, 0.17, 0.08) * (1.0 + 0.1 * grain)); o.shine = 30.0; o.ks = 0.25; return o; }
-  if (m == T_FLOOR) { return tPlain(tFloor(in, p, dmx, dmy, grain)); }
+  if (m == T_FLOOR) { return tPlain(tFloor(in, p, grain)); }
+  if (m == T_STEP) { return tPlain(tStep(in, p, n, up, grain)); }
   if (m == T_WALKWAY) { return tPlain(tWalkway(p, n, up, grain)); }
   if (m == T_CEILING) { return tPlain(tCeiling(p, grain)); }
   if (tube.look == LOOK_ROAD) { return tRoadWall(p, grain); }
   if (tube.look == LOOK_RAIL) { return tRailWall(p, grain); }
-  if (tube.look == LOOK_FOOT) { return tFootWall(p, grain); }
+  if (tube.look == LOOK_FOOT) { return tFootWall(in, p); }
   return tRock(p);
 }
 
@@ -635,7 +668,9 @@ fn tLamps(in : VSOut, n : vec3f, shine : f32) -> TLit {
   let across = right * (in.lamp.x - in.ah.x) + up * (in.lamp.y - in.ah.y);
   let v = -normalize(in.world);
   for (var k = -1; k <= 1; k++) {
-    let d = way * ((j + f32(k)) * tube.lampStep - in.along) + across;
+    let at = (j + f32(k)) * tube.lampStep;
+    if (tNoRoof(at)) { continue; }
+    let d = way * (at - in.along) + across;
     lit.near = min(lit.near, dot(d, d));
     let d2 = max(dot(d, d), 0.25);
     let l = d * inverseSqrt(d2);
@@ -646,11 +681,56 @@ fn tLamps(in : VSOut, n : vec3f, shine : f32) -> TLit {
   return lit;
 }
 
-// The daylight at the portals: as level ground outside at the mouth, falling off inwards.
+// Whether a passage has no roof `along` it: by an end up at the ground, before its stairs run in under it (5.22c).
+fn tNoRoof(along : f32) -> bool {
+  return (tube.clipB[0].w > 4.5 && along < tube.portals.x) || (tube.clipB[1].w > 4.5 && along > tube.portals.y);
+}
+
+// How a pixel lies by such an end (tOverGround): how much of its light is that of the open stairs (T_PIT_IN metres
+// either side of where the roof begins it goes over into the inside's), metres under the ground there, metres in from
+// where the roof begins, and which way along is in (1, or -1 by the tube's last end).
+var<private> tPit : f32;
+var<private> tDeep : f32;
+var<private> tPitIn : f32;
+var<private> tPitWay : f32;
+const T_PIT_IN : f32 = 1.5;
+
+// The daylight in those open stairs: the sky as far as it shows between the walls, the sun where it comes in over them and
+// not from under the roof's edge, and what the walls throw back of both.
+fn tPitLight(in : VSOut, p : TPx, n : vec3f) -> vec3f {
+  let up = localUp(in.world);
+  let way = normalize(in.way);
+  let sky = p.floorHalf / sqrt(p.floorHalf * p.floorHalf + tDeep * tDeep);
+  // Where its ray to the sun comes up to the ground: right of the middle, and in from the roof's edge.
+  let far = tDeep / max(dot(frame.sunDir, up), 0.02);
+  let right = p.x + far * dot(frame.sunDir, normalize(cross(way, up)));
+  let under = tPitIn + far * dot(frame.sunDir, way) * tPitWay;
+  let soft = 0.03 + 0.02 * far;
+  let sun = (1.0 - smoothstep(p.floorHalf - soft, p.floorHalf + soft, abs(right))) * (1.0 - smoothstep(-soft, soft, under));
+  return sunLight(n) * sun + (skyLight(n) + light.level.rgb * T_BOUNCE) * sky;
+}
+
+// What comes in out of the tubes joined to it, falling off to either side (5.22c).
+const T_JOINT_FALL : f32 = 3.0;
+fn tThroughJoints(along : f32) -> f32 {
+  var sum = 0.0;
+  for (var i = 0u; i < 8u; i++) {
+    let j = unpack2x16unorm(tube.joints[i >> 2u][i & 3u]);
+    if (j.y <= 0.0) { break; }
+    sum += j.y * exp(-abs(along - j.x * tube.long) / (T_JOINT_FALL * max(tube.crown, 1.0)));
+  }
+  return sum;
+}
+
+// The daylight at the portals: as level ground outside at the mouth, falling off inwards; by an end up at the ground, what
+// comes down its stairs, falling off as fast as the passage is low; and through its joints. The same for the eye:
+// tunnels/daylight.js.
+fn tFall(e : u32, d : f32) -> f32 {
+  if (tube.clipB[e].w > 4.5) { return 0.25 * exp(-d / (3.0 * tube.crown)); }
+  return 0.55 * exp(-d / 18.0) + 0.08 * exp(-d / 90.0);
+}
 fn tDaylight(in : VSOut, n : vec3f) -> vec3f {
-  let d0 = max(in.along - tube.portals.x, 0.0);
-  let d1 = max(tube.portals.y - in.along, 0.0);
-  let fall = 0.55 * (exp(-d0 / 18.0) + exp(-d1 / 18.0)) + 0.08 * (exp(-d0 / 90.0) + exp(-d1 / 90.0));
+  let fall = tFall(0u, max(in.along - tube.portals.x, 0.0)) + tFall(1u, max(tube.portals.y - in.along, 0.0)) + tThroughJoints(in.along);
   // Surfaces facing up and the mouth catch more of it than the vault.
   let up = localUp(in.world);
   return light.level.rgb * fall * (0.6 + 0.4 * max(dot(n, up), 0.0));
@@ -660,7 +740,9 @@ fn tDaylight(in : VSOut, n : vec3f) -> vec3f {
 // `fa`: metres a pixel spans along and across.
 fn tLuminaire(in : VSOut, fw : f32, fa : f32) -> vec3f {
   if (tube.lampStep <= 0.0 || (in.material != T_VAULT && in.material != T_CEILING && in.material != T_WALL && in.material != T_CAP)) { return vec3f(0.0); }
-  let u = in.along - round(in.along / tube.lampStep) * tube.lampStep;
+  let at = round(in.along / tube.lampStep) * tube.lampStep;
+  if (tNoRoof(at)) { return vec3f(0.0); }
+  let u = in.along - at;
   let along = vtBand(abs(u), 0.5 * tube.lampSize, fw);
   let across = vtBand(length(in.ah - in.lamp), 0.12, fa);
   return tube.lampColour * 0.35 * along * across;
@@ -668,12 +750,7 @@ fn tLuminaire(in : VSOut, fw : f32, fa : f32) -> vec3f {
 
 @fragment
 fn fs(in : VSOut) -> @location(0) vec4f {
-  // Derivatives first, while control flow is still uniform.
-  let dmx = dpdx(in.merc);
-  let dmy = dpdy(in.merc);
-  let fw = max(fwidth(in.along), 1e-3);
-  let fa = max(fwidth(in.ah.x) + fwidth(in.ah.y), 1e-3);
-  return tShade(in, dmx, dmy, fw, fa);
+  return tShade(in, tPixel(in));
 }
 
 // A tube is the air through the hill (5.18u, his words on 5.18t: "A tunnel is just essentially air that goes through a
@@ -762,19 +839,37 @@ fn tFromBeneath(in : VSOut, e : u32, d : f32, x : f32, h : f32, g : f32) -> bool
   return cutSlot.count > 0u && h - dot(in.world, localUp(in.world)) < g;
 }
 
+// At a passage's end up at the ground (5.22c, clips.js topGrid): its walls run up to the ground and its ceiling begins
+// where the ground reaches it, what hangs under it with it; what one walks on is never left out. The face across its top
+// ends right at the ground, not over it as the walls do (TOP_SLACK in CLIP_SLACK's place: the grid has the ground 6 cm
+// lower than it is, clips.js topped): a kerb across the way in.
+const TOP_SLACK : f32 = 0.07;
+fn tOverTop(in : VSOut, e : u32, d : f32, x : f32, way : bool) -> bool {
+  tPitIn = d;
+  tPitWay = select(1.0, -1.0, e == 1u);
+  tPit = 1.0 - smoothstep(-T_PIT_IN, T_PIT_IN, d);
+  if (d >= tube.clipA[e].x + tube.clipA[e].y * (tube.clipB[e].x - 1.0)) { return false; }
+  let g = tClipAt(e, d, x, false) + select(CLIP_SLACK, TOP_SLACK, in.material == T_STEP);
+  tDeep = max(g - in.ah.y, 0.0);
+  let hung = in.material == T_LAMP || (in.material == T_FIXTURE && in.ah.y > 0.5 * tube.crown);
+  return !way && select(in.ah.y, tube.crown, hung) > g;
+}
+
 fn tOverGround(in : VSOut) -> bool {
   let m = in.material;
   tOpen = 0.0;
+  tPit = 0.0;
   if (m == T_BED || m == T_RAIL || m == T_COLLAR) { return false; }
   let d0 = in.along - tube.portals.x;
   let d1 = tube.portals.y - in.along;
   let e = select(0u, 1u, d1 < d0);
   let a = tube.clipA[e];
   let b = tube.clipB[e];
-  let way = m == T_FLOOR || m == T_WALKWAY;
+  let way = m == T_FLOOR || m == T_WALKWAY || (m == T_STEP && in.near.y > -0.5);
   if (b.w < 0.5 || (way && b.w < 1.5)) { return false; }
   let d = select(d0, d1, e == 1u);
   let x = in.ah.x - in.bore.x;
+  if (b.w > 4.5) { return tOverTop(in, e, d, x, way); }
   if (way && b.w > 3.5) { return m == T_WALKWAY && d < tube.kerbs[2u * e + select(0u, 1u, x > 0.0)]; }
   if (way) { tOpenIn = d - a.x - CLIP_OUT; }
   if (m == T_FLOOR) {
@@ -798,12 +893,9 @@ fn tOverGround(in : VSOut) -> bool {
 // A mesh with a portal's grid (passes/tunnels.js): as fs, what of it stands over the ground left out.
 @fragment
 fn fsClip(in : VSOut) -> @location(0) vec4f {
-  let dmx = dpdx(in.merc);
-  let dmy = dpdy(in.merc);
-  let fw = max(fwidth(in.along), 1e-3);
-  let fa = max(fwidth(in.ah.x) + fwidth(in.ah.y), 1e-3);
+  let p = tPixel(in);
   if (tOverGround(in)) { discard; }
-  return tShade(in, dmx, dmy, fw, fa);
+  return tShade(in, p);
 }
 
 // Where tubes run into each other (5.17m: a branch, carriageways or tracks joining, two tubes side by side becoming
@@ -821,25 +913,83 @@ fn fsClip(in : VSOut) -> @location(0) vec4f {
 // lie at one height both stay, and the higher of two goes only where the other's room is under it (a walkway running
 // on into the other tube stops at its edge). Floors stay: a branch's floor runs on into the room it opens into, at one
 // height with that one's where they meet, and where they part the higher shows (left out, the lower would show
-// through as a trench). The cap past an end opening into the other (T_CAP) goes wherever it lies in that one's room,
-// not only from MEET_IN in (5.18m: where the branch's crown stood 0.12 m under the cavern's vault its cap's top stayed,
-// a band across the top of the way into the cavern, seen from the branch but not from the cavern, which it faces
-// away from). `own`: the point's height over this tube's own floor (its cross-section's, tunnel.c).
+// through as a trench); but a passage's gives way where the two are at one height (givesWay). The cap past an end opening
+// into the other (T_CAP) goes wherever it lies in that one's room, not only from MEET_IN in (5.18m: where the branch's
+// crown stood 0.12 m under the cavern's vault its cap's top stayed, a band across the top of the way into the cavern, seen
+// from the branch but not from the cavern, which it faces away from). `own`: the point's height over this tube's own floor
+// (its cross-section's, tunnel.c).
+// Walking passages (5.22c) are boxes, and their pieces have them to the centimetre (cuts.js FINE_OFF): the opening is as
+// wide as the room but for MEET_SNUG, and runs from the other's very floor to its ceiling: under a side way's higher floor
+// the wall stays, as its step. (With a hand's width of each past the other, a white pillar stood at every corner and a
+// strip hung under the ceiling; from MEET_UNDER under the floor, a black slit showed along it.) Walls go right up to the
+// other's ceiling, not MEET_SNUG short of it: that much stayed, a bright line under it. And where one opens into another,
+// that one's ceiling stays whole, with the lamps on it (staysOf), but where the side way's rises more than MEET_HEAD over it,
+// as over stairs up out of its middle. (With each cut along the other's room, both were gone where the side way's ceiling
+// was 1.5 to 5 cm the higher: a hole at 73 of the 132 joints in 20 towns, up to 21 m² by Fribourg's station.)
 const MEET_IN : f32 = 0.1;
 const MEET_FIT : f32 = 0.99;
 const MEET_UNDER : f32 = 0.08;
 const MEET_TIE : f32 = 0.05;
 const MEET_OVER : f32 = 0.02;
+const MEET_SNUG : f32 = 0.015;
+const MEET_HEAD : f32 = 0.5;
+// Metres a side way's ceiling runs on over the edge of the one it opens into, its floor under that one's, where it lies
+// MEET_HAIR behind it or more: between two ceilings half a centimetre apart, one ending where the other begins, was a crack.
+// Elsewhere MEET_LAP: more than a piece runs on past its end (cuts.js RUN_ON) or lies off its mesh.
+const MEET_EDGE : f32 = 0.3;
+const MEET_HAIR : f32 = 0.001;
+const MEET_LAP : f32 = 0.03;
 
-fn inMeets(rel : vec3f, own : f32, onTop : bool, grow : f32) -> bool {
+// `lift`: metres over where it is a point is looked at, against every other, and further against one whose ceiling gives
+// way to this mesh's; it must lie over the other's floor itself (a stair's floor may pass right over the ceiling).
+fn inMeets(rel : vec3f, own : f32, onTop : bool, grow : f32, lift : vec2f) -> bool {
   let q = slotPoint(rel);
   if (q.w == 0.0) { return false; }
   let last = min(cutSlot.count, CUT_MOST);
   for (var i = 0u; i < last; i++) {
-    let r = cutAt(cutSlot.list[i], q.xyz, grow, MEET_FIT, false);
+    let c = cutSlot.list[i];
+    let up = lift.x + select(0.0, lift.y, staysOf(c) == STAYS_MESH);
+    let r = cutAt(c, q.xyz + vec3f(0.0, 0.0, up), grow, MEET_FIT, false);
     if (r.z == 0.0) { continue; }
-    let under = select(select(-MEET_OVER, MEET_UNDER, abs(own - r.y) <= MEET_TIE), -MEET_TIE, onTop);
-    if (r.y >= -under) { return true; }
+    let under = select(select(select(-MEET_OVER, MEET_UNDER, abs(own - r.y) <= MEET_TIE), 0.0, tube.look == LOOK_FOOT), -MEET_TIE, onTop);
+    if (r.y - max(up, 0.0) >= -under) { return true; }
+  }
+  return false;
+}
+
+// Whether a place lies in the room of a bore whose floor and ceiling stay, MEET_LAP or more from its walls.
+fn inStaying(at : vec2f) -> bool {
+  let last = min(cutSlot.count, CUT_MOST);
+  for (var i = 0u; i < last; i++) {
+    let c = cutSlot.list[i];
+    if (staysOf(c) != STAYS_BORE) { continue; }
+    let on = onCut(c, at);
+    if (on.within && mix(c.halfA, c.halfB, on.share) - abs(on.right) >= MEET_LAP) { return true; }
+  }
+  return false;
+}
+
+// Whether a passage's floor or ceiling gives way at a pixel (5.22c): in the room of the tube it opens into (cuts.js
+// meetOf), at that one's floor or by MEET_TIE at most over it (lower, it runs on under it: no slit under that one's edge),
+// or at its ceiling or by MEET_TIE at most under it (higher, it closes the room over that one's edge): each is laid along
+// its own way, and the two showed through each other. The room's edge is a wall beside its way or, ahead and behind, where it
+// ends or gets narrower (a line of dark dots across the ceiling where Lugano's main passage goes on as stairs).
+fn givesWay(rel : vec3f, ceiling : bool) -> bool {
+  let q = slotPoint(rel);
+  if (q.w == 0.0) { return false; }
+  let last = min(cutSlot.count, CUT_MOST);
+  for (var i = 0u; i < last; i++) {
+    let c = cutSlot.list[i];
+    if (staysOf(c) != STAYS_BORE) { continue; }
+    let on = onCut(c, q.xy);
+    if (!on.within) { continue; }
+    let h = q.z - mix(c.a.z, c.b.z, on.share);
+    let over = h - mix(c.outA.x, c.outB.x, on.share);
+    // (Its comparisons in brackets: `h < …, over >` reads as a type's.)
+    if (!select(h > -MEET_SNUG && (h < MEET_TIE), over > -MEET_TIE && (over < 0.5 * MEET_SNUG), ceiling)) { continue; }
+    let edge = select(MEET_LAP, MEET_EDGE, select(-h, over, ceiling) > MEET_HAIR);
+    if (mix(c.halfA, c.halfB, on.share) - abs(on.right) < edge) { continue; }
+    if (inStaying(q.xy + on.way * edge) && inStaying(q.xy - on.way * edge)) { return true; }
   }
   return false;
 }
@@ -864,10 +1014,7 @@ override MEET_SHOW : bool = false;
 
 @fragment
 fn fsMeet(in : VSOut) -> @location(0) vec4f {
-  let dmx = dpdx(in.merc);
-  let dmy = dpdy(in.merc);
-  let fw = max(fwidth(in.along), 1e-3);
-  let fa = max(fwidth(in.ah.x) + fwidth(in.ah.y), 1e-3);
+  let p = tPixel(in);
   // (What of it stands over the ground near its portals, as fsClip.)
   if (tOverGround(in)) { discard; }
   let onTop = in.material == T_WALKWAY && dot(normalize(in.normal), localUp(in.world)) > 0.7;
@@ -876,14 +1023,22 @@ fn fsMeet(in : VSOut) -> @location(0) vec4f {
   // the other's room, which it ran into, and the two met with a gap or a step). Its fittings on the walls and in the
   // vault (handrails, the overhead line) go with the walls.
   let track = in.material == T_BED || in.material == T_RAIL;
-  var leftOut = false;
-  if (!track && in.material != T_FLOOR) {
+  let foot = tube.look == LOOK_FOOT;
+  let ceiling = in.material == T_CEILING;
+  var leftOut = foot && (ceiling || in.material == T_FLOOR) && givesWay(in.rel, ceiling);
+  if (!leftOut && !track && in.material != T_FLOOR) {
     let fitting = in.material == T_FIXTURE || in.material == T_INSULATOR;
-    leftOut = inMeets(in.rel, in.ah.y, onTop, select(select(-MEET_IN, 0.0, in.material == T_CAP), MEET_FITTING, fitting));
+    let grow = select(select(-select(MEET_IN, MEET_SNUG, foot), 0.0, in.material == T_CAP), MEET_FITTING, fitting);
+    var lift = vec2f(0.0);
+    if (foot && in.material == T_WALL && in.ah.y > 0.5 * tube.spring) {
+      lift.x = -MEET_SNUG - select(0.0, MEET_HAIR, in.ah.y > tube.spring - MEET_HAIR);
+    }
+    if (foot && (ceiling || in.material == T_LAMP || (fitting && in.ah.y > 0.5 * tube.crown))) { lift.y = MEET_HEAD + max(grow, 0.0); }
+    leftOut = inMeets(in.rel, in.ah.y, onTop, grow, lift);
   }
   if (leftOut && !MEET_SHOW) { discard; }
   tNoMarks = in.material == T_FLOOR && onOther(in.rel);
-  let c = tShade(in, dmx, dmy, fw, fa);
+  let c = tShade(in, p);
   if (leftOut) {
     let stripe = select(0.35, 1.0, fract((in.along + in.ah.y) * 0.5) < 0.5);
     return vec4f((c.rgb * vec3f(1.4, 0.2, 1.4) + vec3f(0.03, 0.0, 0.03)) * stripe, c.a);
@@ -891,9 +1046,17 @@ fn fsMeet(in : VSOut) -> @location(0) vec4f {
   return c;
 }
 
-fn tShade(in : VSOut, dmx : vec2f, dmy : vec2f, fw : f32, fa : f32) -> vec4f {
+// The end of a tube's lining round its mouth (clips.js ringMesh) where others' bores reach into the tube's: none of it stands
+// in their rooms, as none of its walls does (mouths side by side, 5.22c: tunnels/beside.js).
+@fragment
+fn fsRing(in : VSOut) -> @location(0) vec4f {
+  let p = tPixel(in);
+  if (inMeets(in.rel, in.ah.y, false, -select(MEET_IN, MEET_SNUG, tube.look == LOOK_FOOT), vec2f(0.0))) { discard; }
+  return tShade(in, p);
+}
+
+fn tShade(in : VSOut, p : TPx) -> vec4f {
   let n = normalize(in.normal);
-  let p = tPixel(in, fw, fa);
   var colour : vec3f;
   if (in.material == T_DARK) {
     // Far down the tube, beyond what is built: the dark a tunnel goes to (and a jet fan's duct).
@@ -902,20 +1065,22 @@ fn tShade(in : VSOut, dmx : vec2f, dmy : vec2f, fw : f32, fa : f32) -> vec4f {
     colour = tCollar(in, p) * tOpenLight(n, in.world);
   } else if (in.material == T_WING) {
     colour = tWing(in, p) * tOpenLight(n, in.world);
-  } else if (in.along < tube.portals.x - 0.05 || in.along > tube.portals.y + 0.05) {
+  } else if (tPit <= 0.0 && (in.along < tube.portals.x - 0.05 || in.along > tube.portals.y + 0.05)) {
     // Out of a portal (5.17u: its cutting's floor, its tracks on it), in the open: lit as the ground round it is, the
     // ballast as light as it is in the photo's daylight (5.17v: a flat dark gray against the photo).
     let lift = select(1.0, 1.6, in.material == T_FLOOR || in.material == T_BED);
-    colour = tSurface(in, p, dmx, dmy, n).albedo * lift * tOpenLight(n, in.world);
+    colour = tSurface(in, p, n).albedo * lift * tOpenLight(n, in.world);
   } else {
-    let s = tSurface(in, p, dmx, dmy, n);
+    let s = tSurface(in, p, n);
     let lit = tLamps(in, n, s.shine);
     // (And the lamps' light thrown back by the floor and the walls: no face in a lit tunnel is black, 5.17p; a
     // luminaire's housing beside its lamp, what its glass spills and the bright vault round it throws back: else its
     // sides black against the glow, as live.)
     let spill = tube.lampColour * select(0.0, 0.3 * exp(-lit.near / 0.5), in.material == T_FIXTURE);
-    colour = s.albedo * ((lit.diffuse + spill + vec3f(0.003) + tube.lampColour * 0.004) * tube.interior + tDaylight(in, n)) +
-      (s.ks * lit.glint + s.glow + tLuminaire(in, fw, fa)) * tube.interior;
+    var day = tDaylight(in, n);
+    if (tPit > 0.0) { day = mix(day, tPitLight(in, p, n), tPit); }
+    colour = s.albedo * ((lit.diffuse + spill + vec3f(0.003) + tube.lampColour * 0.004) * tube.interior + day) +
+      (s.ks * lit.glint + s.glow + tLuminaire(in, p.fw, p.fa)) * tube.interior;
   }
   // (In front of a road tunnel's hillside its floor and kerbs lie in the open, and its floor runs on in as that: tFront.)
   if (tOpen > 0.01) { colour = mix(colour, tFront(in, p, n, tWalkway(p, n, localUp(in.world), 0.0)), tOpen); }

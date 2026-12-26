@@ -1,14 +1,15 @@
 /* mesh.js — a tube's points made ready for its mesh, and the mesh made
  * (wasm/src/tunnel.c, on a decode thread).
  *
- * The render thread knows the tube's spine (groups.js, every 2 m), its
- * floor along it (fit.js: kept under the ground) and its cross-section; the
+ * A tube built has its line (line.js, a point every 2 m or less), its floor
+ * along it (fit.js: kept under the ground) and its cross-section; the
  * mesh needs a ring only where something changes: the way turns, the floor
  * bends, the bore widens or its middle moves. `meshPoints` keeps a spine
  * point where the way has turned by TURN since the last one kept, the floor
  * strayed BEND from the grade it had there, the width or the middle moved by
  * SHIFT, or KEEP_MOST metres have passed (tunnel.c adds rings every
- * ringStep between them), and gives each its floor height, its Web Mercator
+ * ringStep between them), and where the floor or the line would else be drawn
+ * more than FLOOR_OFF or LINE_OFF off; it gives each its floor height, its Web Mercator
  * position (reference pixels at `zoom` from the mesh's origin, for the roads
  * painted on the floor) and how wide the bore is there against one line.
  */
@@ -17,13 +18,21 @@ import { TUBE_POINT, LINE_FLOATS, LINE_MOST } from './groups.js';
 import { mercX, mercY, worldPixels } from '../imagery/mercator.js';
 
 export const POINT_DOUBLES = 16;
-/* How each end of a mesh is finished (tunnel.c END_*). */
-export const MESH_END = { JOIN: 0, PORTAL: 1, WALL: 2, DARK: 3 };
+/* How each end of a mesh is finished (tunnel.c END_*, its lower two bits). One up at the ground (TOP, 5.22c: a wall, its
+ * third bit set) has a stone face across it: what of that stands over the ground is not drawn (clips.js), what is left is
+ * the last step of its stairs, however high the ground as drawn lies there. */
+export const MESH_END = { JOIN: 0, PORTAL: 1, WALL: 2, DARK: 3, TOP: 6 };
 
 const TURN = 0.012;        // radians
 const SHIFT = 0.08;        // metres
 const BEND = 0.08;         // metres the floor strays from its grade at the last point kept
+const SHARP = 0.02;        // and no more than this at the sample before: it bends right there (a stair starts), kept too
 const KEEP_MOST = 40;      // metres
+/* Metres the floor and the line as drawn, straight from one point kept to the next, lie off the tube's own at most: a body
+ * walks on that floor and stops at those walls (placed.js). (5.22c. By the rules above alone the floor drawn lay 5 cm and
+ * more off it in 61 of 214 tubes of four towns, 0.8 m at most, and the level foot of a ramp by Lugano's station was drawn
+ * as part of its slope, a wedge lying in the passage it opens into.) */
+const FLOOR_OFF = 0.01, LINE_OFF = 0.02;
 /* Metres a junction cavern's end wall takes (5.18m): where the bore's width steps from one sample to the next, a point
  * this far from the wider one carries the narrower one's bore, so the wall is a plane at the wider sample, not a slope
  * over the samples' spacing (2 m) across the branch's tube that starts there (its walls inside the slope were left
@@ -37,11 +46,12 @@ export const FACE_STEP = 0.05;
 /* Metres a track's middle stays in from the edge of the floor (tunnel.c TRACK_EDGE: half a sleeper and some). Lines
  * more than WALK_WIDE wider than one (tunnel.c walkway_at) have their walkways gone, smoothly from one line. */
 const TRACK_EDGE = 1.5, WALK_WIDE = 0.12;
-const EQUATOR = 2 * Math.PI * 6378137;
+const EQUATOR = 2 * Math.PI * 6378137, M_LAT = 111132;
+const metresLon = (lat) => 111320 * Math.cos((lat * Math.PI) / 180);
 
 /**
  * The mesh's points from a stretch of a tube.
- * @param tube     groups.js tube (points: lon, lat, s, offset, extra)
+ * @param tube     the tube as built (mouths.js; points: lon, lat, s, offset, extra)
  * @param floorAt  (s along this tube) => floor height, metres above the ellipsoid
  * @param half     one line's half-width of the cross-section (sections.js), metres
  * @param zoom     the imagery reference zoom the Mercator positions are in
@@ -54,7 +64,7 @@ const EQUATOR = 2 * Math.PI * 6378137;
  * @returns { points: Float64Array (POINT_DOUBLES each), count, origin: { lon, lat, h, mx, my } }
  */
 export function meshPoints(tube, floorAt, half, zoom, from = 0, to = Infinity, low = null, facing = null) {
-  const p = smoothed(tube.points, half), n = p.length / TUBE_POINT, world = worldPixels(zoom);
+  const p = Float64Array.from(tube.points), n = p.length / TUBE_POINT, world = worldPixels(zoom);
   const dirAt = (k) => {
     const a = Math.max(0, k - 1) * TUBE_POINT, b = Math.min(n - 1, k + 1) * TUBE_POINT;
     const m = Math.cos((p[a + 1] * Math.PI) / 180);
@@ -111,8 +121,16 @@ export function meshPoints(tube, floorAt, half, zoom, from = 0, to = Infinity, l
   let last = k0, lastDir = dirAt(k0), lastFloor = floorAt(p[k0 * TUBE_POINT + 2]), lastGrade = gradeAt(p[k0 * TUBE_POINT + 2]);
   for (let k = k0 + 1; k < k1; k++) {
     const d = dirAt(k), turned = Math.acos(Math.min(1, d[0] * lastDir[0] + d[1] * lastDir[1]));
-    const o = k * TUBE_POINT, l = last * TUBE_POINT, s = p[o + 2];
-    const bent = Math.abs(floorAt(s) - (lastFloor + lastGrade * (s - p[l + 2]))) > BEND;
+    const o = k * TUBE_POINT, l = last * TUBE_POINT, s = p[o + 2], stray = (at) => Math.abs(floorAt(at) - (lastFloor + lastGrade * (at - p[l + 2])));
+    const bent = stray(s) > BEND;
+    // (Where a stair starts, the last sample before it is where the floor bends: up to 5.22b the one after it, half a
+    // metre on, and the drawn floor ran 0.28 m over it.)
+    if (bent && k - 1 > last && stray(p[o - TUBE_POINT + 2]) < SHARP) {
+      const s1 = p[o - TUBE_POINT + 2];
+      keep.push(k - 1); last = k - 1; lastDir = dirAt(k - 1); lastFloor = floorAt(s1); lastGrade = (floorAt(s) - lastFloor) / (s - s1);
+      k--;
+      continue;
+    }
     // (And where the count of its lines changes, or one of them moves: its tracks, 5.17o; each, 5.17q.)
     let linesMoved = L !== null && L[k * LINE_FLOATS] !== L[last * LINE_FLOATS];
     for (let i = 1; L !== null && !linesMoved && i < LINE_FLOATS; i++) {
@@ -133,6 +151,12 @@ export function meshPoints(tube, floorAt, half, zoom, from = 0, to = Infinity, l
     }
   }
   if (k1 > k0) keep.push(k1);
+  // And between two of them the sample furthest off the straight way from one to the other, until none is too far off.
+  const sampleOf = (e) => (typeof e === 'number' ? e : e.at);
+  for (let i = 0; i + 1 < keep.length;) {
+    const k = furthestOff(p, floorAt, sampleOf(keep[i]), sampleOf(keep[i + 1]));
+    if (k < 0) i++; else keep.splice(i + 1, 0, k);
+  }
   // An end's last FACE_STEP along `facing`: a point that far in from it that way, with its bore and lines (tunnel.c: a
   // ring faces along the stretch from it), so the end ring, its cap past it and its room's end (cuts.js) face there.
   const sOf = (e) => (typeof e === 'number' ? p[e * TUBE_POINT + 2] : e.shift ? p[e.at * TUBE_POINT + 2] + e.ds
@@ -155,7 +179,7 @@ export function meshPoints(tube, floorAt, half, zoom, from = 0, to = Infinity, l
     let lon, lat, s;
     if (made && e.shift) {
       const a = e.at * TUBE_POINT;
-      lon = p[a] + e.shift[0] / (111320 * Math.cos((p[a + 1] * Math.PI) / 180)); lat = p[a + 1] + e.shift[1] / 111132; s = sOf(e);
+      lon = p[a] + e.shift[0] / metresLon(p[a + 1]); lat = p[a + 1] + e.shift[1] / M_LAT; s = sOf(e);
     } else {
       const a = (made ? e.at : e) * TUBE_POINT, b = (made ? e.toward : e) * TUBE_POINT, f = made ? e.f : 0;
       lon = p[a] + (p[b] - p[a]) * f; lat = p[a + 1] + (p[b + 1] - p[a + 1]) * f; s = p[a + 2] + (p[b + 2] - p[a + 2]) * f;
@@ -177,14 +201,31 @@ export function meshPoints(tube, floorAt, half, zoom, from = 0, to = Infinity, l
   return { points: out, count: keep.length, origin };
 }
 
+/* The sample between samples a and b of a tube (TUBE_POINT numbers each) furthest off the straight way from the one to the
+ * other, its floor against FLOOR_OFF, its place against LINE_OFF; -1 where all lie within them. */
+function furthestOff(p, floorAt, a, b) {
+  const at = (k, i) => p[k * TUBE_POINT + i], span = at(b, 2) - at(a, 2), m = metresLon(at(a, 1));
+  if (b - a < 2 || !(span > 1e-6)) return -1;
+  const dx = (at(b, 0) - at(a, 0)) * m, dy = (at(b, 1) - at(a, 1)) * M_LAT, l = Math.hypot(dx, dy) || 1, from = floorAt(at(a, 2)), rise = floorAt(at(b, 2)) - from;
+  let most = 1, worst = -1;
+  for (let k = a + 1; k < b; k++) {
+    const x = (at(k, 0) - at(a, 0)) * m, y = (at(k, 1) - at(a, 1)) * M_LAT;
+    const off = Math.max(Math.abs(floorAt(at(k, 2)) - from - (rise * (at(k, 2) - at(a, 2))) / span) / FLOOR_OFF, Math.abs(x * dy - y * dx) / l / LINE_OFF);
+    if (off > most) { most = off; worst = k; }
+  }
+  return worst;
+}
+
 /** How wide a bore is against one line (its walls scaled out, sections.js outlineAt), where its lines spread `spread`
  *  metres either side of its middle: as its walls need round them, and as its floor (`low`: sections.js, one line's:
  *  `inner` between its kerbs, `full` where its walkways have given way; null: the walls only) needs to hold the
  *  outermost tracks TRACK_EDGE in from its edge, as tunnel.c tracks_at keeps them: from the kerbs while the walkways
  *  stand, from the walls where they are gone (5.18x: from the kerbs everywhere, the Ceneri base tunnel's bore at its
- *  north portal was 25.6 m wide where its tracks need 19 m, its sides over the ground beside them). */
+ *  north portal was 25.6 m wide where its tracks need 19 m, its sides over the ground beside them). A passage's
+ *  (`low.free`, 5.22c) as its walls need only. */
 export function boreWide(half, spread, low = null) {
   const walls = (half + spread) / half;
+  if (low?.free) return walls;
   const inner = low?.inner ?? low?.half ?? 0, full = Math.max(inner, low?.full ?? low?.half ?? 0);
   if (!(inner > 0) || !(spread > 0.05)) return walls;
   const room = (w) => (inner + (full - inner) * (1 - walkwayAt(w))) * w - TRACK_EDGE;
@@ -200,49 +241,6 @@ export function boreWide(half, spread, low = null) {
 export function walkwayAt(wide) {
   const t = (wide - 1) / WALK_WIDE;
   return t <= 0 ? 1 : t >= 1 ? 0 : 1 - t * t * (3 - 2 * t);
-}
-
-/* The spine smoothed over a stretch as long as the bore is wide there and
- * at least SMOOTH_LEAST (a tent either side): the lines' kinks at nodes and
- * joins (a few metres' stub) would fold a wide bore's inner side, which
- * cannot turn tighter than its half-width. The bore's middle and width stay
- * where they were measured. Its ends stay where they are. */
-const SMOOTH_LEAST = 8;
-
-/** A tube's spine as its mesh runs (TUBE_POINT doubles a point, as the tube's): where the terrain is opened follows it (fit.js). */
-export function spineOf(tube, half) {
-  return smoothed(tube.points, half);
-}
-
-/* The bore's middle at s along a spine (TUBE_POINT doubles a point): [lon, lat], its offset right of the line (and
- * `across` metres further right). */
-export function middleAt(p, n, s, across = 0) {
-  let k = 0;
-  while (k + 2 < n && p[(k + 1) * TUBE_POINT + 2] < s) k++;
-  const a = k * TUBE_POINT, b = Math.min(n - 1, k + 1) * TUBE_POINT, span = p[b + 2] - p[a + 2];
-  const t = span > 1e-9 ? Math.min(1, Math.max(0, (s - p[a + 2]) / span)) : 0;
-  const lon = p[a] + (p[b] - p[a]) * t, lat = p[a + 1] + (p[b + 1] - p[a + 1]) * t, off = p[a + 3] + (p[b + 3] - p[a + 3]) * t + across;
-  const m = 111320 * Math.cos((lat * Math.PI) / 180), dx = (p[b] - p[a]) * m, dy = (p[b + 1] - p[a + 1]) * 111132, l = Math.hypot(dx, dy) || 1;
-  return [lon + (off * dy) / l / m, lat - (off * dx) / l / 111132];
-}
-
-function smoothed(points, half) {
-  const n = points.length / TUBE_POINT, out = Float64Array.from(points);
-  if (n < 3) return out;
-  const lat0 = points[1], m = Math.cos((lat0 * Math.PI) / 180);
-  const step = Math.max(0.1, (points[(n - 1) * TUBE_POINT + 2] - points[2]) / (n - 1));
-  for (let k = 1; k + 1 < n; k++) {
-    const o = k * TUBE_POINT, reach = Math.max(SMOOTH_LEAST, 1.5 * (half + points[o + 4]) + Math.abs(points[o + 3]));
-    const r = Math.min(Math.round(reach / step), k, n - 1 - k);
-    if (r < 1) continue;
-    let sw = 0, sx = 0, sy = 0;
-    for (let j = -r; j <= r; j++) {
-      const w = r + 1 - Math.abs(j), q = (k + j) * TUBE_POINT;
-      sw += w; sx += w * points[q] * m; sy += w * points[q + 1];
-    }
-    out[o] = sx / sw / m; out[o + 1] = sy / sw;
-  }
-  return out;
 }
 
 /**
@@ -263,7 +261,8 @@ function smoothed(points, half) {
  *                 5.17v), head: Float32Array(HEAD_N), its headwall's top over the floor across, wall to wall }),
  *                 bedTop (metres a railway's ballast bed stands over the floor, as the open track's, 5.18c; 0 drawn on
  *                 the floor), ceilFrom, ceilTo (metres along the tube its ventilation ceiling runs from and to,
- *                 sections.js ceilingSpan; from end to end by default) }
+ *                 sections.js ceilingSpan; from end to end by default), stairs (null, or { up: metres high a passage's
+ *                 steps are where its floor climbs as stairs do, rail: metres over their edges a handrail runs }, 5.22c) }
  * @param points   meshPoints' points
  * @param profile  the cross-section (sections.js points)
  * @param copy     (Uint8Array) => a copy that can be handed over
@@ -309,7 +308,7 @@ export function buildTunnelMesh(core, spec, points, profile, copy = (u8) => u8.s
   const rise = pair(spec.rise, [0, 0]);
   dv.setUint32(0, points.length / POINT_DOUBLES, true);
   dv.setUint32(4, profile.length / 4, true);
-  dv.setUint32(8, (spec.ends[0] & 3) | ((spec.ends[1] & 3) << 2), true);
+  dv.setUint32(8, (spec.ends[0] & 3) | ((spec.ends[1] & 3) << 2) | ((spec.ends[0] >> 2) << 4) | ((spec.ends[1] >> 2) << 5), true);
   dv.setFloat32(12, spec.spring, true);
   dv.setFloat64(16, spec.origin[0], true);
   dv.setFloat64(24, spec.origin[1], true);
@@ -344,6 +343,8 @@ export function buildTunnelMesh(core, spec, points, profile, copy = (u8) => u8.s
   dv.setFloat32(156, spec.wallY ?? 0, true);
   dv.setFloat32(160, spec.ceilFrom ?? -1e9, true);
   dv.setFloat32(164, spec.ceilTo ?? 1e9, true);
+  dv.setFloat32(168, spec.stairs?.up ?? 0, true);
+  dv.setFloat32(172, spec.stairs?.rail ?? 0, true);
   const status = core.exports.tunnel_mesh(specOff, pointsOff, profileOff, resOff);
   core.sync();
   if (status !== 0) throw new Error(`tunnel mesh failed (${status})`);

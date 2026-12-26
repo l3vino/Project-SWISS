@@ -63,6 +63,15 @@ typedef struct {
   float line;             /* the line it belongs to (an integer) */
 } RoadPiece;
 
+/* Two kinds of lines are no ways, and lie where their pins say (shape.c): the earth filled in over a tunnel's tube
+ * (js/engine/vector/portals.js FILL_PRIORITY), which only ever raises the ground, and the way kept clear in front of a
+ * mouth (CLEAR_PRIORITY), which only ever lowers it. */
+#define FILL_PRIORITY 1.0
+#define CLEAR_PRIORITY 2.0
+INLINE int raises_only(double priority) { return priority > FILL_PRIORITY - 0.5 && priority < FILL_PRIORITY + 0.5; }
+INLINE int lowers_only(double priority) { return priority > CLEAR_PRIORITY - 0.5 && priority < CLEAR_PRIORITY + 0.5; }
+INLINE int by_pins(double priority) { return raises_only(priority) || lowers_only(priority); }
+
 /* A point of a line's given profile (Stage 5.18d: a railway's height along it, the same for every tile it crosses;
  * js/engine/tunnels/rail-profiles.js makes it, js/engine/vector/pieces.js hands it on): sorted by line, then by s;
  * a NaN height is a break (a bridge or a tunnel between two stretches on the ground). */

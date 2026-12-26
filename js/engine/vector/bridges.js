@@ -92,7 +92,7 @@ export function bridgeRuns(cpu) {
 /**
  * The pins and gaps of a block's bridges (see the top), and the decks' tops
  * along its railways' bridges, from the decks known now: { pins: Float32Array
- * (PIN_FLOATS each) or null, gaps: Map of segment → [s from, s to] or null,
+ * (PIN_FLOATS each) or null, gaps: Map of segment → [s from, s to, …] or null,
  * profiles: Map of segment → its run's deckProfile or null, sig: a number
  * that changes when they do }.
  * @param cpu    { block, z, x, y } (a detail tile's CPU copy)
@@ -190,7 +190,8 @@ export function pinsFor(cpu, runs, decks, kinds = null) {
       // centimetres: not worth cutting the terrain again).
       h = Math.imul(h ^ Math.round(sLast * 2), 16777619);
       h = Math.imul(h ^ Math.round(zPin * 10), 16777619);
-      // The deck stops before the line's bridge does: the rest on a bank.
+      // The deck stops before the line's bridge does: the rest on a bank, each end's its own (up to 5.22b2 a bridge of
+      // one segment with a rest at both ends stood on a dam from end to end, across whatever it goes over).
       if (dir * (end - sLast) > 0.5 && dir * (end - sLast) <= GAP_MOST) {
         const lo = Math.min(sLast, end), hi = Math.max(sLast, end);
         for (let k = 0; k < run.count; k++) {
@@ -199,7 +200,7 @@ export function pinsFor(cpu, runs, decks, kinds = null) {
           if (to - from <= 0.05) continue;
           gaps ??= new Map();
           const was = gaps.get(run.first + k);
-          gaps.set(run.first + k, was ? [Math.min(was[0], from), Math.max(was[1], to)] : [from, to]);
+          if (was) was.push(from, to); else gaps.set(run.first + k, [from, to]);
           h = Math.imul(h ^ ((run.first + k) * 31 + Math.round(from * 10)), 16777619);
         }
       }

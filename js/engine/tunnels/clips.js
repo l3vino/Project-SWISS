@@ -29,6 +29,10 @@
  * out past its widest, CLIP_ACROSS apart or CLIP_COLS at most. The shader reads a pixel's ground between the grid's
  * four nearest (bilinear) and leaves the pixel out where it stands over that.
  *
+ * A passage's end up at the ground (5.22c, its stairs or its ramp: TUBE_END.TOP) has a grid of its own (topGrid): no
+ * slice, no lining's end; its walls run up to the ground as drawn, and its ceiling begins where the ground reaches it. So
+ * it is a hole in the ground that runs in under it, nothing of it standing over the ground.
+ *
  * As the portals' checks: every LIFT_EVERY frames, CLIP_MS at a time, the tubes drawn in turn; a portal's grid is made
  * again only once the ground drawn under it has changed (the tiles drawn at its corners and middle, as indexed: the
  * view's detail, a tile cut again) or its tube was placed again (a new copy). Where the ground drawn there is not all
@@ -38,16 +42,19 @@
 
 import { geodeticToEcef, enuBasis } from '../../core/math.js';
 import { TUBE_END, TUBE_POINT } from './groups.js';
-import { spineOf, boreWide, walkwayAt } from './mesh.js';
+import { boreWide, walkwayAt } from './mesh.js';
 import { AXIS_OUT, FACE_LEVEL } from './fit.js';
 import { FRONT_IN } from './cuts.js';
-import { vaultUp, wallRound, MATERIAL } from './sections.js';
+import { vaultUp, wallRound, MATERIAL, ROOF_UNDER } from './sections.js';
 
 /* Rows: metres apart, at most so many; metres out past the mouth the first lies. Columns: metres apart at most, at most
  * so many (odd: one over the middle), metres past the tube's widest the outer ones lie. The ground stays over the
  * vault where it is CLIP_CLEAR over its crown at every column for CLIP_RUN rows. */
 export const CLIP_STEP = 0.5, CLIP_ROWS = 64, CLIP_COLS = 17, CLIP_FLOATS = CLIP_ROWS * CLIP_COLS;
 const CLIP_OUT = 0.5, CLIP_ACROSS = 0.75, CLIP_PAST = 0.5, CLIP_CLEAR = 1, CLIP_RUN = 3;
+/* An end up at the ground: metres its walls and ceiling reach over the ground there (no slit between the two), metres in
+ * past where its roof begins its grid runs at the least, and metres between its rows where that leaves enough of them. */
+const TOP_LAP = 0.04, TOP_IN = 3, TOP_STEP = 0.25;
 /* Milliseconds a run may take; metres in the places a grid is stamped by reach. */
 const CLIP_MS = 2, CLIP_STAMP_IN = 12;
 /* tunnel.wgsl CLIP_SLACK: metres a pixel may stand over the grid's value and still be drawn. What a grid's cell in
@@ -72,10 +79,9 @@ const SLICE_LEAN = 2, SLICE_LEAN_LEAST = 0.01, SLICE_TURN = 1, SLICE_LEAST = 3, 
 const FLOOR_UNDER = 0.3, WALK_STANDS = 0.5;
 /* The lining's end (5.18v): metres it stands out of the ground (up from it, and out of a face along the tube: a row of
  * the grid); its thickness, the tube's roof's (fit.js collarWidth) within these; metres between the rows of corners
- * along its outer side. Where the
- * ground over the tube is its roof (it lies the tube's headroom and ROOF_UNDER over the floor and under ROOF_SLOPE:
- * terrain.wgsl roofOver, ROOF_STEEP), no lining stands out of it. (5.18v's fix, his words: "tunnel's rings have
- * artifacts") Its points lie RING_STEP apart at most round the outline, each where the tube is cut: at the profile's
+ * along its outer side. Where the ground over the tube is its roof (it lies the tube's headroom and ROOF_UNDER over the
+ * floor and under 20°: terrain.wgsl roofOver, ROOF_STEEP), no lining stands out of it. (5.18v's fix, his words:
+ * "tunnel's rings have artifacts") Its points lie RING_STEP apart at most round the outline, each where the tube is cut: at the profile's
  * own points only (1.25 to 2.3 m apart round the Ceneri base tunnel's north portal) it ran straight between them while
  * the cut lining curved, a blade standing out beside the mouth, slits into the tube behind it, flat facets. Its outer
  * side runs on in until the ground is RING_BURY over it (the terrain's own triangles lie under the grid's here and
@@ -84,7 +90,6 @@ const FLOOR_UNDER = 0.3, WALK_STANDS = 0.5;
  * under the ring and under the walkway, nothing beneath it). */
 export const RING_OUT = 0.5;
 const RING_LEAST = 0.3, RING_MOST = 0.8, RING_ROW = 1, RING_STEP = 0.25, RING_BURY = 0.3, RING_FOOT = 0.5;
-const ROOF_UNDER = 0.5, ROOF_SLOPE = Math.tan((20 * Math.PI) / 180);
 /* (5.18v's second fix, his words: "it's still jagged") Passes of the blur that fills the cut's notches and shaves the
  * ground's peaks (pushGrid); how much of the ground round a point's end must be the roof for no lining to stand out
  * there; metres round the outline a gap in the ring may be and be filled, and a piece of it must be and be kept (the
@@ -102,6 +107,63 @@ const STRIDE = 52;
  * tunnel's ways right after them, and from MOUTH_AT on its mouth's rows (mouthRows; NO_SLICE: none). */
 export const MOUTH_AT = 2 * CLIP_FLOATS, MOUTH_FLOATS = 20, CLIP_SLOT_FLOATS = MOUTH_AT + MOUTH_FLOATS, NO_SLICE = 1e3;
 
+/* The ground as drawn over a placed tube's floor by its end e, on a grid: rows `step` metres apart along it from `from`
+ * metres in (out of a portal negative) until it stays CLIP_CLEAR over its crown for CLIP_RUN of them past `past` metres in,
+ * `most` at most; columns across it out past its widest, `onWalls` one on each of its walls and one out of it. { d0: from,
+ * step, rows, c0, cStep, cols, ground (rows × cols) }, or null where the ground at one of its places is not known (that
+ * place handed to `missing`). */
+function groundGrid(t, e, { from, step = CLIP_STEP, most, past = 0, onWalls = false }, groundAt, missing) {
+  const end = t.ends[e], f = t.fit[e], L = t.length, wide = f.wide ?? (f.side || f.half);
+  const spine = t.points, n = spine.length / TUBE_POINT, at = { k: e ? n - 2 : 0 };
+  const side = Math.min((CLIP_COLS - 3) / 2, Math.ceil(wide / CLIP_ACROSS)), W = onWalls ? wide * (1 + 1 / side) : wide + CLIP_PAST;
+  const cols = onWalls ? 2 * side + 3 : Math.min(CLIP_COLS, 2 * Math.ceil(W / CLIP_ACROSS) + 1), c0 = -W, cStep = (2 * W) / (cols - 1);
+  // Out of the portal: from the bore's middle at its end along its way out, the floor rising as its approach does.
+  const sEnd = e ? L : 0, mouth = frameOf(spine, n, sEnd, { k: at.k }), floorEnd = t.floorAt(sEnd);
+  const outX = end.dirX, outY = end.dirY, rX = e ? end.dirY : -end.dirY, rY = e ? -end.dirX : end.dirX;
+  const ground = new Float32Array(most * cols), top = f.crown + CLIP_CLEAR;
+  let rows = 0, over = 0;
+  for (let i = 0; i < most; i++) {
+    const d = from + i * step, s = e ? L - d : d;
+    const floor = d < 0 ? floorEnd - f.rise * d : t.floorAt(s);
+    // The row's middle and the way right there: [lon, lat, metres a degree of longitude, right east, right north].
+    const q = d < 0 ? [mouth[0] - (outX * d) / mouth[2], mouth[1] - (outY * d) / 111132, mouth[2], rX, rY] : frameOf(spine, n, s, at);
+    let all = true;
+    for (let j = 0; j < cols; j++) {
+      const c = c0 + j * cStep, lon = q[0] + (q[3] * c) / q[2], lat = q[1] + (q[4] * c) / 111132;
+      const g = groundAt(lon, lat);
+      if (g === null || !Number.isFinite(g)) { missing?.(lon, lat); return null; }
+      ground[i * cols + j] = g - floor;
+      if (g - floor < top) all = false;
+    }
+    rows = i + 1;
+    over = all && d >= past ? over + 1 : 0;
+    if (over >= CLIP_RUN && rows >= 2) break;
+  }
+  return rows < 2 ? null : { d0: from, step, rows, c0, cStep, cols, ground: rows < most ? ground.slice(0, rows * cols) : ground };
+}
+
+/* Metres in from its end e to where a passage up at the ground there has it for its roof (placed.js roofedSpan). */
+const roofStart = (t, e) => (e ? t.length - t.roofed[1] : t.roofed[0]);
+
+/**
+ * The grid of end e of a passage up at the ground there (5.22c), as clipGrid's: its rows from the very end in, counted
+ * (`d0`) from where its roof begins, as the shader counts them; to where the other end's grid takes over (or the tube
+ * ends); TOP_STEP apart, or as far as its open part takes with CLIP_ROWS; its columns on its walls, whose tops go by it
+ * (beside them the ground may rise half a metre in one: a ridge by Lugano's platforms showed a slit along a stair's wall).
+ * What it is drawn up to: the ground, and TOP_LAP over it. No slice, no lining's end, no road of its own (`top`).
+ */
+export function topGrid(t, e, groundAt, missing = null) {
+  const L = t.length, start = roofStart(t, e), half = (t.roofed[0] + t.roofed[1]) / 2, to = t.fit[1 - e] ? (e ? L - half : half) : L;
+  const step = Math.max(TOP_STEP, (Math.min(start, to) + TOP_IN) / (CLIP_ROWS - 1));
+  const g = groundGrid(t, e, { from: 0, step, most: Math.min(CLIP_ROWS, Math.ceil(to / step) + 1), past: start + TOP_IN, onWalls: true }, groundAt, missing);
+  return g && topped({ ...g, d0: -start });
+}
+
+/* A grid of the ground at an end up at it, with what its tube is drawn up to there. */
+function topped(g) {
+  return { ...g, values: g.ground.map((h) => h + TOP_LAP - CLIP_SLACK), top: true, roof: null, low: null, slice: null, grade: 0, ways: null, opening: null, front: null, kerbs: null, rise: null };
+}
+
 /**
  * Portal e's grid of the ground over the floor of a placed tube (placed.js PlacedTube): { d0 (metres in from the
  * portal of its first row: out of it negative), step, rows, c0 (metres right of the bore's middle of its first column),
@@ -116,40 +178,14 @@ export const MOUTH_AT = 2 * CLIP_FLOATS, MOUTH_FLOATS = 20, CLIP_SLOT_FLOATS = M
  * @param missing   (lon, lat) => told the first place whose ground is not known, or null
  */
 export function clipGrid(t, e, groundAt, missing = null) {
-  const end = t.ends[e], f = t.fit[e], L = t.length;
-  const spine = t.spine ??= spineOf(t, t.section.half), n = spine.length / TUBE_POINT, at = { k: e ? n - 2 : 0 };
-  const W = (f.side || f.half) + CLIP_PAST;
-  const cols = Math.min(CLIP_COLS, 2 * Math.ceil(W / CLIP_ACROSS) + 1), c0 = -W, cStep = (2 * W) / (cols - 1);
-  const d0 = -(f.collar + CLIP_OUT), most = Math.min(CLIP_ROWS, Math.floor((L / 2 + 1 - d0) / CLIP_STEP) + 1);
-  // Out of the portal: from the bore's middle at its end along its way out, the floor rising as its approach does.
-  const sEnd = e ? L : 0, mouth = frameOf(spine, n, sEnd, { k: at.k }), floorEnd = t.floorAt(sEnd);
-  const outX = end.dirX, outY = end.dirY, rX = e ? end.dirY : -end.dirY, rY = e ? -end.dirX : end.dirX;
-  const ground = new Float32Array(most * cols), top = f.crown + CLIP_CLEAR;
-  let rows = 0, over = 0;
-  for (let i = 0; i < most; i++) {
-    const d = d0 + i * CLIP_STEP, s = e ? L - d : d;
-    const floor = d < 0 ? floorEnd - f.rise * d : t.floorAt(s);
-    // The row's middle and the way right there: [lon, lat, metres a degree of longitude, right east, right north].
-    const q = d < 0 ? [mouth[0] - (outX * d) / mouth[2], mouth[1] - (outY * d) / 111132, mouth[2], rX, rY] : frameOf(spine, n, s, at);
-    let all = true;
-    for (let j = 0; j < cols; j++) {
-      const c = c0 + j * cStep, lon = q[0] + (q[3] * c) / q[2], lat = q[1] + (q[4] * c) / 111132;
-      const g = groundAt(lon, lat);
-      if (g === null || !Number.isFinite(g)) { missing?.(lon, lat); return null; }
-      ground[i * cols + j] = g - floor;
-      if (g - floor < top) all = false;
-    }
-    rows = i + 1;
-    over = all && d >= 0 ? over + 1 : 0;
-    if (over >= CLIP_RUN && rows >= 2) break;
-  }
-  if (rows < 2) return null;
-  const g = rows < most ? ground.slice(0, rows * cols) : ground;
-  const shape = { d0, step: CLIP_STEP, rows, c0, cStep, cols }, opening = mouthSection(t, e);
-  const slice = sliceOf(g, shape, outlinePoints(t.section, opening.wide, 0), opening.half, f.collar);
-  const { values, roof, low, ways } = pushGrid(g, shape, t.clear ?? 0, slice, Boolean(t.road));
-  const back = Math.min(L, GRADE_OVER), grade = (t.floorAt(e ? L - back : back) - floorEnd) / back;
-  const grid = { ...shape, values, ground: g, roof, low, slice, grade, ways, opening, front: null, kerbs: null, rise: null };
+  const L = t.length;
+  const g = groundGrid(t, e, { from: -CLIP_OUT, most: Math.min(CLIP_ROWS, Math.floor((L / 2 + 1 + CLIP_OUT) / CLIP_STEP) + 1) }, groundAt, missing);
+  if (!g) return null;
+  const { ground, ...shape } = g, opening = mouthSection(t, e);
+  const slice = sliceOf(ground, shape, outlinePoints(t.section, opening.wide, 0), opening.half);
+  const { values, roof, low, ways } = pushGrid(ground, shape, t.clear ?? 0, slice, Boolean(t.road));
+  const back = Math.min(L, GRADE_OVER), grade = (t.floorAt(e ? L - back : back) - t.floorAt(e ? L : 0)) / back;
+  const grid = { ...shape, values, ground, roof, low, slice, grade, ways, opening, front: null, kerbs: null, rise: null };
   if (t.road) grid.front = frontOf(t, e, grid);
   else Object.assign(grid, railKerbs(t, e, grid));
   return grid;
@@ -174,7 +210,7 @@ function kerbsToSlice(kerbs, g, half, top) {
  * inner: its floor's (between its kerbs), kerb: its walkways' height (0 none), wide: how many times the section's width
  * the bore is }. */
 function mouthSection(t, e) {
-  const sec = t.section, spine = t.spine, o = e ? spine.length - TUBE_POINT : 0, wide = boreWide(sec.half, spine[o + 4], sec.low ?? null);
+  const sec = t.section, p = t.points, o = e ? p.length - TUBE_POINT : 0, wide = boreWide(sec.half, p[o + 4], sec.low ?? null);
   const kerb = sec.kerb > 0 && sec.walkway > 0 ? sec.kerb : 0;
   return { half: sec.half * wide, inner: kerb > 0 ? (sec.low.inner ?? sec.low.half) * wide : sec.half * wide, kerb, wide };
 }
@@ -249,7 +285,7 @@ function frontOf(t, e, g) {
 }
 
 /* What the tube is drawn up to over a grid's ground (5.18v), and how far the ground there is its roof.
- * Its roof: the cells where the ground lies the tube's headroom and ROOF_UNDER over the floor and under ROOF_SLOPE
+ * Its roof: the cells where the ground lies the tube's headroom and ROOF_UNDER over the floor and under 20°
  * (terrain.wgsl roofOver), surely (ROOF_SURE higher and under ROOF_SURE_SLOPE, its edge worn off a cell: 5.18w, the
  * terrain keeps its own roof triangle by triangle, and where the grid's roof reached past it the tube stood open
  * under ground left out, a hole), eased in over the cells round its edge: 0 to 1, 0 past it.
@@ -316,7 +352,7 @@ function pushGrid(G, g, clear, slice, road) {
  *   FACE_LEVEL over the floor between the walls (`half` either side: so no ground stands inside the tube in front of
  *   it, where the terrain's bore opens the ground and nothing of the tube is drawn), RING_OUT along the tube and RING_OUT
  *   up from the ground where it lies gentler than 1 in 1 (its lining's end standing that far out of it, as before); at
- *   the mouth where that is nearer (`collar` metres out of the portal: the tube starts there);
+ *   the mouth where that is nearer (the tube starts there);
  *   so the tube stands as little in the open as it may: the least of the mean of how far it does in front of where the
  *   ground meets the outline, and SLICE_KINK times the mean round the outline of how far its places seen at the mouth
  *   (the ground there under them) lie in front of it there (the lining ends at its mouth instead: a kink in the slice);
@@ -325,8 +361,7 @@ function pushGrid(G, g, clear, slice, road) {
  * stands out of the ground there) }, or null where it meets fewer than SLICE_LEAST within the grid (the tube in the
  * open there: drawn up to the ground pushed out, as before).
  */
-function sliceOf(G, g, outline, half, collar) {
-  const mouth = -Math.max(0, collar ?? 0);
+function sliceOf(G, g, outline, half) {
   // (Where the ground first reaches y metres over the floor at c, from the grid's first row; null where nowhere.)
   const met = (c, y) => {
     const r = reachOf(G, g, c, y, 0);
@@ -352,7 +387,7 @@ function sliceOf(G, g, outline, half, collar) {
   for (let k = 0; k < nB; k++) { bc[k] = B[3 * k]; by[k] = B[3 * k + 1]; bd[k] = B[3 * k + 2]; }
   for (let k = 0; k < nQ; k++) { qc[k] = Q[2 * k]; qy[k] = Q[2 * k + 1]; }
   let reach = 0;
-  for (let k = 0; k < nP; k++) reach += Math.max(bd[k], mouth);
+  for (let k = 0; k < nP; k++) reach += Math.max(bd[k], 0);
   // Each lean and turn's slice as far in as it may lie, and what it costs (per lean, what does not change with the turn).
   const w = new Float64Array(nB), u = new Float64Array(nB), v = new Float64Array(nQ), best = { a: 0, beta: 0, gamma: 0, cost: Infinity };
   const search = (beta0, gamma0, betaStep, gammaStep, steps) => {
@@ -361,14 +396,14 @@ function sliceOf(G, g, outline, half, collar) {
       const lean = beta0 + i * betaStep, beta = Math.max(SLICE_LEAN_LEAST, lean);
       if (beta > SLICE_LEAN + 1e-9 || (lean < SLICE_LEAN_LEAST && lean + betaStep <= SLICE_LEAN_LEAST)) continue;
       const m = RING_OUT * Math.max(1, beta);
-      for (let k = 0; k < nB; k++) { u[k] = beta * by[k]; w[k] = Math.max(bd[k] - m, mouth) - u[k]; }
-      for (let k = 0; k < nQ; k++) v[k] = mouth - beta * qy[k];
+      for (let k = 0; k < nB; k++) { u[k] = beta * by[k]; w[k] = Math.max(bd[k] - m, 0) - u[k]; }
+      for (let k = 0; k < nQ; k++) v[k] = -beta * qy[k];
       for (let j = -steps; j <= steps; j++) {
         const gamma = gamma0 + j * gammaStep;
         if (Math.abs(gamma) > SLICE_TURN + 1e-9) continue;
         let a = Infinity, on = 0, kink = 0;
         for (let k = 0; k < nB; k++) { const x = w[k] - gamma * bc[k]; if (x < a) a = x; }
-        for (let k = 0; k < nP; k++) { const x = a + u[k] + gamma * bc[k]; on += x > mouth ? x : mouth; }
+        for (let k = 0; k < nP; k++) { const x = a + u[k] + gamma * bc[k]; on += x > 0 ? x : 0; }
         for (let k = 0; k < nQ; k++) { const x = v[k] - a - gamma * qc[k]; if (x > 0) kink += x; }
         const cost = (reach - on) / nP + kinked * kink + SLICE_TIE * (beta + Math.abs(gamma));
         if (cost < best.cost - 1e-12) { best.a = a; best.beta = beta; best.gamma = gamma; best.cost = cost; }
@@ -379,7 +414,7 @@ function sliceOf(G, g, outline, half, collar) {
   search(best.beta, best.gamma, SLICE_LEAN / 200, SLICE_TURN / 100, 10);
   search(best.beta, best.gamma, SLICE_LEAN / 2000, SLICE_TURN / 1000, 5);
   const outs = [];
-  for (let k = 0; k < nP; k++) outs.push(Math.max(bd[k], mouth) - Math.max(best.a + best.beta * by[k] + best.gamma * bc[k], mouth));
+  for (let k = 0; k < nP; k++) outs.push(Math.max(bd[k], 0) - Math.max(best.a + best.beta * by[k] + best.gamma * bc[k], 0));
   return { a: best.a, beta: best.beta, gamma: best.gamma, points: nP, out: [Math.min(...outs), outs.reduce((x, o) => x + o, 0) / nP, Math.max(...outs)] };
 }
 
@@ -436,20 +471,22 @@ function blurred(a, rows, cols) {
 
 /**
  * Portal e's grid from the ground along its axis as its fit found it (placed.js: the bare ground over its middle, a
- * metre apart from AXIS_OUT out; one column, the whole width), until the ground as drawn there is known; null where
- * it has none. Ground not known stands over everything. No lining stands out from it (`coarse`).
+ * metre apart from AXIS_OUT out, from the very end of one up at the ground; one column, the whole width), until the ground
+ * as drawn there is known; null where it has none. Ground not known stands over everything. No lining stands out from it
+ * (`coarse`).
  */
 export function axisGrid(t, e) {
   const f = t.fit[e], a = f?.axis;
   if (!a || a.length < 2) return null;
   const W = (f.side || f.half) + CLIP_PAST, rows = a.length, values = new Float32Array(rows * 2);
   for (let i = 0; i < rows; i++) values[2 * i] = values[2 * i + 1] = Number.isFinite(a[i]) ? a[i] : 1e4;
-  return { d0: -AXIS_OUT, step: 1, rows, c0: -W, cStep: 2 * W, cols: 2, values, ground: values, roof: null, coarse: true };
+  const g = { d0: f.top ? -roofStart(t, e) : -AXIS_OUT, step: 1, rows, c0: -W, cStep: 2 * W, cols: 2, ground: values, coarse: true };
+  return f.top ? topped(g) : { ...g, values, roof: null };
 }
 
 /* The bore's middle at s along a spine (TUBE_POINT doubles a point) and the way right of it there: [lon, lat, metres a
  * degree of longitude, right east, right north, the middle's metres right of the spine, the bore's extra half-width]
- * (as mesh.js middleAt). `at.k`: the piece last found, moved from. */
+ * (as line.js middleAt). `at.k`: the piece last found, moved from. */
 function frameOf(p, n, s, at) {
   let k = Math.max(0, Math.min(at.k, n - 2));
   while (k + 2 < n && p[(k + 1) * TUBE_POINT + 2] < s) k++;
@@ -474,6 +511,15 @@ export function openAt(g, d, c, y) {
   if (behindSlice(g, d, c, y)) return false;
   const r = Math.max(0, (d - g.d0) / g.step), i = Math.floor(r);
   return r < g.rows - 1 && rowValue(g.roof, g, i, c) * (i + 1 - r) + rowValue(g.roof, g, i + 1, c) * (r - i) < ROOF_HALF;
+}
+
+/**
+ * Metres of ground as drawn over a passage's floor by its end up at it (topGrid): `d` metres in as the grid counts them, `c`
+ * right of its middle; Infinity past the grid's last row (its roof is over it there).
+ */
+export function groundOver(g, d, c) {
+  const r = Math.max(0, (d - g.d0) / g.step), i = Math.min(Math.floor(r), g.rows - 2);
+  return r >= g.rows - 1 ? Infinity : rowValue(g.ground, g, i, c) * (i + 1 - r) + rowValue(g.ground, g, i + 1, c) * (r - i);
 }
 
 /* A grid's value at row r (whole) and `c` metres right of the bore's middle (linear across, as the shader). */
@@ -656,7 +702,7 @@ function ringPointAt(run, sec, p, w) {
  * spine `off`, and `wide`. */
 function placesBy(t, e, origin) {
   const end = t.ends[e], f = t.fit[e], L = t.length, sec = t.section, low = sec.low ?? null;
-  const spine = t.spine ??= spineOf(t, sec.half), n = spine.length / TUBE_POINT, o = e ? (n - 1) * TUBE_POINT : 0;
+  const spine = t.points, n = spine.length / TUBE_POINT, o = e ? (n - 1) * TUBE_POINT : 0;
   const sEnd = e ? L : 0, at = { k: e ? n - 2 : 0 }, mouth = frameOf(spine, n, sEnd, { k: at.k }), floorEnd = t.floorAt(sEnd);
   const rX = e ? end.dirY : -end.dirY, rY = e ? -end.dirX : end.dirX;
   const E = new Float64Array(3), N = new Float64Array(3), U = new Float64Array(3), q3 = new Float64Array(3);
@@ -687,7 +733,7 @@ function placesBy(t, e, origin) {
 export function mouthRows(t, e, g, origin) {
   const rows = new Float32Array(MOUTH_FLOATS), z = g.slice;
   if (!z) { rows[15] = NO_SLICE; return rows; }
-  const f = t.fit[e], d = Math.min(t.length, Math.max(-(f.collar ?? 0), sliceAt(z, 0, f.crown / 2)));
+  const f = t.fit[e], d = Math.min(t.length, Math.max(0, sliceAt(z, 0, f.crown / 2)));
   const { p, right, up } = placesBy(t, e, origin).place(d, 0, 0), way = scale(cross(up, right), e ? -1 : 1);
   rows.set([...p, z.a, ...way, z.beta, ...right, z.gamma, ...up, g.grade, d, f.crown, 0, 0]);
   return rows;
@@ -698,17 +744,18 @@ export function mouthRows(t, e, g, origin) {
  * its end face where the tube is drawn up to (on its slice: 5.18x9, its outer edge too, so its end is one face through
  * the lining; at the mouth where that lies in front of it) and its outer side from there in to where the ground is
  * RING_BURY over that, round the cross-section's walls and vault as the mesh stretches them for the bore
- * where each point ends (tunnel.c placed), as thick as its roof, its corners shared and shaded smooth; none where the
+ * where each point ends (tunnel.c placed), as thick as its roof, its corners shared and shaded smooth; none at an end up
+ * at the ground, and none where the
  * ground there is the tube's roof (closed where it stops), and under it the end of the floor and the walkways (a road
  * tunnel's where each starts: frontOf; a railway's walkways where they start: railKerbs).
  * { vertices: ArrayBuffer (STRIDE each, positions from the mesh's origin), indices: Uint32Array }, or null.
  * @param origin  the tube's mesh's origin (earth-centred, metres)
  */
 export function ringMesh(t, e, g, origin) {
-  if (!g || g.coarse || !g.ground || !t.section?.points) return null;
-  const f = t.fit[e], sec = t.section, { wideAt, place } = placesBy(t, e, origin), W = wideAt(-1), outline = ringOutline(sec, W);
+  if (!g || g.coarse || g.top || !g.ground || !t.section?.points) return null;
+  const sec = t.section, { wideAt, place } = placesBy(t, e, origin), W = wideAt(0), outline = ringOutline(sec, W);
   if (!outline) return null;
-  const T = Math.min(RING_MOST, Math.max(RING_LEAST, t.collarWidth || RING_MOST)), collar = Math.max(0, f.collar ?? 0), slice = g.slice ?? null;
+  const T = Math.min(RING_MOST, Math.max(RING_LEAST, t.collarWidth || RING_MOST)), slice = g.slice ?? null;
   const { run, bottom } = outline;
   // Each point's end (where the tube is drawn up to its height, the bore as wide as it is there) and how far in its
   // outer side stands out of the ground with its peaks shaved off (the loop runs counter-clockwise seen along the tube:
@@ -716,7 +763,7 @@ export function ringMesh(t, e, g, origin) {
   const pts = ringPoints(run, sec, W, T), K = pts.length;
   const found = pts.map((p) => {
     let [c, y] = ringPointAt(run, sec, p, W), r = reachOf(g.values, g, c, y, CLIP_SLACK);
-    const w = wideAt(Math.max(-collar, r.d));
+    const w = wideAt(Math.max(0, r.d));
     if (Math.abs(w - W) > 1e-4) { [c, y] = ringPointAt(run, sec, p, w); r = reachOf(g.values, g, c, y, CLIP_SLACK); }
     // (None where the ground round its end is the tube's roof: the lining goes on under it, and the vault over a roof
     // met by the hill behind it is no mouth. Its foot run on under the floor is never under a roof.)
@@ -724,7 +771,7 @@ export function ringMesh(t, e, g, origin) {
     // (Its outer edge's end on the slice too, dq: as far on from the inner one's as the slice lies there; in front of
     // the grid's first row, the slice's own.)
     const cq = c + p.o[0], yq = y + p.o[1], at = slice && r.r === 0 ? sliceAt(slice, c, y) : r.d;
-    const d = Math.max(-collar, at), dq = slice ? Math.max(-collar, at + slice.beta * (yq - y) + slice.gamma * (cq - c)) : d;
+    const d = Math.max(0, at), dq = slice ? Math.max(0, at + slice.beta * (yq - y) + slice.gamma * (cq - c)) : d;
     return { d, dq, under: Math.max(d, dq, reachOf(g.low ?? g.ground, g, cq, yq + RING_BURY, 0).d), c, y, cq, yq, roofed };
   });
   // Round the run, its gaps under RING_GAP filled and its pieces under RING_RUN left out (no teeth).
@@ -827,11 +874,11 @@ export function ringMesh(t, e, g, origin) {
     for (let k = 0; k < n; k++) strip(from + ((to - from) * k) / n, from + ((to - from) * (k + 1)) / n);
   };
   const sideOf = (from, to, c, y, side) => alongIt(from, to, (a, b) => panel([[a, c, y], [b, c, y], [b, c, -RING_FOOT], [a, c, -RING_FOOT]], aside(side)));
-  const wm = wideAt(-collar), front = g.front ?? null, kerbs = front?.kerbs ?? g.kerbs ?? null, rise = front?.rise ?? g.rise ?? kerbs;
+  const front = g.front ?? null, kerbs = front?.kerbs ?? g.kerbs ?? null, rise = front?.rise ?? g.rise ?? kerbs;
   for (let i = 0; i + 1 < bottom.length; i++) {
-    const [c0, y0] = drawnPoint(sec, bottom[i][0], bottom[i][1], wm), [c1, y1] = drawnPoint(sec, bottom[i + 1][0], bottom[i + 1][1], wm);
+    const [c0, y0] = drawnPoint(sec, bottom[i][0], bottom[i][1], W), [c1, y1] = drawnPoint(sec, bottom[i + 1][0], bottom[i + 1][1], W);
     if (Math.abs(c1 - c0) < 1e-3) continue;
-    const walkway = y0 > 1e-3, side = c0 + c1 > 0 ? 1 : -1, d = kerbs && walkway ? kerbs[side > 0 ? 1 : 0] + KERB_LAP : -collar;
+    const walkway = y0 > 1e-3, side = c0 + c1 > 0 ? 1 : -1, d = kerbs && walkway ? kerbs[side > 0 ? 1 : 0] + KERB_LAP : 0;
     if (front?.bare && !walkway) continue;
     panel([[d, c0, y0], [d, c1, y1], [d, c1, -RING_FOOT], [d, c0, -RING_FOOT]], outward);
     if (!kerbs) continue;
@@ -875,14 +922,14 @@ const unit = (a) => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] 
 const snorm = (v) => Math.round(Math.max(-1, Math.min(1, v)) * 32767);
 
 /* The places a portal's grid is stamped by (the ground drawn there): its corners at the mouth and CLIP_STAMP_IN metres
- * in, and its middle half-way. */
+ * in (at an end up at the ground, to where its roof has begun), and its middle half-way. */
 function stampPlaces(t, e) {
-  const end = t.ends[e], f = t.fit[e], L = t.length, spine = t.spine ??= spineOf(t, t.section.half), n = spine.length / TUBE_POINT;
-  const W = (f.side || f.half) + CLIP_PAST, din = Math.min(CLIP_STAMP_IN, L / 2), at = { k: e ? n - 2 : 0 };
+  const end = t.ends[e], f = t.fit[e], L = t.length, spine = t.points, n = spine.length / TUBE_POINT;
+  const W = (f.side || f.half) + CLIP_PAST, din = f.top ? Math.min(L, roofStart(t, e) + TOP_IN) : Math.min(CLIP_STAMP_IN, L / 2), at = { k: e ? n - 2 : 0 };
   const rX = e ? end.dirY : -end.dirY, rY = e ? -end.dirX : end.dirX;
-  const place = (q, c, out = 0) => [q[0] + (end.dirX * out + rX * c) / q[2], q[1] + (end.dirY * out + rY * c) / 111132];
+  const place = (q, c) => [q[0] + (rX * c) / q[2], q[1] + (rY * c) / 111132];
   const mouth = frameOf(spine, n, e ? L : 0, at), inner = frameOf(spine, n, e ? L - din : din, at), half = frameOf(spine, n, e ? L - din / 2 : din / 2, at);
-  return [place(mouth, -W, f.collar), place(mouth, W, f.collar), place(inner, -W), place(inner, W), place(half, 0)];
+  return [place(mouth, -W), place(mouth, W), place(inner, -W), place(inner, W), place(half, 0)];
 }
 
 export class TubeClips {
@@ -902,14 +949,15 @@ export class TubeClips {
       t.clips ??= [null, null];
       t.clipStamp ??= [null, null];
       for (let e = 0; e < 2; e++) {
-        if (t.ends[e].type !== TUBE_END.PORTAL || !t.fit[e]) continue;
+        const top = t.ends[e].type === TUBE_END.TOP;
+        if (!(top || t.ends[e].type === TUBE_END.PORTAL) || !t.fit[e]) continue;
         // (From its fit's ground along its axis until the ground as drawn is known.)
         t.clips[e] ??= axisGrid(t, e);
         const places = (t.clipPlaces ??= [null, null])[e] ??= stampPlaces(t, e);
         const stamp = places.map(([lon, lat]) => drawnEntry(lon, lat));
         const was = t.clipStamp[e];
         if (was && was.every((x, i) => x === stamp[i])) continue;
-        const grid = stamp.every(Boolean) ? clipGrid(t, e, drawnGround, wantDrawn) : null;
+        const grid = stamp.every(Boolean) ? (top ? topGrid : clipGrid)(t, e, drawnGround, wantDrawn) : null;
         if (!grid) { for (const [lon, lat] of places) wantDrawn(lon, lat); continue; }
         t.clips[e] = grid;
         t.clipStamp[e] = stamp;

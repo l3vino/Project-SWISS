@@ -248,7 +248,9 @@ static double full_top(const Piece *p, const Ground *gr, double f, double mu, do
 
 /* Each piece's ends pinned (see the top): the pin of its line nearest along within PIN_AT (and PIN_AT_XY on the map) of
  * an end on the ground, its height there BED_TOP over the pin's (going on at its grade), and how far it eases back:
- * as shape.c eases a pin, by END_GRADE at most; not where it lies more than END_MOST off the ground's top there. */
+ * as shape.c eases a pin, by END_GRADE at most; not where it lies more than END_MOST off the ground under its middle
+ * there (5.22c: under any part of it, and at a portal by a tile's edge the hill over the tube, starting there, was
+ * under a shoulder: the track climbed 2.3 m to it in front of the mouth). */
 static void pin_ends(Piece *P, u32 n, const RoadPiece *roads, u32 roadCount, const Ground *gr, double mu, double mv) {
   for (u32 i = 0; i < n; i++) {
     Piece *p = &P[i];
@@ -270,7 +272,7 @@ static void pin_ends(Piece *P, u32 n, const RoadPiece *roads, u32 roadCount, con
       Under w;
       const double f = e ? 1.0 : 0.0;
       under_at(gr, p->gauge, p->u0 + p->du * f, p->v0 + p->dv * f, p->ey / mu, -p->ex / mv, &w);
-      const double off = m_abs(w.hi - z);
+      const double off = m_abs(w.c - z);
       if (off > END_MOST) continue;
       const double ramp = off / END_GRADE;
       p->endTop[e] = z + BED_TOP;
@@ -531,7 +533,7 @@ u32 track_build(const QmMesh *m, const QmGround *G, const TrackPiece *tp, u32 co
   }
   for (u32 r = 0; r < roadCount && ncr < CROSS_MOST; r++) {
     const RoadPiece *rp = &roads[r];
-    if (rp->priority < 0 || !(rp->half > 0)) continue;   /* pins */
+    if (rp->priority < 0 || by_pins(rp->priority) || !(rp->half > 0)) continue;   /* pins, and lines that are no ways */
     const u32 line = (u32)rp->line;
     u32 lo = 0, hi = nl;
     while (lo < hi) { const u32 mid = (lo + hi) >> 1; if (lines[mid] < line) lo = mid + 1u; else hi = mid; }

@@ -13,7 +13,9 @@
  * hillside over it, its walls and vault hold you in (Stage 5.17b; walking
  * and the airplane since 5.18b). You come into one by its mouth, and nowhere
  * else (5.22a, tunnels/bore.js Underground): over it the ground holds you,
- * however fast you fly along it and however little of it there is.
+ * however fast you fly along it and however little of it there is. Down a
+ * passage's stairs, open to the sky, you come flying slowly (STAIRS_SPEED,
+ * 5.22c); faster you skim over them as over any ground.
  *
  * Only accurate ground is solid (terrain/ground.js). While the terrain under
  * you is still streaming in, the first tiles to arrive are coarse stand-ins,
@@ -45,6 +47,8 @@ const TAP = { window: 0.5, held: 0.3, gap: 0.35 };
  * (the step left the bore under the hillside) when it is this much higher. A step goes into tunnels and out of them
  * again so many times at most (#go). */
 const BORE_PIECE = 0.5, BORE_UNDER = 0.5, BORE_PIECES_MOST = 400, LEGS_MOST = 8;
+/* Metres a second across, at most, at which a step goes down where a passage is open to the sky. */
+const STAIRS_SPEED = 12;
 
 /* Ctrl with a movement key. Flight speed spans five orders of magnitude, so a
  * multiplier works here where walking needs a realistic pair of speeds. */
@@ -195,8 +199,8 @@ export class FlyController {
     if (keys & KEY.DOWN) u -= 1;
 
     this.sprinting = (keys & KEY.SPRINT) !== 0 && (f !== 0 || r !== 0 || u !== 0);
-    const feetBefore = camera.height - params.eyeHeight, under = params.underground ?? null;
-    under?.here(camera, feetBefore, ground);
+    const feetBefore = camera.height - params.eyeHeight, under = params.underground ?? null, pace = camera.speed * (this.sprinting ? SPRINT_MULTIPLIER : 1);
+    under?.here(camera, feetBefore, ground, (f === 0 && r === 0) || pace <= STAIRS_SPEED);
     // In a tunnel's room what is built is cut away (tunnels/placed.js roomAt): its solids do not count there, nor where
     // the body waits for one.
     let solid = solids?.active && !params.flyThrough && !under?.waiting && !under?.cleared(camera.lon, camera.lat, feetBefore) ? solids : null;
@@ -209,7 +213,7 @@ export class FlyController {
       // moving was 1.41 times as fast).
       const held = Math.hypot(f, r, u);
       if (held > 1) { f /= held; r /= held; u /= held; }
-      const step = camera.speed * (this.sprinting ? SPRINT_MULTIPLIER : 1) * dt;
+      const step = pace * dt;
       // Heading in the local frame: forward is (sin yaw, cos yaw) in east and
       // north, right is its clockwise perpendicular.
       const cy = Math.cos(camera.yaw), sy = Math.sin(camera.yaw);

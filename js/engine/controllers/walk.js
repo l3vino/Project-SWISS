@@ -4,7 +4,9 @@
  * heading, Ctrl with W runs, Shift sneaks, Space jumps, and keeps jumping
  * while held. Gravity pulls, the air holds you back as much as your body's
  * shape meets it, slopes steeper than you can climb stop you going up them
- * and slide you down if you stand on one.
+ * and slide you down if you stand on one (5.22c: not a face of the ground no
+ * higher than a step, a kerb of earth beside a road: you step up it, a step at
+ * the most from where you last stood on what you may walk on).
  *
  * Buildings and bridges are solid (see features/solid.js): the body is an
  * upright cylinder that walls stop and slide along, that steps up kerbs and
@@ -145,6 +147,7 @@ export class WalkController {
     this.onStructure = false; // standing on a building or bridge, not the terrain
     this.takeoff = 0;         // feet height when the current jump or fall began
     this.peak = 0;            // highest the feet have been since
+    this.foot = -Infinity;    // where the feet last stood on what may be walked on; lower since on a steeper face or falling, that
     this.lastJump = null;     // how high the last airborne spell rose, in metres
     this.jumpArmed = false;   // Space released since walking began
     this.jumpQueued = false;  // a press waiting for the next tick
@@ -158,6 +161,7 @@ export class WalkController {
     this.here = groundSample();
     this.ahead = groundSample();
     this.edge = groundSample();
+    this.face = groundSample();
     this.target = { lon: 0, lat: 0 };
     this.spot = { lon: 0, lat: 0 };
     this.local = { x: 0, y: 0, z: 0 };
@@ -189,7 +193,7 @@ export class WalkController {
     this.crouch = 0;
     this.crouched = this.sneaking = false;
     this.eye = null;
-    this.takeoff = this.peak = -Infinity;
+    this.takeoff = this.peak = this.foot = -Infinity;
     this.jumpArmed = false;
     this.jumpQueued = false;
     this.cooldown = 0;
@@ -351,10 +355,26 @@ export class WalkController {
     return (0.5 * (this.air.density ?? 1.225) * cdA) / (p.bodyMass ?? BODY.mass);
   }
 
+  /* The height the body would stand at, moved (east, north) metres with its
+   * feet at `feet`: a tunnel's floor where it would be in one, else the
+   * ground's; NaN where that is not known. */
+  #standAt(east, north, feet, camera, ground, p) {
+    camera.offsetLonLat(east, north, this.spot);
+    const tube = p.underground?.at(this.spot.lon, this.spot.lat, feet), g = this.face;
+    return tube ? tube.ground : ground.sample(this.spot.lon, this.spot.lat, g) && g.accurate ? g.height : NaN;
+  }
+
+  /* Metres in which the steepest slope one walks on rises by a step: a face
+   * of the ground steeper than that and no higher has ended by then. */
+  #stepRun(p) {
+    return STEP_HEIGHT / Math.tan(p.maxSlope);
+  }
+
   /* Whether the body, moved (east, north) metres with its feet at `feet`,
    * would stand where the steps below stand it (its middle): on a built
    * floor no more than a step below the feet, or on accurate terrain no more
-   * than a step below that is not too steep to stand on. */
+   * than a step below that is not too steep to stand on, or only a step
+   * down to its foot. */
   #supported(east, north, feet, camera, ground, solid, p) {
     const low = feet - STEP_HEIGHT;
     if (solid) {
@@ -366,8 +386,10 @@ export class WalkController {
     const tube = p.underground?.at(this.spot.lon, this.spot.lat, feet);
     if (tube) return tube.ground >= low;
     const g = this.edge;
-    return ground.sample(this.spot.lon, this.spot.lat, g) && g.accurate && g.height >= low &&
-      Math.atan(Math.hypot(g.gradE, g.gradN)) <= p.maxSlope;
+    if (!(ground.sample(this.spot.lon, this.spot.lat, g) && g.accurate && g.height >= low)) return false;
+    const grade = Math.hypot(g.gradE, g.gradN), down = -this.#stepRun(p) / grade;
+    return Math.atan(grade) <= p.maxSlope ||
+      this.#standAt(east + g.gradE * down, north + g.gradN * down, feet, camera, ground, p) >= low;
   }
 
   /* The share of the move (east, north) that keeps the body supported, the
@@ -457,7 +479,13 @@ export class WalkController {
     let moveEast = this.vEast * dt, moveNorth = this.vNorth * dt;
     const grade = tube ? 0 : Math.hypot(this.here.gradE, this.here.gradN);
     const angle = Math.atan(grade);
-    const steep = this.grounded && !this.onStructure && angle > p.maxSlope && grade > 0;
+    let steep = this.grounded && !this.onStructure && angle > p.maxSlope && grade > 0;
+    if (steep && feet <= this.foot + STEP_HEIGHT) {
+      // (Not a face no higher than a step, foot to top: a step up from where it last stood at the most, too. On a crest, or
+      // where two faces meet, the look past this one sees over the top or up the other: walls of 5 m were steps.)
+      const run = this.#stepRun(p) / grade, e = this.here.gradE * run, n = this.here.gradN * run;
+      steep = !(this.#standAt(e, n, feet, camera, ground, p) - this.#standAt(-e, -n, feet, camera, ground, p) <= STEP_HEIGHT);
+    }
     if (steep) {
       // Friction that exactly holds you at the steepest walkable slope, so
       // the setting decides both where climbing stops and where sliding
@@ -490,12 +518,16 @@ export class WalkController {
         const g = Math.hypot(this.ahead.gradE, this.ahead.gradN);
         const uphill = moveEast * this.ahead.gradE + moveNorth * this.ahead.gradN;
         if (g > 0 && Math.atan(g) > p.maxSlope && uphill > 0 && this.ahead.height > feet) {
-          // Keep only the part of the step that runs along the slope.
-          const ue = this.ahead.gradE / g, un = this.ahead.gradN / g;
-          const into = moveEast * ue + moveNorth * un;
-          moveEast -= into * ue; moveNorth -= into * un;
-          const vInto = this.vEast * ue + this.vNorth * un;
-          if (vInto > 0) { this.vEast -= vInto * ue; this.vNorth -= vInto * un; }
+          const ue = this.ahead.gradE / g, un = this.ahead.gradN / g, run = this.#stepRun(p);
+          // Up a face no higher than a step the body steps (5.22c: 5 cm of one across the way in front of a passage's
+          // stairs held it like a wall). Else keep only the part of the step that runs along the slope.
+          const step = this.ahead.height <= this.foot + STEP_HEIGHT && this.#standAt(moveEast + ue * run, moveNorth + un * run, feet, camera, ground, p) <= feet + STEP_HEIGHT;
+          if (!step) {
+            const into = moveEast * ue + moveNorth * un;
+            moveEast -= into * ue; moveNorth -= into * un;
+            const vInto = this.vEast * ue + this.vNorth * un;
+            if (vInto > 0) { this.vEast -= vInto * ue; this.vNorth -= vInto * un; }
+          }
         }
       }
     }
@@ -582,8 +614,10 @@ export class WalkController {
     /* ---- vertical ---- */
     // The floor is the terrain, or whatever built surface is higher and no
     // more than a step above the feet: a roof you landed on, a bridge deck,
-    // a stair you walked into. In clear air, only a built one.
-    let floor = known && !bore ? this.here.height : -Infinity;
+    // a stair you walked into. In clear air, only a built one. (Where you
+    // fall on a passage open to the sky, the ground is not there: its floor.)
+    const below = this.grounded || bore ? null : under?.floorBelow(camera.lon, camera.lat, feet) ?? null;
+    let floor = known && !bore ? below ?? this.here.height : -Infinity;
     let ceiling = Infinity;
     this.onStructure = false;
     if (bore) {
@@ -642,6 +676,8 @@ export class WalkController {
       }
     }
 
+    const stands = this.grounded && (this.onStructure || Math.atan(Math.hypot(this.here.gradE, this.here.gradN)) <= p.maxSlope);
+    this.foot = stands ? feet : Math.min(this.foot, feet);
     camera.setHeight(feet + eye);
     under?.put(camera, feet, bore);
     this.aboveGround = Number.isFinite(floor) ? camera.height - floor : null;

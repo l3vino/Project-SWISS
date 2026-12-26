@@ -22,10 +22,17 @@ struct Cut {
   halfB : f32,
   outA  : vec4f,   // top, archY, archA, archH at a
   outB  : vec4f,   // and at b
-  low   : vec4f,   // inner at a, inner at b, kerb, lowR (0: archH under the middle too)
+  low   : vec4f,   // inner at a, inner at b, kerb, lowR (0: archH under the middle too; and whose floor stays: staysOf)
   ends  : vec4f,   // metres it runs on before a and past b (0: the bore ends there), and how much further for each
                    // metre right of its way
 };
+
+// In a mesh's slot of the bores meeting it: whose floor and ceiling stay whole where the two rooms meet, neither's (0), the
+// piece's bore's (STAYS_BORE), the mesh's own (STAYS_MESH): cuts.js meetOf, STAYS_STEP times it more on lowR.
+const STAYS_STEP : f32 = 100.0;
+const STAYS_BORE : f32 = 1.0;
+const STAYS_MESH : f32 = 2.0;
+fn staysOf(c : Cut) -> f32 { return floor(c.low.w / STAYS_STEP); }
 
 // Metres under a flat roof a room shrunk by more than that still reaches (cutAt, `grow` under 0).
 const ROOF_IN : f32 = 0.05;
@@ -73,8 +80,7 @@ fn cutAt(c : Cut, p : vec3f, grow : f32, fit : f32, solid : bool) -> vec3f {
   let wallTop = o.x + max(grow, select(-ROOF_IN, 0.0, o.z > 0.0));
   if (h <= wallTop && across <= mix(c.halfA, c.halfB, t) + grow) { return vec3f(h, over, 1.0); }
   // Or else under its arch (for `solid`, under its walls' top too where its lower half is round).
-  // (lowR is under 0 in a mesh's slot of the bores meeting it: a tube it opens into, cuts.js; its lowR is −1 − that.)
-  let lowR = select(c.low.w, -1.0 - c.low.w, c.low.w < 0.0);
+  let lowR = c.low.w - STAYS_STEP * staysOf(c);
   if ((h <= o.x && !(solid && lowR > 0.0)) || o.z <= 0.0) { return vec3f(h, over, 0.0); }
   let lower = select(o.w, lowR, h < o.y && lowR > 0.0);
   let ex = across / max(o.z * fit + grow, 0.01);

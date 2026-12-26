@@ -4,7 +4,8 @@
  * (against the drag equation integrated finely, and against people's
  * measured drag and fall speeds), a flight's speed kept when you switch to
  * walking in the air, and lost to the air even while held waiting for the
- * ground (5.10b); in a tunnel, its floor, walls and vault (5.18b). Run: node tools/walk-test.mjs
+ * ground (5.10b); kerbs of ground and slopes (5.22c); in a tunnel, its floor,
+ * walls and vault (5.18b). Run: node tools/walk-test.mjs
  */
 
 import { WalkController, MC, CROUCH, DRAG, BODY } from '../js/engine/controllers/walk.js';
@@ -444,10 +445,58 @@ const off = (a, b) => Math.abs(a / b - 1);
     `down at ${(-descending.up0).toFixed(1)} m/s, ${(-descending.v1).toFixed(1)} m/s a second later`);
 }
 
+/* ---------------- faces of the ground (5.22c) ---------------- */
+{
+  // Ground that rises `high` metres over `wide` metres, 3 m north of the walker's start. However steep, a face no higher
+  // than a step (0.4 m) is stepped up, straight on and aslant, stood on, and sneaked down over; a higher one holds the
+  // walker, as a slope too steep to climb does, and slides it down.
+  const FROM = 3, rising = (high, wide) => ({
+    ...flat,
+    sample(lon, lat, out) {
+      const n = (lat - LAT) * 111195 - FROM;
+      out.height = GROUND + high * Math.max(0, Math.min(1, n / wide)); out.gradE = 0; out.gradN = n > 0 && n < wide ? high / wide : 0; out.level = 20; out.accurate = true;
+      return true;
+    },
+  });
+  const from = (high, wide, north, yaw = 0) => {
+    const s = walker({ ground: rising(high, wide), yaw: yaw * DEG });
+    s.camera.translate(0, north, 0);
+    s.camera.setHeight(GROUND + high * Math.max(0, Math.min(1, (north - FROM) / wide)) + s.walk.eye);
+    return s;
+  };
+  const upTo = (high, wide, yaw) => { const s = from(high, wide, 0, yaw); run(s, 6, KEY.FORWARD); return feetOf(s) - GROUND; };
+  const slidDown = (high, wide) => { const s = from(high, wide, FROM + wide / 2); run(s, 1, 0); return FROM + wide / 2 - northOf(s); };
+  const sneakedTo = (high, wide) => { const s = from(high, wide, FROM + wide + 0.8, 180); run(s, 6, KEY.FORWARD | KEY.DOWN); return feetOf(s) - GROUND; };
+  const STEEP = 3 / Math.tan(50 * DEG), kerbs = [[0.05, 0.02], [0.35, 0.1]], tall = [[0.5, 0.1], [3, STEEP]], near = (a, b) => Math.abs(a - b) < 0.02;
+  const climbed = (list) => list.flatMap((f) => [0, 45, 60].map((yaw) => upTo(...f, yaw)));
+  const over = climbed(kerbs), held = climbed(tall), stood = kerbs.map((f) => slidDown(...f)), slid = slidDown(3, STEEP), low = sneakedTo(0.35, 0.1), edge = sneakedTo(0.5, 0.1);
+  report('a kerb of ground no higher than a step: stepped up, stood on, sneaked down over', over.every((h, i) => near(h, kerbs[Math.floor(i / 3)][0])) && stood.every((d) => near(d, 0)) && near(low, 0),
+    `${over.map((h) => h.toFixed(2)).join(', ')} m up those of 0.05 and 0.35 m, straight on, 45 and 60 degrees aslant; slid ${stood.map((d) => d.toFixed(2)).join(' and ')} m on them; sneaking down to ${low.toFixed(2)} m`);
+  report('... a higher one, and a slope of 50 degrees: held', held.every((h) => near(h, 0)) && slid > 0.5 && near(edge, 0.5),
+    `${held.map((h) => h.toFixed(2)).join(', ')} m up one of 0.5 m and the slope; ${slid.toFixed(2)} m down the slope in a second; sneaking held at the edge ${edge.toFixed(2)} m up`);
+  // Along the edge where two steep faces meet a look past the one goes over the other's top: no step for all that, but the
+  // first one from the ground. A crest rising at 46 and 55 degrees, its sides falling at 70 and 80; the corner of a bank 6 m
+  // high with faces of 83 degrees; walking and running at it, always aimed at the edge.
+  const edged = (h) => ({ ...flat, sample(lon, lat, out) {
+    const e = (lon - LON) * metresLon(LAT), n = (lat - LAT) * 111195 - FROM, by = 1e-5, up = Math.max(0, h(e, n));
+    out.height = GROUND + up; out.gradE = (Math.max(0, h(e + by, n)) - up) / by; out.gradN = (Math.max(0, h(e, n + by)) - up) / by; out.level = 20; out.accurate = true;
+    return true;
+  } });
+  const T = (degrees) => Math.tan(degrees * DEG), crest = (rise, side) => (e, n) => T(rise) * n - T(side) * Math.abs(e), corner = (e, n) => Math.min(6, T(83) * (n - Math.abs(e)) * Math.SQRT1_2);
+  const edges = [crest(46, 70), crest(55, 80), corner].flatMap((h) => [0, KEY.SPRINT].map((fast) => {
+    const s = walker({ ground: edged(h) });
+    s.camera.translate(0.01, 0, 0);
+    let highest = 0;
+    for (let i = 0; i < 1200; i++) { s.camera.yaw = Math.atan2(-(s.camera.lon - LON) * metresLon(LAT), 0.8); step(s, KEY.FORWARD | fast); highest = Math.max(highest, feetOf(s) - GROUND); }
+    return highest;
+  }));
+  report('... a steep crest, the corner of a bank: no more than a step up', edges.every((h) => h < 0.42), `${edges.map((h) => h.toFixed(2)).join(', ')} m up in 10 s, walking and running`);
+}
+
 /* ---------------- a tunnel (5.18b) ----------------
  * A box tunnel running north 200 m under a hill 20 m high, 8 m wide and 4 m
  * high (or as high as told), walkways 1 m wide and 0.3 m up either side, its
- * collar 2 m out of the hill (tubes.mjs; falling into tunnels, and going in by
+ * mouths 2 m out of the hill (tubes.mjs; falling into tunnels, and going in by
  * their mouths: tunnel-test.mjs). */
 const HILL = { from: 0, to: 200, height: 20 };
 const hill = {
@@ -460,7 +509,7 @@ const hill = {
   settled: () => true,
 };
 const HERE = { lon: LON, lat: LAT }, mLon = metresLon(LAT);
-const tunnel = (high, collar = 2) => tubeAlong(HERE, [[0, HILL.from], [0, HILL.to]], box({ width: 8, height: high, walkway: 1, kerb: 0.3 }), GROUND, { collar });
+const tunnel = (high, out = 2) => tubeAlong(HERE, [[0, HILL.from - out], [0, HILL.to + out]], box({ width: 8, height: high, walkway: 1, kerb: 0.3 }), GROUND);
 {
   // Walking north into it from the open: the tunnel's floor all the way, never the hill over it.
   const s = walker({ ground: hill, p: { ...params, underground: underground(tunnel(4)) } });
@@ -478,7 +527,7 @@ const tunnel = (high, collar = 2) => tubeAlong(HERE, [[0, HILL.from], [0, HILL.t
 {
   // Into a tunnel at the foot of a steep hillside (5.17e, his words on 5.17d: "I still cannot walk in them, it's kind
   // of like the normal but invisible terrain is still there, or an invisible wall"): the hill rises 3 in 1 from the
-  // portal (a portal's face), the bore starts right there (no collar out of it). 5.17d judged the step into the bore
+  // portal (a portal's face), the bore starts right there (its mouth). 5.17d judged the step into the bore
   // by the hillside's slope (too steep to walk up) and stopped you at the portal.
   const face = {
     sample(lon, lat, out) {
@@ -571,6 +620,15 @@ const tunnel = (high, collar = 2) => tubeAlong(HERE, [[0, HILL.from], [0, HILL.t
   const east = (s.camera.lon - LON) * mLon;
   report('walking from a tunnel into a branch joining it: through where it opens, held by the branch\'s walls', east > 20 && widest <= 2.5 + 0.01,
     `${east.toFixed(1)} m east (the tunnel's wall at 4 m), at most ${widest.toFixed(2)} m off the branch's middle (its walls at 2.5 m)`);
+  // Both with walkways 0.7 m wide and 0.3 m up, which are not drawn in the other's room (tunnel.wgsl fsMeet): one stands on
+  // the floor there is, whichever of the two is the higher by a hair, 5 cm say; where both have a walkway, on the lower.
+  const sided = (width) => box({ width, height: 4, walkway: 0.7, kerb: 0.3 }), places = [[3.6, 100], [2, 98.1], [3.6, 98.1], [3.6, 80], [20, 98.1], [20, 100]];
+  const stands = [-0.05, -0.001, 0, 0.001, 0.05].map((by) => {
+    const q = queryOf(tubeAlong(HERE, [[0, 0], [0, 200]], sided(8), GROUND), tubeAlong(HERE, [[0, 100], [100, 100]], sided(5), GROUND + by, { ends: [TUBE_END.JOIN, TUBE_END.PORTAL] }));
+    return places.map(([e, n], i) => q.boreAt(LON + e / mLon, LAT + n / M_LAT, GROUND + 0.1).ground - GROUND - [by, 0, 0.3 + Math.min(0, by), 0.3, 0.3 + by, by][i]);
+  });
+  const offBy = Math.max(...stands.flat().map(Math.abs));
+  report('... on the floor where the other has a walkway', offBy < 0.002, `at ${places.length} places round where it opens, its floor 5 cm lower to 5 cm higher, ${(100 * offBy).toFixed(1)} cm off what is drawn at the most`);
 }
 
 {

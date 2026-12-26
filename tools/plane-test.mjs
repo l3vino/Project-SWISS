@@ -530,7 +530,7 @@ const run = (s, seconds, keys, each, tuned = params) => {
     out.height = GROUND + (n >= 0 && n <= 2000 ? 50 : 0); out.gradE = out.gradN = 0; out.level = 20; out.accurate = true;
     return true;
   }, highest: () => GROUND + 50 };
-  const tube = tubeAlong({ lon: 7.5, lat: 46.5 }, [[0, 0], [0, 2000]], box({ width: 20, height: 12 }), GROUND, { collar: 2 });
+  const tube = tubeAlong({ lon: 7.5, lat: 46.5 }, [[0, -2], [0, 2002]], box({ width: 20, height: 12 }), GROUND);
   const tuned = { ...params, underground: underground(tube) };
   const fly = (s, seconds) => {
     s.plane.jet.tune(tuned.plane);

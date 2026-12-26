@@ -14,14 +14,14 @@
 
 // A tunnel portal the terrain is opened at (js/engine/tunnels/tunnels.js,
 // fit.js): inside the tunnel's outline as drawn (sections.js outlineAt: a
-// rectangle up to `spring`, the arch's ellipse over it), from `before`
-// metres outside the portal (its collar) to `depth` metres in (where the
+// rectangle up to `spring`, the arch's ellipse over it), from its mouth
+// to `depth` metres in (where the
 // ground is over the vault, never past the tube), bending with the tube,
-// and above its floor (the tube's floor is there from the collar in: the
+// and above its floor (the tube's floor is there from the mouth in: the
 // road running in, pinned a hair under it, stays under it; 5.17c kept the
 // ground within 0.3 m over the floor, a sliver standing in the mouth).
 struct Portal {
-  origin : vec3f,   // the portal's floor minus the camera, metres
+  origin : vec3f,   // the mouth's floor minus the camera, metres
   grade  : f32,     // the floor's rise per metre into the tunnel
   inward : vec3f,   // into the tunnel, level, earth-centred
   half   : f32,     // half the outline's width up to `spring`, metres
@@ -29,14 +29,12 @@ struct Portal {
   spring : f32,     // metres up the rectangle reaches
   up     : vec3f,
   bend   : f32,     // the middle turns right: bend · along² / 2 metres
-  offset : f32,     // the opening's middle at the portal, metres right of `origin`
-  before : f32,
+  offset : f32,     // the opening's middle at the mouth, metres right of `origin`
   depth  : f32,
+  clear  : f32,     // the headroom its tube needs, metres (roofOver; 0: none given)
   archY  : f32,     // the arch: its ellipse's middle (metres up), half-width and half-height; archA 0: a flat roof
   archA  : f32,
   archH  : f32,
-  rise   : f32,     // out of the portal the floor rises as its approach does: this a metre out
-  clear  : f32,     // the headroom its tube needs, metres (roofOver; 0: none given)
 };
 
 struct Tile {
@@ -226,9 +224,9 @@ fn facing(facet : vec3f, world : vec3f) -> f32 {
 fn inPortal(p : Portal, world : vec3f, gentle : bool) -> bool {
   let d = world - p.origin;
   let along = dot(d, p.inward);
-  if (along < -p.before || along > p.depth) { return false; }
+  if (along < 0.0 || along > p.depth) { return false; }
   let a = dot(d, p.right) - p.offset - 0.5 * p.bend * along * along;
-  let h = dot(d, p.up) - select(p.grade * along, -p.rise * along, along < 0.0);
+  let h = dot(d, p.up) - p.grade * along;
   if (h < 0.02 || roofOver(h, p.clear, gentle)) { return false; }
   if (h <= p.spring) { return abs(a) <= p.half + 0.02; }
   if (p.archA <= 0.0) { return false; }
@@ -277,7 +275,9 @@ fn fsPortal(in : VSOut, @builtin(front_facing) front : bool) -> @location(0) vec
 // not sure of that roof, at Lugano's station 1 to 10 m in from a passage's mouth). The piece MOUTH_PAST past a tube's
 // mouth cuts from its low.x over the floor (cuts.js STRIP_FROM, 5.18v; the terrain's other pieces carry 0 there: from
 // FLOOR_UNDER under it), so the ground the way runs on stays between the mouth and the way out; and for the open track
-// (`track`: track.wgsl) it is no part of the bore, which it runs on up to the tube's own.
+// (`track`: track.wgsl) it is no part of the bore, which it runs on up to the tube's own. Where a passage is open to the
+// sky (its pieces' low.y 1, cuts.js FLAG_OPEN) the ground ends right at its walls: a couple of centimetres outside them
+// it left a black slit round every stair, inside them a line of ground, and of its tiles' skirts, in front of the wall.
 //
 // In front of where a road tunnel's hillside starts (5.18x's third fix, his words on 5.18x: "in locarno there is this
 // weird 'floating' piece at the entrance": Solduno's portal is mapped 4 to 5.5 m in front of the cliff, and from there
@@ -338,7 +338,7 @@ fn inBore(rel : vec3f, lies : f32, eye : f32, track : bool) -> Bore {
     let lowest = select(-FLOOR_UNDER, c.low.x, strip);
     // (From under the floor all across, under the walkways too, not from under their tops beside it: 5.18m, by a
     // tube's mouth with no cutting round it any more the ground showed in slivers along the walkways' kerbs.)
-    let r = cutAt(c, q.xyz, select(0.02, 0.0, apron), 1.0, true);
+    let r = cutAt(c, q.xyz, select(0.02, 0.0, apron || c.low.y > 0.5), 1.0, true);
     // (No early way out of the loop: one count of steps for every pixel.)
     let inside = r.z > 0.0 && !(strip && track);
     // (Past its mouth, the strip, the tube has no vault: the ground there stays seen from beneath too.)
