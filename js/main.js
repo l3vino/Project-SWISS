@@ -7,6 +7,7 @@
  */
 
 import { spawnWorker } from './core/workers.js';
+import { noteError, Report } from './ui/report.js';
 import { compileCore } from './core/wasm.js';
 import { Settings } from './core/settings.js';
 import { Session } from './core/session.js';
@@ -38,7 +39,10 @@ let flying = false;   // in the airplane (the crosshair is its pointer)
 const live = { camera: null, view: null, info: null };
 let perf = null;
 let views = null;   // the view as a link and the camera at a command (ui/views.js, 5.18e)
+let report = null;  // what one points at, as text on the clipboard (ui/report.js)
 let startLink = ''; // the view link started from, kept to once what is round it has loaded
+
+for (const type of ['error', 'unhandledrejection']) addEventListener(type, (e) => noteError(`page: ${e.message ?? e.reason?.message ?? e.reason}`));
 
 start().catch((err) => {
   console.error(err);
@@ -148,6 +152,7 @@ async function start() {
   }
 
   views = new Views(render, { toast });
+  report = new Report({ render, views, settings, toast, live });
   render.on('stats', onStats);
   render.on('notice', ({ text }) => toast.show(text));
   // The airplane's display (Settings → Vehicles → Airplane display): the
@@ -186,9 +191,10 @@ async function start() {
       again ? 'Starting again…' : 'Reload to go on. If it happens again on this site, Chrome turns WebGPU off for it until Chrome is started again.');
     if (again) setTimeout(() => location.reload(), 4000);
   });
-  render.on('gpu-error', ({ message }) => console.error('[gpu]', message));
+  render.on('gpu-error', ({ message }) => { console.error('[gpu]', message); noteError(`gpu: ${message}`); });
   render.on('render-error', ({ message, stack }) => {
     console.error(`[render] ${message}\n${stack}`);
+    noteError(`render: ${message}${whereIn(stack)}`);
     boot.fail(`Rendering stopped: ${message}${whereIn(stack)} (build ${BUILD})`, 'Reload to restart it.');
   });
   render.onfail = (err) => boot.fail(`The render thread stopped: ${err.message}`, 'Reload to restart it.');
@@ -241,6 +247,8 @@ async function start() {
     go: (where, options) => views.go(where, options),
     look: (heading, tilt) => views.look(heading, tilt),
     view: () => views.view(),
+    // What the report key copies (ui/report.js).
+    report: async () => (await report.make()).text,
     settled: (options) => views.settled(options),
     // Every railway line within `within` metres of a point, in the tubes and in the open, with each one's offset right
     // of the tube's spine (5.18g: where the tracks meet at a portal).
@@ -302,6 +310,7 @@ function wireInterface(render, canvasEl) {
     else if (action === 'readout') settings.set('showTelemetry', !settings.get('showTelemetry'));
     else if (action === 'perf') settings.set('showPerf', !settings.get('showPerf'));
     else if (action === 'link') views.copy().catch((err) => toast.show(`No link: ${err.message}`));
+    else if (action === 'report') report.copy().catch((err) => toast.show(`No report: ${err.message}`));
   };
 
   perf = new PerfPanel({
@@ -336,7 +345,7 @@ function wireInterface(render, canvasEl) {
     if (document.pointerLockElement || e.defaultPrevented || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
     const binds = settings.get('keybinds');
-    for (const action of ['menu', 'readout', 'perf', 'link']) {
+    for (const action of ['menu', 'readout', 'perf', 'link', 'report']) {
       if ((binds[action] || []).includes(e.code)) { e.preventDefault(); pressAction(action); }
     }
   });

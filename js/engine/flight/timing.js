@@ -128,18 +128,6 @@ export function bellInverse(y) {
   return u;
 }
 
-/* The bell's rate where its progress is y, from a table (pricing routes
- * asks it often). */
-const RATE_TABLE = new Float64Array(257);
-for (let i = 0; i <= 256; i++) RATE_TABLE[i] = bellRate(bellInverse(i / 256));
-
-/** The bell's rate (d progress / d share of time) where its progress is y. */
-export function bellRateAtProgress(y) {
-  if (y <= 0 || y >= 1) return 0;
-  const f = y * 256, i = Math.min(255, Math.floor(f)), t = f - i;
-  return RATE_TABLE[i] + (RATE_TABLE[i + 1] - RATE_TABLE[i]) * t;
-}
-
 /** The longest the pace may make a flight of this distance last. */
 export function paceCap(distance) {
   return DURATION.base + DURATION.perDecade * Math.log10(1 + Math.max(0, distance) / DURATION.unit);

@@ -54,18 +54,9 @@
   "js/workers/tunnels.js > js/engine/features/decks.js",
   "js/workers/tunnels.js > js/engine/terrain/source.js"
  ],
- "code nothing uses": [
-  "js/engine/flight/timing.js: bellRateAtProgress",
-  "js/engine/terrain/format.js: TRACK_SPAN",
-  "js/formats/lines.js: ROPE_FLOATS",
-  "js/formats/lines.js: PYLON_FLOATS",
-  "wasm/src/core.c: high_water_decode_u32",
-  "wasm/src/mvt.c: mvt_block_header_size",
-  "wasm/src/mvt.c: mvt_segment_size"
- ],
+ "code nothing uses": [],
  "exports only their own file uses": [
   "js/core/geo.js: offset",
-  "js/core/settings.js: ITEMS",
   "js/engine/aircraft/atmosphere.js: SEA_LEVEL_DENSITY",
   "js/engine/aircraft/jet.js: liftAt",
   "js/engine/aircraft/jet.js: alphaFor",

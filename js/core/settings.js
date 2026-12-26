@@ -33,6 +33,8 @@ export const ACTIONS = [
   { id: 'menu', label: 'Open settings', keys: ['KeyO'] },
   { id: 'link', label: 'Copy a link to this view', keys: ['KeyL'],
     hint: 'The link opens the app right here, looking the same way (the address bar keeps it too, once you stop).' },
+  { id: 'report', label: 'Copy a report of what you point at', keys: ['F4'],
+    hint: 'Something looks wrong? Put it in the middle of the picture and press this: the place, what is there and how fast it runs, ready to paste.' },
   { id: 'readout', label: 'Show or hide the readout', keys: ['F3'] },
   { id: 'perf', label: 'Show or hide performance', keys: ['F2'] },
 ];

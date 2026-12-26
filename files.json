@@ -1,5 +1,5 @@
 {
- "build": "5.22c",
+ "build": "5.22c2",
  "files": [
   "css/ui.css",
   "js/adapters/adapter.js",
@@ -49,6 +49,7 @@
   "js/engine/imagery/clipmap.js",
   "js/engine/imagery/mercator.js",
   "js/engine/imagery/source.js",
+  "js/engine/inspect.js",
   "js/engine/journal.js",
   "js/engine/lru.js",
   "js/engine/material-library.js",
@@ -74,6 +75,7 @@
   "js/engine/shaders/imagery.wgsl",
   "js/engine/shaders/label.wgsl",
   "js/engine/shaders/materials.wgsl",
+  "js/engine/shaders/middle.wgsl",
   "js/engine/shaders/path.wgsl",
   "js/engine/shaders/sky.wgsl",
   "js/engine/shaders/terrain.wgsl",
@@ -138,6 +140,7 @@
   "js/ui/hud.js",
   "js/ui/menu.js",
   "js/ui/perf.js",
+  "js/ui/report.js",
   "js/ui/search.js",
   "js/ui/views.js",
   "js/workers/codec.js",

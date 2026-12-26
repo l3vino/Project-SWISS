@@ -46,8 +46,6 @@ const PIECES = { min: 4, max: 64 };
  * its radius and shade; a pylon is its top, crossarm half-length, direction
  * along the line, half-width at the top and how much wider it gets per
  * metre down. */
-export const ROPE_FLOATS = 8;
-export const PYLON_FLOATS = 8;
 
 /* Pylons: how far below the mast top they reach, where the crossarm hangs,
  * how tall a lattice panel is for its width, how long a pole piece is, and
@@ -159,7 +157,7 @@ export function tubeAxes(positions, vertices, triangles, radius) {
 
 /**
  * Rope pieces and pylons along lines, appended to `out.ropes` and
- * `out.pylons` (plain arrays of numbers, ROPE_FLOATS and PYLON_FLOATS each).
+ * `out.pylons` (plain arrays, 8 numbers each).
  * @param style  { ropes, spacing, ropeRadius, shade, sag, mast: { width, taper, arm } | null }
  */
 export function ropeGeometry(lines, style, out) {

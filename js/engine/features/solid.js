@@ -48,7 +48,7 @@ const STEP_CLEARANCE = 0.4;
  * pylons are not solid (they are drawn as wires, and you walk and fly
  * through them); only a flight's highest and overhead questions see them. */
 const LINE = 7;
-/* Floats per piece in a tile's cable data (formats/lines.js, ROPE_FLOATS):
+/* Floats per piece in a tile's cable data (formats/lines.js):
  * one end, its radius, the other end, its shade. */
 const PIECE = 8;
 

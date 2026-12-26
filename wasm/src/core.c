@@ -100,16 +100,6 @@ EXPORT void high_water_decode_u16(u32 offset, u32 count) {
   }
 }
 
-EXPORT void high_water_decode_u32(u32 offset, u32 count) {
-  u32 *p = (u32 *)PTR(offset);
-  u32 highest = 0;
-  for (u32 i = 0; i < count; i++) {
-    u32 code = p[i];
-    p[i] = highest - code;
-    if (code == 0) highest++;
-  }
-}
-
 /* ---- identity + self test ------------------------------------------------ */
 
 EXPORT u32 core_version(void) { return 0x000100; } /* 0.1.0 */

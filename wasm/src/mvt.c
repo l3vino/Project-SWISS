@@ -949,5 +949,3 @@ __attribute__((minsize)) EXPORT u32 mvt_decode(u32 srcOff, u32 srcLen, u32 schem
 }
 
 EXPORT u32 mvt_result_size(void) { return (u32)sizeof(MvtResult); }
-EXPORT u32 mvt_block_header_size(void) { return (u32)sizeof(BlockHeader); }
-EXPORT u32 mvt_segment_size(void) { return (u32)sizeof(Segment); }

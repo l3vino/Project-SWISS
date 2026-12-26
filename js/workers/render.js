@@ -39,6 +39,7 @@ import { Underground } from '../engine/tunnels/bore.js';
 import { CUT_FLOATS, CUT_MOST } from '../engine/tunnels/cuts.js';
 import { LIFT_EVERY } from '../engine/tunnels/portal-checks.js';
 import { journalOf } from '../engine/journal.js';
+import { Inspector } from '../engine/inspect.js';
 import { AutoScale } from '../engine/autoscale.js';
 import { Terrain, ACCURATE_LEVEL, geometricError } from '../engine/terrain/terrain.js';
 import { Ground, groundSample } from '../engine/terrain/ground.js';
@@ -1272,6 +1273,10 @@ rpc.on('turn', ({ yaw, pitch }) => {
   camera.turnTo(yaw, pitch);
 });
 /* The camera now, for a view link and the console's view (5.18e): the stats' copy is up to half a second old. */
+/* What is in the middle of the picture, for the report key (engine/inspect.js). */
+const inspector = new Inspector();
+rpc.on('inspect', () => (camera && frame
+  ? inspector.look({ device, frame, camera, near: NEAR, ground, sample: probeSample, terrain, tunnels, layers: buildings }) : null));
 rpc.on('view', () => (camera ? { camera: camera.state(), aboveGround: motionReport().aboveGround ?? null } : null));
 /*
  * Every railway line near a point, inside the tubes and out in the open (5.18g, the console's swissgpu.lines: where a
