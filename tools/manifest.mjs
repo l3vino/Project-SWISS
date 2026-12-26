@@ -12,11 +12,9 @@
  * carries it in `data-build` (compared at start with every thread's) and on
  * its stylesheet URL.
  */
-import { readFileSync, writeFileSync, readdirSync, statSync } from 'node:fs';
-import { join, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { writeFileSync } from 'node:fs';
+import { buildNumber, listFiles, read, ROOT } from './lib/files.mjs';
 
-const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const check = process.argv.includes('--check');
 
 /* What the app loads: its stylesheet, modules and shaders, the compiled
@@ -28,28 +26,17 @@ const INCLUDE = [
   { dir: 'vendor', ext: ['.js', '.mjs', '.wasm'] },
 ];
 
-function walk(dir, ext, flat, out) {
-  for (const name of readdirSync(join(ROOT, dir)).sort()) {
-    const path = join(dir, name);
-    if (statSync(join(ROOT, path)).isDirectory()) { if (!flat) walk(path, ext, flat, out); continue; }
-    if (ext.some((e) => name.endsWith(e))) out.push(path.split(sep).join('/'));
-  }
-  return out;
-}
-
-const files = INCLUDE.flatMap(({ dir, ext, flat }) => walk(dir, ext, flat, []));
-const build = /BUILD\s*=\s*'([^']+)'/.exec(readFileSync(join(ROOT, 'js/build.js'), 'utf8'))?.[1];
-if (!build) throw new Error('js/build.js has no BUILD');
+const files = INCLUDE.flatMap(({ dir, ext, flat }) => listFiles(dir, ext, flat));
+const build = buildNumber();
 const manifest = `${JSON.stringify({ build, files }, null, 1)}\n`;
 
-const htmlPath = join(ROOT, 'index.html');
-const html = readFileSync(htmlPath, 'utf8');
+const html = read('index.html');
 const synced = html
   .replace(/<html lang="en"( data-build="[^"]*")?>/, `<html lang="en" data-build="${build}">`)
   .replace(/href="css\/ui\.css(\?v=[^"]*)?"/, `href="css/ui.css?v=${build}"`);
 
 let current = '';
-try { current = readFileSync(join(ROOT, 'files.json'), 'utf8'); } catch { /* none yet */ }
+try { current = read('files.json'); } catch { /* none yet */ }
 
 if (check) {
   const problems = [];
@@ -58,7 +45,7 @@ if (check) {
   if (problems.length) { console.error(`${problems.join('; ')}: run node tools/manifest.mjs`); process.exit(1); }
   console.log(`build ${build}: ${files.length} files listed, index.html in step`);
 } else {
-  writeFileSync(join(ROOT, 'files.json'), manifest);
-  if (synced !== html) writeFileSync(htmlPath, synced);
+  writeFileSync(`${ROOT}files.json`, manifest);
+  if (synced !== html) writeFileSync(`${ROOT}index.html`, synced);
   console.log(`build ${build}: ${files.length} files listed in files.json; index.html ${synced !== html ? 'updated' : 'already in step'}`);
 }

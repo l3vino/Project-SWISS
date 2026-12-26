@@ -3,30 +3,20 @@
  * its script failed to load"). What a module does when it runs needs the browser, and its errors are not counted.
  * Usage: node tools/linkcheck.mjs   (wasm/test.mjs runs it)
  */
-import { readdirSync, statSync } from 'node:fs';
-import { join, relative } from 'node:path';
-import { pathToFileURL, fileURLToPath } from 'node:url';
+import { pathToFileURL } from 'node:url';
+import { listFiles, ROOT } from './lib/files.mjs';
 
-const root = fileURLToPath(new URL('..', import.meta.url));
-const files = [];
-const walk = (dir) => {
-  for (const name of readdirSync(dir)) {
-    const path = join(dir, name);
-    if (statSync(path).isDirectory()) walk(path);
-    else if (path.endsWith('.js')) files.push(path);
-  }
-};
-walk(join(root, 'js'));
+const files = listFiles('js', ['.js']);
 // Thread modules talk to `self` as they load.
 globalThis.self ??= globalThis;
 globalThis.postMessage ??= () => {};
 const broken = [];
 for (const file of files) {
   try {
-    await import(pathToFileURL(file).href);
+    await import(pathToFileURL(ROOT + file).href);
   } catch (err) {
     if (err instanceof SyntaxError || /does not provide an export|ERR_MODULE_NOT_FOUND|Cannot find module/.test(String(err?.message))) {
-      broken.push(`${relative(root, file)}: ${err.message}`);
+      broken.push(`${file}: ${err.message}`);
     }
   }
 }
